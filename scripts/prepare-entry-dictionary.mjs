@@ -4,6 +4,22 @@ import path from "node:path";
 import { brotliCompressSync, constants, zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { dczMagic, dictionaryFile, entryAsset, maxDictionaryFileBytes, maxEntryBytes, sha256 } from "../server/static-dictionary.mjs";
 
+// The frame must decode to the current bytes with the previous dictionary and must not decode without it.
+// Runtimes that silently ignore the zstd dictionary option therefore never publish a variant.
+function dictionaryFrameVerified(frame, dictionary, body) {
+  try {
+    if (!zstdDecompressSync(frame, { dictionary }).equals(body)) return false;
+  } catch {
+    return false;
+  }
+  try {
+    zstdDecompressSync(frame);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 async function readEntry(dist) {
   const manifest = JSON.parse(await readFile(path.join(dist, ".vite", "manifest.json"), "utf8"));
   const entry = manifest["index.html"];
@@ -40,14 +56,14 @@ if (previousDist) {
       [constants.ZSTD_c_windowLog]: 22,
     } });
     const wire = Buffer.concat([dczMagic, previous.hash, compressed]);
-    if (!zstdDecompressSync(wire, { dictionary: previous.body }).equals(current.body)) {
-      throw new Error("Dictionary response did not round-trip.");
-    }
+    // Fail closed: publish a variant only when this runtime's zstd really applies the dictionary.
+    const verified = dictionaryFrameVerified(compressed, previous.body, current.body);
+    metrics.dictionaryFrameVerified = verified;
     const brotli = brotliCompressSync(current.body, { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } });
     Object.assign(metrics, { previous: previous.asset, dictionary: `:${previous.hash.toString("base64")}:`,
       brotliBytes: brotli.length, dczBytes: wire.length });
     // Require a material saving against the stronger local Brotli baseline.
-    if (brotli.length - wire.length >= 16 * 1024 && wire.length <= brotli.length * 0.85) {
+    if (verified && brotli.length - wire.length >= 16 * 1024 && wire.length <= brotli.length * 0.85) {
       record.variant = { body: wire.toString("base64"), sha256: sha256(wire).toString("hex") };
       if (Buffer.byteLength(JSON.stringify(record)) + 1 > maxDictionaryFileBytes) delete record.variant;
     }

@@ -50,6 +50,7 @@ export async function entryDictionary(root, assetFile, request, url, response) {
   const dictionary = await dictionaries.get(key);
   if (!dictionary) return undefined;
   response.setHeader("Vary", "Accept-Encoding, Available-Dictionary");
+  response.setHeader("Use-As-Dictionary", 'match="/assets/index-*.js", match-dest=("script")');
 
   const headers = request.headers;
   // The private gateway sets X-Forwarded-Proto from the configured HTTPS origin.
@@ -58,7 +59,6 @@ export async function entryDictionary(root, assetFile, request, url, response) {
       || headers.range !== undefined || headers["if-range"] !== undefined
       || (headers["sec-fetch-site"] && headers["sec-fetch-site"] !== "same-origin")) return undefined;
 
-  response.setHeader("Use-As-Dictionary", 'match="/assets/index-*.js", match-dest=("script")');
   const hash = headers["available-dictionary"];
   return dictionary.wire && typeof hash === "string" && hash.trim() === dictionary.hash
     && acceptsDcz(headers["accept-encoding"]) ? dictionary.wire : undefined;

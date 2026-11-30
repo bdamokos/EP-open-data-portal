@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { zstdDecompressSync } from "node:zlib";
+import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { dictionaryFile, sha256 } from "./static-dictionary.mjs";
@@ -13,7 +13,29 @@ import { execFileAsync, registerSubprocesses } from "./test-support/subprocess.m
 
 beforeEach(registerSubprocesses);
 
-test("the entry pilot serves only the immediately preceding dictionary and isolates full responses", loopback, async (t) => {
+// Runtimes without zstd dictionary support (allowed by engines on Node 22) skip the opt-in pilot.
+const zstdDictionarySupported = (() => {
+  try {
+    const dictionary = Buffer.from("dictionary probe ".repeat(256));
+    const body = Buffer.from("dictionary probe ".repeat(256) + "changed");
+    const frame = zstdCompressSync(body, { dictionary });
+    if (!zstdDecompressSync(frame, { dictionary }).equals(body)) return false;
+    try {
+      zstdDecompressSync(frame);
+      return false;
+    } catch {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+})();
+const pilotOptions = zstdDictionarySupported ? loopback : {
+  ...loopback,
+  skip: loopback.skip ?? "zstd dictionary support is unavailable in this Node version",
+};
+
+test("the entry pilot serves only the immediately preceding dictionary and isolates full responses", pilotOptions, async (t) => {
   const scratch = await mkdtemp(path.join(tmpdir(), "static-dictionary-"));
   t.after(() => rm(scratch, { recursive: true, force: true }));
   async function build(version, suffix, body) {
@@ -73,7 +95,7 @@ test("the entry pilot serves only the immediately preceding dictionary and isola
   assert.equal(delta.headers["content-length"], String(delta.body.length));
   assert.equal(delta.body.subarray(0, 8).toString("hex"), "5e2a4d1820000000");
   assert.deepEqual(delta.body.subarray(8, 40), sha256(previous.body));
-  assert.deepEqual(zstdDecompressSync(delta.body, { dictionary: previous.body }), current.body);
+  assert.deepEqual(zstdDecompressSync(delta.body.subarray(40), { dictionary: previous.body }), current.body);
 
   for (const headers of [
     {}, { "Accept-Encoding": "dcz" },

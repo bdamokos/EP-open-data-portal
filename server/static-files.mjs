@@ -160,7 +160,6 @@ export async function sendResolvedFile(request, response, file, options = {}) {
   response.setHeader("Content-Type", contentTypes.get(extension) || "application/octet-stream");
   response.setHeader("Accept-Ranges", "bytes");
   response.setHeader("ETag", etag);
-  if (dictionaryBody) response.setHeader("Content-Encoding", "dcz");
   response.setHeader(
     "Cache-Control",
     range !== null
@@ -183,6 +182,7 @@ export async function sendResolvedFile(request, response, file, options = {}) {
     return;
   }
 
+  if (dictionaryBody) response.setHeader("Content-Encoding", "dcz");
   const start = range ? range.start : 0;
   const end = range ? range.end : file.metadata.size - 1;
   response.statusCode = range ? 206 : 200;
