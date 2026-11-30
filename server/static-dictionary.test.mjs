@@ -30,12 +30,7 @@ const zstdDictionarySupported = (() => {
     return false;
   }
 })();
-const pilotOptions = zstdDictionarySupported ? loopback : {
-  ...loopback,
-  skip: loopback.skip ?? "zstd dictionary support is unavailable in this Node version",
-};
-
-test("the entry pilot serves only the immediately preceding dictionary and isolates full responses", pilotOptions, async (t) => {
+test("the entry pilot serves only the immediately preceding dictionary and isolates full responses", { ...loopback, skip: loopback.skip ?? (!zstdDictionarySupported && "zstd dictionary support is unavailable in this Node version") }, async (t) => {
   const scratch = await mkdtemp(path.join(tmpdir(), "static-dictionary-"));
   t.after(() => rm(scratch, { recursive: true, force: true }));
   async function build(version, suffix, body) {
@@ -96,6 +91,14 @@ test("the entry pilot serves only the immediately preceding dictionary and isola
   assert.equal(delta.body.subarray(0, 8).toString("hex"), "5e2a4d1820000000");
   assert.deepEqual(delta.body.subarray(8, 40), sha256(previous.body));
   assert.deepEqual(zstdDecompressSync(delta.body.subarray(40), { dictionary: previous.body }), current.body);
+
+  const ineligible = await request({ ...eligible, Cookie: "session=example" });
+  assert.equal(ineligible.status, 200);
+  assert.equal(ineligible.headers["content-encoding"], undefined);
+  assert.match(ineligible.headers["use-as-dictionary"], /match="\/assets\/index-\*\.js"/);
+  const notModified = await request({ ...eligible, "If-None-Match": delta.headers.etag });
+  assert.equal(notModified.status, 304);
+  assert.equal(notModified.headers["content-encoding"], undefined);
 
   for (const headers of [
     {}, { "Accept-Encoding": "dcz" },
