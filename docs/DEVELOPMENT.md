@@ -73,6 +73,12 @@ The API rejects requests from other sites. `API_READ_ORIGIN` names one exact ori
 
 Fingerprinted assets and content-addressed document images are immutable for a year. HTML and source maps revalidate. Site routing, access control, host configuration and credentials belong outside this repository.
 
+### Compression Dictionary Transport pilot
+
+The optional pilot covers only the Vite entry script. After building a staging release, run `node scripts/prepare-entry-dictionary.mjs DIST [PREVIOUS_DIST]`. Supply the immediately preceding successful build for `PREVIOUS_DIST`. Omit it to register the first release's script or to return to full transfers. The script checks the emitted entry and replaces `DIST/.vite/entry-dictionary.json` atomically. The file is capped at 256 KiB and carries at most one precomputed variant. The generator reads the predecessor's ordinary build files in place. Keep the sidecar outside release backups by staging it separately and mounting it read-only at that path. After a successful release switch, remove the superseded sidecar and any temporary transport inputs. Disable the pilot by starting with no sidecar.
+
+Use an HTTPS staging origin and a private backend. The gateway must set the forwarded scheme, pass negotiation headers for the exact public entry paths, and preserve `Use-As-Dictionary`, `Vary` and the selected response's `Content-Encoding` and body. Bypass shared caches for requests that offer a dictionary on those paths. Keep ordinary compression and caching for the rest. Use a fresh profile to load the first release and then the next on the same origin, keeping the browser cache enabled. Verify the advertised hash, decoded script digest and transferred bytes in Chrome and Firefox, plus a cold profile and Safari using ordinary compression. Compare requests with an older hash, no hash and `dcz;q=0` against the full script, and verify that ordinary cache hits serve the same bytes after a dictionary response.
+
 ## Container and deployment
 
 ```sh

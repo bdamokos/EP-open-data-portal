@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { config } from "./config.mjs";
 import { HttpError, setCommonSecurityHeaders } from "./http-utils.mjs";
+import { entryDictionary } from "./static-dictionary.mjs";
 
 const contentTypes = new Map([
   [".wasm", "application/wasm"],
@@ -153,11 +154,13 @@ export async function sendResolvedFile(request, response, file, options = {}) {
   const extension = path.extname(file.path).toLowerCase();
   const etag = `W/\"${file.metadata.size.toString(16)}-${Math.trunc(file.metadata.mtimeMs).toString(16)}\"`;
   const range = parseRange(request.headers.range, file.metadata.size);
+  const dictionaryBody = range === null ? options.dictionaryBody : undefined;
 
   staticSecurityHeaders(response);
   response.setHeader("Content-Type", contentTypes.get(extension) || "application/octet-stream");
   response.setHeader("Accept-Ranges", "bytes");
   response.setHeader("ETag", etag);
+  if (dictionaryBody) response.setHeader("Content-Encoding", "dcz");
   response.setHeader(
     "Cache-Control",
     range !== null
@@ -183,12 +186,16 @@ export async function sendResolvedFile(request, response, file, options = {}) {
   const start = range ? range.start : 0;
   const end = range ? range.end : file.metadata.size - 1;
   response.statusCode = range ? 206 : 200;
-  response.setHeader("Content-Length", Math.max(end - start + 1, 0));
+  response.setHeader("Content-Length", dictionaryBody?.length ?? Math.max(end - start + 1, 0));
   if (range) {
     response.setHeader("Content-Range", `bytes ${start}-${end}/${file.metadata.size}`);
   }
   if (request.method === "HEAD" || file.metadata.size === 0) {
     response.end();
+    return;
+  }
+  if (dictionaryBody) {
+    response.end(dictionaryBody);
     return;
   }
 
@@ -233,6 +240,13 @@ export async function serveStatic(request, response, url) {
   }
 
   const immutable = (await immutableBuildAssets(root)).has(file.path);
-  await sendResolvedFile(request, response, file, immutable ? { cacheControl: "public, max-age=31536000, immutable" } : {});
+  const dictionaryBody = immutable ? await entryDictionary(root, file, request, url, response) : undefined;
+  const options = immutable ? {
+    cacheControl: dictionaryBody
+      ? "private, max-age=31536000, immutable, no-transform"
+      : "public, max-age=31536000, immutable",
+    dictionaryBody,
+  } : {};
+  await sendResolvedFile(request, response, file, options);
   return true;
 }
