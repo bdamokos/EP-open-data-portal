@@ -93,8 +93,10 @@ const listDateSql="COALESCE(json_extract(body,'$.document_date'),'')";
 export function prepareAmendmentParserCursorIndex(db) {
   db.exec(`CREATE INDEX IF NOT EXISTS amendment_list_date ON sources(generation,${listDateSql} DESC,key DESC) WHERE kind='amendment-list'`);
 }
+// The separate date bound lets SQLite seek to the cursor; the row-value
+// comparison alone is checked entry by entry from the top of the index.
 export const nextParserUpgradeListSql=`SELECT key,body,${listDateSql} AS date FROM sources INDEXED BY amendment_list_date
-  WHERE generation=? AND kind='amendment-list' AND key<=? AND (${listDateSql},key)<(?,?)
+  WHERE generation=?1 AND kind='amendment-list' AND key<=?2 AND ${listDateSql}<=?3 AND (${listDateSql},key)<(?3,?4)
   ORDER BY ${listDateSql} DESC,key DESC LIMIT 1`;
 // Added after version 1 shipped. Without it, each deleted or updated amendment
 // scans the generation's contributors. Separate from the version above, whose
