@@ -26,7 +26,7 @@ import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { CATEGORIES, CATEGORY_GROUPS, CATEGORY_GAPS, localize, documentFiles, documentRows, tail, MOTION_CLASSIFICATION_VERSION } from './activity-index-model.mjs';
 import { isMotion, motionOutcome, motionReference, motionSourceKey } from './motion-outcomes.mjs';
-import {committeeAmendmentIndexVersion,prepareCommitteeAmendmentIndexes,amendmentContributorIdentityIndexVersion,prepareAmendmentContributorIdentityIndex} from './amendments-store.mjs';
+import {committeeAmendmentIndexVersion,prepareCommitteeAmendmentIndexes,amendmentParserCursorIndexVersion,prepareAmendmentParserCursorIndex,amendmentContributorIdentityIndexVersion,prepareAmendmentContributorIdentityIndex} from './amendments-store.mjs';
 import { amendmentReadVersion, amendmentReadIndexes, amendmentLinkIndexVersion, amendmentLinkIndexes, amendmentParserSourceRevisionKey, amendmentsSchema, amendmentsCopy, amendmentsPrune, amendmentFailureSummary, amendmentGeneration } from './amendments-store.mjs';
 import {AMENDMENT_EXTRACTION_VERSION} from './amendment-documents.mjs';
 import {outsideSchema,outsideCopy,outsideTasksCopy,outsidePrune} from './outside-store.mjs';
@@ -51,6 +51,7 @@ export const ACTIVITY_SCHEMA_GATES=Object.freeze([
   {key:'fastReadSchemaVersion',value:fastReadSchemaVersion,constructorGate:false,writerGate:false},
   {key:'recoveryScheduleVersion',value:1},
   {key:'committeeAmendmentIndexVersion',value:committeeAmendmentIndexVersion},
+  {key:'amendmentParserCursorIndexVersion',value:amendmentParserCursorIndexVersion},
   {key:'amendmentContributorIdentityIndexVersion',value:amendmentContributorIdentityIndexVersion,constructorGate:false},
   {key:'amendmentReadVersion',value:amendmentReadVersion},
   {key:'amendmentLinkIndexVersion',value:amendmentLinkIndexVersion},
@@ -170,6 +171,7 @@ export class ActivityStore {
       if(initialize){this.initializeResourceIndexes();initialized=true;refresh();}
       if(initializeProofs){amendmentReadIndexes(this.db);this.set('amendmentReadVersion',amendmentReadVersion);initialized=true;refresh();}
       if(this.get('committeeAmendmentIndexVersion')!==committeeAmendmentIndexVersion){prepareCommitteeAmendmentIndexes(this.db);this.set('committeeAmendmentIndexVersion',committeeAmendmentIndexVersion);initialized=true;refresh();}
+      if(this.get('amendmentParserCursorIndexVersion')!==amendmentParserCursorIndexVersion){prepareAmendmentParserCursorIndex(this.db);this.set('amendmentParserCursorIndexVersion',amendmentParserCursorIndexVersion);initialized=true;refresh();}
       if(this.get('amendmentContributorIdentityIndexVersion')!==amendmentContributorIdentityIndexVersion){prepareAmendmentContributorIdentityIndex(this.db);this.set('amendmentContributorIdentityIndexVersion',amendmentContributorIdentityIndexVersion);initialized=true;refresh();}
       if(initializeLinks){amendmentLinkIndexes(this.db);this.set('amendmentLinkIndexVersion',amendmentLinkIndexVersion);initialized=true;refresh();}
       if(this.get('motionLinksIndexVersion')!==1) {

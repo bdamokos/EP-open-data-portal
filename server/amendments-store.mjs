@@ -86,6 +86,16 @@ const splitUnverifiedSql=body=>`(EXISTS(SELECT 1 FROM json_each(${body},'$.decis
 const memberMatchesSql=body=>`(COALESCE(json_extract(${body},'$.conflicted'),0)=0 AND ${supportedProposerDateSql(body)} AND EXISTS(SELECT 1 FROM json_each(${body},'$.authors') AS author WHERE json_extract(author.value,'$.status')='resolved' AND CAST(json_extract(author.value,'$.personId') AS TEXT) IN (?,?)))`;
 
 export const committeeAmendmentIndexVersion=1;
+// The parser-upgrade walk visits amendment lists newest first, one per step.
+// Without this index every step scanned and sorted every list body.
+export const amendmentParserCursorIndexVersion=1;
+const listDateSql="COALESCE(json_extract(body,'$.document_date'),'')";
+export function prepareAmendmentParserCursorIndex(db) {
+  db.exec(`CREATE INDEX IF NOT EXISTS amendment_list_date ON sources(generation,${listDateSql} DESC,key DESC) WHERE kind='amendment-list'`);
+}
+export const nextParserUpgradeListSql=`SELECT key,body,${listDateSql} AS date FROM sources INDEXED BY amendment_list_date
+  WHERE generation=? AND kind='amendment-list' AND key<=? AND (${listDateSql},key)<(?,?)
+  ORDER BY ${listDateSql} DESC,key DESC LIMIT 1`;
 // Added after version 1 shipped. Without it, each deleted or updated amendment
 // scans the generation's contributors. Separate from the version above, whose
 // upgrade replays every retained amendment.
