@@ -10,7 +10,7 @@ import {ActivityWorker} from './activity-index-worker.mjs';
 import {projectDocument,documentFiles,AMENDMENT_LINKS_VERSION} from './activity-index-model.mjs';
 import {AMENDMENTS_VERSION,AMENDMENT_SITTING_PROJECTION_VERSION,AMENDMENT_DISTRIBUTION_PROOF_VERSION,distributionEvidenceFor,currentDocxDescriptor} from './amendments.mjs';
 import {AMENDMENT_EXTRACTION_VERSION} from './amendment-documents.mjs';
-import {amendmentsPage,enqueueAmendment,saveAmendmentRows} from './amendments-store.mjs';
+import {amendmentsPage,enqueueAmendment,saveAmendmentRows,nextParserUpgradeListSql} from './amendments-store.mjs';
 import {failAmendmentTask,rebuildAmendmentTarget,prepareAmendmentParserUpgrade} from './amendments-worker.mjs';
 import {motionSourceKey} from './motion-outcomes.mjs';
 
@@ -254,4 +254,19 @@ test('rebuilding mixed historical variants uses each list extraction version',t=
   const [row]=amendmentsPage(store,{document:target}).items;
   assert.equal(row.originalText,null);assert.equal(row.conflicted,true);
   assert.deepEqual(row.variants.map(v=>[v.textParserVersion,v.originalText]).sort(),[['20','Original 20'],['25','Original 25']]);
+});
+
+test('parser-upgrade cursor seeks to its saved date and reads one list body per step',t=>{
+  const dir=mkdtempSync(path.join(os.tmpdir(),'parser-cursor-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const store=new ActivityStore(dir);store.acquire();t.after(()=>store.close());
+  const put=store.db.prepare("INSERT INTO sources(generation,key,kind,body) VALUES (7,?,'amendment-list',?)");
+  for(let i=0;i<40;i++)put.run('amendment:list:L'+String(i).padStart(2,'0'),JSON.stringify(i%5===0?{}:{document_date:'2026-0'+(1+i%3)+'-01'}));
+  store.db.prepare("INSERT INTO sources(generation,key,kind,body) VALUES (7,'/doc','document',?)").run(JSON.stringify({document_date:'2026-12-01'}));
+  const plan=store.db.prepare('EXPLAIN QUERY PLAN '+nextParserUpgradeListSql).all(7,'amendment:list:L30','2026-02-01','amendment:list:L20').map(row=>row.detail).join('\n');
+  assert.match(plan,/USING INDEX amendment_list_date \(generation=\? AND <expr><\?\)/);
+  assert.doesNotMatch(plan,/TEMP B-TREE/);
+  const visited=[];let date='\uffff',key='\uffff';
+  for(let row;(row=store.db.prepare(nextParserUpgradeListSql).get(7,'amendment:list:L30',date,key));){visited.push(row.key);({date,key}=row);}
+  const expected=store.db.prepare("SELECT key FROM sources WHERE generation=7 AND kind='amendment-list' AND key<='amendment:list:L30' ORDER BY COALESCE(json_extract(body,'$.document_date'),'') DESC,key DESC").all().map(row=>row.key);
+  assert.deepEqual(visited,expected);
 });
