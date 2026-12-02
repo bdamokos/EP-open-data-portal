@@ -227,6 +227,22 @@ test('startup preparation that replays projections discards the partial generati
   } finally {store.close();}
 });
 
+test('startup preparation that only adds an index keeps the partial generation',t=>{
+  const directory=base(t),working=clone(t,directory);
+  let store=open(working);
+  try {
+    assert.throws(()=>store.beginCycle({batch:2,pause:stopWhen(store,copied('amendments'))}),/stop/);
+    const copiedRows=rowCount(store,'amendments',3);
+    store.db.exec('DROP INDEX amendment_list_date');store.set('amendmentParserCursorIndexVersion',0);store.close();
+    prepareIndexes({activityDirectory:working,clock:instant,log:()=>{}});
+    store=open(working);
+    assert.ok(store.db.prepare("SELECT 1 FROM sqlite_master WHERE name='amendment_list_date'").get());
+    assert.notEqual(store.get('generationBegin').discard,true);
+    assert.equal(rowCount(store,'amendments',3),copiedRows);
+    assert.equal(store.beginCycle({batch:2}).generation,3);
+  } finally {store.close();}
+});
+
 test('batches stay bounded: a keyless projection pages, and large rows split by bytes',t=>{
   const directory=base(t),store=open(clone(t,directory));
   try {

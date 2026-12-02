@@ -51,7 +51,8 @@ export const ACTIVITY_SCHEMA_GATES=Object.freeze([
   {key:'fastReadSchemaVersion',value:fastReadSchemaVersion,constructorGate:false,writerGate:false},
   {key:'recoveryScheduleVersion',value:1},
   {key:'committeeAmendmentIndexVersion',value:committeeAmendmentIndexVersion},
-  {key:'amendmentParserCursorIndexVersion',value:amendmentParserCursorIndexVersion},
+  // An index alone changes no rows, so preparing it keeps a partial generation copy.
+  {key:'amendmentParserCursorIndexVersion',value:amendmentParserCursorIndexVersion,copyNeutral:true},
   {key:'amendmentContributorIdentityIndexVersion',value:amendmentContributorIdentityIndexVersion,constructorGate:false},
   {key:'amendmentReadVersion',value:amendmentReadVersion},
   {key:'amendmentLinkIndexVersion',value:amendmentLinkIndexVersion},
@@ -64,7 +65,7 @@ export const ACTIVITY_SCHEMA_GATES=Object.freeze([
   {key:'documentBodySchema',value:1,constructorGate:false},
 ].map(Object.freeze));
 
-const schemaGateState=store=>JSON.stringify(ACTIVITY_SCHEMA_GATES.map(gate=>store.get(gate.key)));
+const schemaGateState=store=>JSON.stringify(ACTIVITY_SCHEMA_GATES.filter(gate=>!gate.copyNeutral).map(gate=>store.get(gate.key)));
 const parse = value => value == null ? null : JSON.parse(value);
 const motionReferenceValue = `CASE WHEN ref.type='object' THEN json_extract(ref.value,'$.id') ELSE ref.value END`;
 const originalMotionRef = `CASE
@@ -171,7 +172,7 @@ export class ActivityStore {
       if(initialize){this.initializeResourceIndexes();initialized=true;refresh();}
       if(initializeProofs){amendmentReadIndexes(this.db);this.set('amendmentReadVersion',amendmentReadVersion);initialized=true;refresh();}
       if(this.get('committeeAmendmentIndexVersion')!==committeeAmendmentIndexVersion){prepareCommitteeAmendmentIndexes(this.db);this.set('committeeAmendmentIndexVersion',committeeAmendmentIndexVersion);initialized=true;refresh();}
-      if(this.get('amendmentParserCursorIndexVersion')!==amendmentParserCursorIndexVersion){prepareAmendmentParserCursorIndex(this.db);this.set('amendmentParserCursorIndexVersion',amendmentParserCursorIndexVersion);initialized=true;refresh();}
+      if(this.get('amendmentParserCursorIndexVersion')!==amendmentParserCursorIndexVersion){prepareAmendmentParserCursorIndex(this.db);this.set('amendmentParserCursorIndexVersion',amendmentParserCursorIndexVersion);refresh();}
       if(this.get('amendmentContributorIdentityIndexVersion')!==amendmentContributorIdentityIndexVersion){prepareAmendmentContributorIdentityIndex(this.db);this.set('amendmentContributorIdentityIndexVersion',amendmentContributorIdentityIndexVersion);initialized=true;refresh();}
       if(initializeLinks){amendmentLinkIndexes(this.db);this.set('amendmentLinkIndexVersion',amendmentLinkIndexVersion);initialized=true;refresh();}
       if(this.get('motionLinksIndexVersion')!==1) {
