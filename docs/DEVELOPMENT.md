@@ -52,7 +52,7 @@ The Open Data API allows 500 requests per five minutes. The server enforces this
 | `steady` | At least 1.5 s between background starts, for periodic updates |
 | `backfill` | At least 750 ms between starts (80% of the published rate), slowing after 429/503 |
 
-`ACTIVITY_INDEX_RECOVERY_MODE=backfill` lets the writer work through recorded source gaps and overdue document refreshes between daily refreshes, within the same limits, starting a recovery generation at most every `ACTIVITY_INDEX_RECOVERY_BEGIN_INTERVAL_HOURS` (default 6).
+`ACTIVITY_INDEX_RECOVERY_MODE=backfill` lets the writer work through recorded source gaps and overdue document refreshes between daily refreshes, within the same limits, starting a recovery generation at most every `ACTIVITY_INDEX_RECOVERY_BEGIN_INTERVAL_HOURS` (default 24: each recovery rotation copies the whole generation).
 
 Other origins (website files, OEIL, Publications Office, Multimedia Centre) have their own small pools. `OFFICIAL_CONTEXT_DAILY_ORIGIN_LIMIT` limits context warming to 2,000 requests per origin per Brussels day by default. Topic collection uses the writer’s request budget instead. A cold procedure needs about 72 Publications Office requests across 24 languages, so warming a full term takes weeks.
 

@@ -18,7 +18,8 @@ const document=(extra={})=>({identifier:'E-10-2026-000001',work_type:'def/ep-doc
 function setup(t,at='2026-10-20T10:00:00Z') {
   const directory=mkdtempSync(path.join(os.tmpdir(),'refresh-policy-'));let now=Date.parse(at);
   const clock=()=>now,store=new ActivityStore(directory,{clock});store.acquire();const {generation}=store.beginCycle();
-  const worker=new ActivityWorker(store,{clock,fetchRecord:async()=>{throw new Error('Unexpected upstream request');}});
+  // These timelines use a six-hour recovery interval; the default is tested elsewhere.
+  const worker=new ActivityWorker(store,{clock,recoveryBeginIntervalHours:6,fetchRecord:async()=>{throw new Error('Unexpected upstream request');}});
   t.after(()=>{store.close();rmSync(directory,{recursive:true,force:true});});
   return {store,generation,worker,clock,advance:ms=>{store.release();now+=ms;assert(store.acquire());}};
 }
