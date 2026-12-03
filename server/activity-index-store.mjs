@@ -31,6 +31,7 @@ import { amendmentReadVersion, amendmentReadIndexes, amendmentLinkIndexVersion, 
 import {AMENDMENT_EXTRACTION_VERSION} from './amendment-documents.mjs';
 import {outsideSchema,outsideCopy,outsideTasksCopy,outsidePrune} from './outside-store.mjs';
 import {observeSqlite,threadReadBytes} from './sqlite-observability.mjs';
+import {integerFromEnvironment} from './config.mjs';
 import {refreshPolicyTables,refreshPolicySchema,updateDocumentRefresh,updateSittingRefresh,assertRefreshSnapshot,refreshSnapshotMatches,GAP_LIMIT} from './refresh-policy.mjs';
 import {generationPruneSchemaVersion,prepareGenerationPrune} from './generation-prune.mjs';
 import {copyProjectedGenerationRows,prepareGenerationCopy,generationCopySchemaVersion} from './generation-copy.mjs';
@@ -81,12 +82,14 @@ const relatedJointMotionsSql = `SELECT source.key,source.body,source.fetched_at
   WHERE link.generation=? AND link.original_ref=?
   ORDER BY json_extract(source.body,'$.document_date') DESC,source.key LIMIT 5`;
 const SOURCE_CACHE_CHARS=8*1024*1024;
+export const writerCacheMiB=()=>integerFromEnvironment('ACTIVITY_INDEX_WRITER_CACHE_MIB',32,2,512);
 const deepFreeze=value=>{if(value&&typeof value==='object'&&!Object.isFrozen(value)){Object.freeze(value);for(const child of Object.values(value))deepFreeze(child);}return value;};
 export class ActivityStore {
   #generationLeaseOwner;
   constructor(directory, { clock = Date.now, initializeIndexes=false, prepareLog=()=>{}, preparedOnly=false, readOnly=false, observation=undefined } = {}) {
     if(readOnly)preparedOnly=true;
     this.readOnly=readOnly;
+    const writerCache=readOnly?null:writerCacheMiB();
     if(!preparedOnly)mkdirSync(directory, { recursive: true });
     this.prepareLog=prepareLog;this.clock = clock; this.owner = randomUUID();
     this.filename = path.join(directory, 'activities-v1.sqlite');
@@ -127,6 +130,11 @@ export class ActivityStore {
       // The limit returns the file to the system once a checkpoint resets a large WAL.
       this.db.exec(`${preparedOnly?'':'PRAGMA journal_mode=WAL;'} PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA journal_size_limit=67108864;`);
     }
+    // Writers revisit the same index pages within seconds; a larger cache
+    // keeps them in-process instead of re-reading them through the kernel.
+    // Readers keep the bounded default. JSON bodies bypass this cache (direct
+    // overflow reads), so it holds only B-tree pages and grows on demand.
+    if(writerCache)this.db.exec(`PRAGMA cache_size=-${writerCache*1024}`);
     if (this.get('schema') !== 1) throw new Error('Unsupported activity-index schema.');
     try {assertRefreshSnapshot(this);}catch(error){this.db.close();throw error;}
     if(!preparedOnly){membershipSchema(this.db);groupHistorySchema(this.db);}
@@ -265,7 +273,8 @@ export class ActivityStore {
     const qualified=this.db.isTransaction&&this.#generationLeaseOwner===this.owner;
     if (lease?.owner!==this.owner || !qualified&&lease.expires<=this.clock()) throw new Error('Activity-index writer lease was lost.');
   }
-  release() { this.invalidateMemberProfiles();this.db.prepare('DELETE FROM lease WHERE id=1 AND owner=?').run(this.owner); }
+  // A run keeps its warmed writer cache; an idle writer gives it back.
+  release() { this.invalidateMemberProfiles();this.db.prepare('DELETE FROM lease WHERE id=1 AND owner=?').run(this.owner);this.db.exec('PRAGMA shrink_memory'); }
   generationTransaction(fn) {
     return this.transaction(()=>{
       // The lease must be live after acquiring the write lock. That unbroken
