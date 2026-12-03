@@ -179,6 +179,31 @@ test('an activity store passes its observation settings to SQLite logging',t=>{
   finally {store.db.close();}
 });
 
+test('activity writers get the configured page cache and readers keep the bounded default',t=>{
+  const previous=process.env.ACTIVITY_INDEX_WRITER_CACHE_MIB;
+  t.after(()=>{if(previous===undefined)delete process.env.ACTIVITY_INDEX_WRITER_CACHE_MIB;else process.env.ACTIVITY_INDEX_WRITER_CACHE_MIB=previous;});
+  delete process.env.ACTIVITY_INDEX_WRITER_CACHE_MIB;
+  const writer=fixture(t,ActivityStore),directory=path.dirname(writer.filename);
+  assert.equal(writer.db.prepare('PRAGMA cache_size').get().cache_size,-32*1024);
+  assert.equal(writer.db.prepare('PRAGMA mmap_size').get().mmap_size,0);
+  const reader=new ActivityStore(directory,{readOnly:true});
+  try {assert.equal(reader.db.prepare('PRAGMA cache_size').get().cache_size,-2048);}finally{reader.db.close();}
+  process.env.ACTIVITY_INDEX_WRITER_CACHE_MIB='8';
+  const generationWriter=new ActivityStore(directory,{preparedOnly:true});
+  try {assert.equal(generationWriter.db.prepare('PRAGMA cache_size').get().cache_size,-8*1024);}finally{generationWriter.db.close();}
+  process.env.ACTIVITY_INDEX_WRITER_CACHE_MIB='1';
+  assert.throws(()=>new ActivityStore(directory,{preparedOnly:true}),/ACTIVITY_INDEX_WRITER_CACHE_MIB/);
+});
+
+test('an activity writer frees its page cache when it releases the lease',t=>{
+  const store=fixture(t,ActivityStore);
+  assert(store.acquire());
+  const statements=[];const exec=store.db.exec;
+  store.db.exec=sql=>{statements.push(sql);return exec.call(store.db,sql);};
+  store.release();
+  assert(statements.includes('PRAGMA shrink_memory'));
+});
+
 test('SQLite memory limits and slow logs exclude bindings and caller time between rows',()=>{
   const logs=[];let tick=0,step=0;
   const db=observeSqlite(new DatabaseSync(':memory:'),'test',{enabled:true,threshold:250,now:()=>{const value=tick;tick+=step;return value;},log:(...parts)=>logs.push(parts)});

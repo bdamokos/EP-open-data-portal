@@ -25,7 +25,7 @@ The unfinished amendment catalogue is hidden by `publicAmendmentsEnabled` in `sr
 ## Architecture
 
 - The frontend (`src/main.tsx`) is a single page; navigation uses query parameters at the root. The server serves only the root page, `index.html` and `assets/`, plus flat JSON routes under `/api/`.
-- The HTTP thread answers visitors from read-only SQLite connections and bounded caches. It owns the shared upstream request queue.
+- The HTTP thread answers visitors from read-only SQLite connections and bounded caches. It owns the shared upstream request queue. SQLite connections keep a 2 MiB page cache, except activity-index writers (the writer thread and its generation threads), which use `ACTIVITY_INDEX_WRITER_CACHE_MIB` (default 32, 2–512). Memory mapping stays off: on the Raspberry host it multiplied disk reads.
 - One worker thread hosts the source writers: the activity-index writer, the corpus writer when enabled, and the background collectors (documents, official context, sitting snapshots, press, topics). Each writer holds a lease in its database, so a second process can’t write by accident. Requests from visitors never write.
 - Documents (amendment lists, Commission and Council texts, document bodies) are parsed off the HTTP thread, and the results are cached by source hash and parser version in `document-parse-v1` under `ODP_CACHE_DIR`. Bump the parser version whenever a parser’s output changes.
 - The index is published in generations: the writer builds a working generation and switches readers to it atomically.
