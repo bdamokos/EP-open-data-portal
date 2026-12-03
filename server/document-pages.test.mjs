@@ -39,3 +39,25 @@ test('PDF hops use HTTP-owned admission and propagate cooldown to the matching o
  await assert.rejects(downloadPdf(url,{priority:'background'}),error=>error.retryAfter===60);
  assert.deepEqual(admissions,[['odp','background'],['document-files','background']]);assert.deepEqual(pauses,[['document-files',60]]);
 });
+
+test('downloadPdf resumes rather than destroys 302 redirect responses to preserve keep-alive sockets',async t=>{
+ const https=(await import('node:https')).default,{Readable}=await import('node:stream'),{EventEmitter}=await import('node:events');
+ const {downloadPdf}=await import('./document-pages.mjs');
+ let hop=0,resumed=0,destroyed=0;
+ t.mock.method(https,'get',(_url,_options,receive)=>{
+  if(hop++===0){
+   const response=new Readable({autoDestroy:false,read(){this.push(null);}});response.statusCode=302;
+   response.headers={location:'https://redmapl3.europarl.europa.eu/RedmapFront/media/redirect.pdf'};
+   const origResume=response.resume.bind(response),origDestroy=response.destroy.bind(response);
+   response.resume=()=>{resumed++;return origResume();};
+   response.destroy=(...args)=>{destroyed++;return origDestroy(...args);};
+   queueMicrotask(()=>receive(response));return new EventEmitter();
+  }
+  const response=Readable.from([body]);response.statusCode=200;response.headers={'content-type':'application/pdf'};
+  queueMicrotask(()=>receive(response));return new EventEmitter();
+ });
+ const result=await downloadPdf(url);
+ assert.equal(resumed,1,'redirect response must be drained with resume()');
+ assert.equal(destroyed,0,'redirect response must not tear down the socket with destroy()');
+ assert.deepEqual(result.body,body);
+});

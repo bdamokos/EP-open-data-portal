@@ -316,3 +316,20 @@ test('progress transport caches only fresh complete mapped or explicit unmatched
   assert.equal(apiCachePolicy({...request,headers:{authorization:'test'}},url,result).cacheControl,'no-store');
   assert.equal(apiCachePolicy({...request,method:'POST'},url,result).cacheControl,'no-store');
 });
+
+test('ProcedureProgress and ProcedureContext share one OEIL procedure-file cache entry',async()=>{
+  const now=Date.parse('2026-10-27T12:10:00Z');
+  for(const order of [['context-first'],['progress-first']]) {
+    let oeilFetches=0;
+    const sources=new OfficialContextSources({directory:null,clock:()=>now,run:operation=>operation(),fetchSource:async url=>{
+      if(url.includes('/sparql'))return Response.json(data([]));
+      oeilFetches++;
+      return new Response(oeilHtml,{headers:{'content-type':'text/html'}});
+    }});
+    const catalog={known:async()=>new Map([['2026-2937',{reference:rsp.reference,concepts:[]}]])};
+    const context=new ProcedureContext(sources,catalog),progress=new ProcedureProgress(sources);
+    if(order[0]==='context-first'){await context.query(rsp);await progress.query(rsp);}
+    else {await progress.query(rsp);await context.query(rsp);}
+    assert.equal(oeilFetches,1,`${order[0]} must reuse the shared OEIL procedure-file cache entry`);
+  }
+});
