@@ -122,7 +122,8 @@ test('admission and its persisted cursor roll back together on failure',t=>{
 
 for(const mode of ['backfill','normal'])test(mode+' actual worker handles a future wrong-route gap through ordinary generation publication',async t=>{
   const {store,worker,generation:serving,time}=setup(t);gap(store,serving);store.setMembers([{id:'101',name:'Member'}]);store.publish(serving);
-  const frozen=gapRows(store,serving);worker.recoveryMode=mode;
+  // The clock below advances by a six-hour recovery interval.
+  const frozen=gapRows(store,serving);worker.recoveryMode=mode;worker.recoveryBeginInterval=6*60*60_000;
   assert.equal(worker.coreDue(),false,'today is already published');
   const realTask=worker.task.bind(worker),routes=[];
   worker.fetchRecord=async route=>{routes.push(route);assert.equal(route,canonical);return {fetchedAt:new Date(time.now).toISOString(),payload:{data:[metadata()]}};};

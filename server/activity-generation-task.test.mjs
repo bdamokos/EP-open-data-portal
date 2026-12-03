@@ -163,7 +163,7 @@ test('HTTP starts and stays responsive while generation rotation holds the write
     if(isMainThread){const original=globalThis.setInterval;globalThis.setInterval=(fn,ms,...args)=>original(fn,ms===20000?25:ms,...args);}
     else {const prune=ActivityStore.prototype.pruneGenerations;ActivityStore.prototype.pruneGenerations=function(...args){console.log('GENERATION_LOCK_HELD');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,5000);return prune.apply(this,args);};}`);
   const port=await new Promise(resolve=>{const server=net.createServer();server.listen(0,'127.0.0.1',()=>{const port=server.address().port;server.close(()=>resolve(port));});});
-  const execution=execFileAsync(t,process.execPath,['--import',preload,new URL('./index.mjs',import.meta.url).pathname],{env:{...process.env,HOST:'127.0.0.1',PORT:String(port),ACTIVITY_INDEX_DIR:directory,ACTIVITY_INDEX_ENABLED:'true',ACTIVITY_INDEX_RECOVERY_MODE:'backfill',CORPUS_ENABLED:'false',ODP_CACHE_DIR:'',EXPLORER_SERVE_STATIC:'false'}});
+  const execution=execFileAsync(t,process.execPath,['--import',preload,new URL('./index.mjs',import.meta.url).pathname],{env:{...process.env,HOST:'127.0.0.1',PORT:String(port),ACTIVITY_INDEX_DIR:directory,ACTIVITY_INDEX_ENABLED:'true',ACTIVITY_INDEX_RECOVERY_MODE:'backfill',ACTIVITY_INDEX_RECOVERY_BEGIN_INTERVAL_HOURS:'6',CORPUS_ENABLED:'false',ODP_CACHE_DIR:'',EXPLORER_SERVE_STATIC:'false'}});
   const child=execution.child;let output='';
   const locked=new Promise((resolve,reject)=>{
     child.stdout.on('data',chunk=>{output+=chunk;if(output.includes('GENERATION_LOCK_HELD'))resolve();});

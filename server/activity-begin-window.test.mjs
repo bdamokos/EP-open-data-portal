@@ -16,7 +16,8 @@ function fixture(t,instant='2026-11-02T02:00:00Z') {
     at(value){now=Date.parse(value);},
     restart(){store.close();store=new ActivityStore(directory,{clock:()=>now});},
     async tick(options={}) {
-      const worker=new ActivityWorker(store,{clock:()=>now,budget:0,recoveryMode:'backfill',...options,fetchRecord:()=>{throw new Error('No network expected');}});
+      // Timelines below use a six-hour interval; the default has its own test.
+      const worker=new ActivityWorker(store,{clock:()=>now,budget:0,recoveryMode:'backfill',recoveryBeginIntervalHours:6,...options,fetchRecord:()=>{throw new Error('No network expected');}});
       let begun;
       worker.generationExecutor=async operation=>{
         if(operation!=='begin')return;begun=store.beginCycle();worker.stopped=true;return begun;
@@ -58,7 +59,7 @@ for(const [name,start,before,after] of [
   ['spring','2026-03-28T23:00:00Z','2026-03-29T04:59:59Z','2026-03-29T05:00:00Z'],
   ['autumn','2026-10-24T23:00:00Z','2026-10-25T04:59:59Z','2026-10-25T05:00:00Z'],
 ])test(`recovery interval measures elapsed time across ${name} DST`,t=>{
-  const f=fixture(t,start),worker=new ActivityWorker(f.store,{clock:()=>Date.parse(before)});
+  const f=fixture(t,start),worker=new ActivityWorker(f.store,{clock:()=>Date.parse(before),recoveryBeginIntervalHours:6});
   assert.equal(worker.recoveryBeginAllowed(),false);worker.clock=()=>Date.parse(after);assert.equal(worker.recoveryBeginAllowed(),true);
 });
 test('daily Brussels 03:00 bypasses a still-closed recovery interval',async t=>{
@@ -96,10 +97,10 @@ test('working-generation continuation preserves its original begin time',async t
   f.at('2026-11-03T07:00:00Z');f.restart();assert.equal((await f.tick()).generation,cycle.generation);
   assert.equal(f.store.get('lastBeginAt'),'2026-11-03T06:00:00.000Z');assert.equal(f.store.get('sequence'),2);
 });
-test('recovery interval setting defaults to six hours and validates the supported range',t=>{
+test('recovery interval setting defaults to one day and validates the supported range',t=>{
   const key='ACTIVITY_INDEX_RECOVERY_BEGIN_INTERVAL_HOURS',saved=process.env[key];t.after(()=>{if(saved===undefined)delete process.env[key];else process.env[key]=saved;});
   const setIntervalEnv=value=>{process.env[key]=value;};
-  const f=fixture(t);setIntervalEnv('');assert.equal(new ActivityWorker(f.store).recoveryBeginInterval,6*HOUR);
+  const f=fixture(t);setIntervalEnv('');assert.equal(new ActivityWorker(f.store).recoveryBeginInterval,24*HOUR);
   for(const hours of ['1','24']) {setIntervalEnv(hours);assert.equal(new ActivityWorker(f.store).recoveryBeginInterval,Number(hours)*HOUR);}
   for(const value of ['0','25','1.5','invalid']) {setIntervalEnv(value);assert.throws(()=>new ActivityWorker(f.store),/between 1 and 24/);}
 });
