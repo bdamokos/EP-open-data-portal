@@ -3,6 +3,7 @@ import {sourceAvailability} from './source-availability.mjs';
 import {languageCode} from './ep-links.mjs';
 import {array,tail} from './activity-index-model.mjs';
 import {motionDocuments} from './activity-read-projections.mjs';
+import {amendmentStorage} from './amendment-storage.mjs';
 export function registerFastReads(db) {
   db.function('projection_event_date',{deterministic:true},(date,at)=>{
     const timestamp=/^\d+(\.\d+)?$/.test(at||'')?Number(at):Date.parse(at);
@@ -67,9 +68,7 @@ export function prepareFastReads(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS amendment_page_reads(generation INTEGER,id TEXT,target TEXT,date TEXT,outcome TEXT,number INTEGER,PRIMARY KEY(generation,id));
     CREATE INDEX IF NOT EXISTS amendment_page_order ON amendment_page_reads(generation,date DESC,target,number,id);
     CREATE INDEX IF NOT EXISTS amendment_page_target ON amendment_page_reads(generation,target,date DESC,number,id);`);
-  for(const [name,event,ref] of [['insert','INSERT','NEW'],['update','UPDATE','NEW'],['delete','DELETE',null]])db.exec(`CREATE TRIGGER IF NOT EXISTS fast_amendment_page_${name} AFTER ${event} ON amendments BEGIN
-    ${name==='insert'?'':`DELETE FROM amendment_page_reads WHERE generation=OLD.generation AND id=OLD.id;`}
-    ${ref?`INSERT OR REPLACE INTO amendment_page_reads VALUES (${ref}.generation,${ref}.id,${ref}.target,${ref}.date,${ref}.outcome,CAST(json_extract(${ref}.body,'$.number') AS INTEGER));`:''} END;`);
+  prepareAmendmentPageTriggers(db);
   for(const [table,projection,columns,selection] of [
     ['outside_contributions','outside_directory_reads','generation,speech,person,date,term,body',ref=>`${ref}.generation,${ref}.speech,${ref}.person,${ref}.date,json_extract(${ref}.body,'$.term'),compact_source_read(${ref}.body,'outside')`],
     ['amendment_targets','amendment_target_reads','generation,id,body',ref=>`${ref}.generation,${ref}.id,compact_source_read(${ref}.body,'target')`],
@@ -89,6 +88,15 @@ export function prepareFastReads(db) {
     INSERT INTO procedure_event_reads ${events(ref)};`:''} END;`);
   db.exec(`CREATE TABLE IF NOT EXISTS fast_read_progress(projection TEXT,generation INTEGER,cursor TEXT NOT NULL DEFAULT '',ready INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(projection,generation));`);
 }
+export function prepareAmendmentPageTriggers(db) {
+  const {table,body}=amendmentStorage(db);
+  for(const [name,event,ref] of [['insert','INSERT','NEW'],['update','UPDATE','NEW'],['delete','DELETE',null]]) {
+    const text=body==='body'?`${ref}.body`:`(SELECT body FROM amendment_bodies WHERE id=${ref}.body_id)`;
+    db.exec(`CREATE TRIGGER IF NOT EXISTS fast_amendment_page_${name} AFTER ${event} ON ${table} BEGIN
+      ${name==='insert'?'':`DELETE FROM amendment_page_reads WHERE generation=OLD.generation AND id=OLD.id;`}
+      ${ref?`INSERT OR REPLACE INTO amendment_page_reads VALUES (${ref}.generation,${ref}.id,${ref}.target,${ref}.date,${ref}.outcome,CAST(json_extract(${text},'$.number') AS INTEGER));`:''} END;`);
+  }
+}
 export function fastReadsReady(store,generation,projection='sources') {
   try{return Boolean(store.db.prepare('SELECT ready FROM fast_read_progress WHERE projection=? AND generation=?').get(projection,generation)?.ready);}catch{return false;}
 }
@@ -97,14 +105,15 @@ export function backfillFastReads(store,generation,limit=32) {
   return store.transaction(()=>{
     store.assertWriter();
     let changed=false;
-    for(const [projection,table,column] of [['sources','sources','key'],['outside','outside_contributions','speech'],['targets','amendment_targets','id'],['amendments','amendments','id']]) {
+    const amendments=amendmentStorage(store.db);
+    for(const [projection,table,column,body='body'] of [['sources','sources','key'],['outside','outside_contributions','speech'],['targets','amendment_targets','id'],['amendments',amendments.table,'id',amendments.body]]) {
       store.db.prepare('INSERT OR IGNORE INTO fast_read_progress(projection,generation) VALUES (?,?)').run(projection,generation);
       const progress=store.db.prepare('SELECT * FROM fast_read_progress WHERE projection=? AND generation=?').get(projection,generation);
       if(progress.ready)continue;
       const count=Math.max(1,Math.min(limit,32));
       const rows=projection==='outside'?store.db.prepare('SELECT speech,person FROM outside_contributions WHERE generation=? AND (speech,person)>(?,?) ORDER BY speech,person LIMIT ?').all(generation,...(progress.cursor?JSON.parse(progress.cursor):['','']),count):store.db.prepare(`SELECT ${column} cursor FROM ${table} WHERE generation=? AND ${column}>? ORDER BY ${column} LIMIT ?`).all(generation,progress.cursor,count);
       // Re-fire the normal inline maintenance, preserving every source byte and timestamp.
-      const update=store.db.prepare(`UPDATE ${table} SET body=body WHERE generation=? AND ${column}=?`+(projection==='outside'?' AND person=?':''));
+      const update=store.db.prepare(`UPDATE ${table} SET ${body}=${body} WHERE generation=? AND ${column}=?`+(projection==='outside'?' AND person=?':''));
       for(const row of rows)projection==='outside'?update.run(generation,row.speech,row.person):update.run(generation,row.cursor);
       store.db.prepare('UPDATE fast_read_progress SET cursor=?,ready=? WHERE projection=? AND generation=?').run((projection==='outside'&&rows.length?JSON.stringify([rows.at(-1).speech,rows.at(-1).person]):rows.at(-1)?.cursor)||progress.cursor,Number(rows.length===0),projection,generation);
       changed=true;

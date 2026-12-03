@@ -11,6 +11,7 @@ import { SPLIT_PARSER_VERSION } from './amendment-splits.mjs';
 import { AMENDMENT_LINKS_VERSION } from './activity-index-model.mjs';
 import {committeeAmendmentReference,committeeScopeKey} from './committee-amendments.mjs';
 import {copyProjectedGenerationRows,updateGenerationRows} from './generation-copy.mjs';
+import {amendmentRowWriter,amendmentStorage,createAmendmentIndexes,createLegacyAmendments} from './amendment-storage.mjs';
 const parse=value=>JSON.parse(value);
 export const amendmentLinkIndexVersion=1;
 export const amendmentParserUpgradeKey='amendment:parser-upgrade';
@@ -117,31 +118,15 @@ export function prepareCommitteeAmendmentIndexes(db) {
     CREATE INDEX IF NOT EXISTS amendment_procedure_scope ON amendment_procedure_targets(generation,procedure_id,scope,target);
     CREATE INDEX IF NOT EXISTS committee_preparation ON sources(generation,kind,key) WHERE kind IN ('procedure','document');
     CREATE INDEX IF NOT EXISTS committee_list_scope ON sources(generation,json_extract(body,'$.scopeKey')) WHERE kind='amendment-list';`);
-  const contributors=(row,from='')=>`SELECT ${row}.generation,${row}.id,replace(CAST(json_extract(author.value,'$.personId') AS TEXT),'person/',''),COALESCE(json_extract(${row}.body,'$.scope'),'plenary'),
-    COALESCE(json_extract(record.body,'$.proposerDate'),json_extract(record.body,'$.documentDate'),json_extract(record.body,'$.listDocumentDate')),procedure.value,
-    MAX(COALESCE(json_extract(record.body,'$.proposerDate'),json_extract(record.body,'$.documentDate'),json_extract(record.body,'$.listDocumentDate')),COALESCE(json_extract(record.body,'$.listDocumentDate'),json_extract(record.body,'$.proposerDate'),json_extract(record.body,'$.documentDate')),COALESCE(json_extract(${row}.body,'$.tabling.date'),json_extract(record.body,'$.proposerDate'),json_extract(record.body,'$.documentDate'),json_extract(record.body,'$.listDocumentDate'))),
-    COALESCE(json_extract(record.body,'$.proposerSource'),json_extract(record.body,'$.metadataSource')),COALESCE(json_extract(record.body,'$.listId'),json_extract(${row}.body,'$.listId'))
-    FROM ${from}(SELECT ${row}.body AS body UNION ALL SELECT value FROM json_each(${row}.body,'$.variants')) record,
-      json_each(COALESCE(json_extract(record.body,'$.procedureIds'),json_extract(${row}.body,'$.procedureIds'))) procedure,json_each(record.body,'$.authors') author
-    WHERE COALESCE(json_extract(record.body,'$.conflicted'),0)=0 AND ${supportedProposerDateSql('record.body')}
-      AND json_extract(author.value,'$.status')='resolved' AND replace(CAST(json_extract(author.value,'$.personId') AS TEXT),'person/','') GLOB '[1-9]*'
-      AND replace(CAST(json_extract(author.value,'$.personId') AS TEXT),'person/','') NOT GLOB '*[^0-9]*'
-      AND COALESCE(json_extract(${row}.body,'$.contributionKind'),'tabled-amendment')='tabled-amendment'
-      AND COALESCE(json_extract(${row}.body,'$.identityConflict'),0)=0 AND CAST(replace(CAST(json_extract(author.value,'$.personId') AS TEXT),'person/','') AS INTEGER)<=9007199254740991`;
-  const targets=(row,from='')=>`SELECT ${row}.generation,procedure.value,${row}.id,COALESCE(json_extract(${row}.body,'$.scope'),'plenary'),json_extract(${row}.body,'$.listId') FROM ${from}json_each(${row}.body,'$.procedureIds') procedure`;
-  const revision="INSERT INTO meta(key,value) VALUES ('amendmentMutationRevision','1') ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT);";
-  for(const [table,prefix,projection,identity] of [['amendments','amendment_contributor',contributors,'amendment_id'],['amendment_targets','amendment_procedure',targets,'target']]) {
-    const destination=table==='amendments'?'amendment_contributors':'amendment_procedure_targets';
-    for(const event of ['INSERT','UPDATE','DELETE']) {
-      const name=prefix+'_'+event.toLowerCase();db.exec('DROP TRIGGER IF EXISTS '+name);
-      db.exec(`CREATE TRIGGER ${name} AFTER ${event} ON ${table} BEGIN
-        DELETE FROM ${destination} WHERE generation=${event==='INSERT'?'NEW':'OLD'}.generation AND ${identity}=${event==='INSERT'?'NEW':'OLD'}.id;
-        ${event==='DELETE'?'':'INSERT OR IGNORE INTO '+destination+' '+projection('NEW')+';'} ${revision} END`);
-    }
+  const {table,body}=amendmentStorage(db);
+  prepareAmendmentContributorTriggers(db);
+  const targets=row=>`SELECT ${row}.generation,procedure.value,${row}.id,COALESCE(json_extract(${row}.body,'$.scope'),'plenary'),json_extract(${row}.body,'$.listId') FROM json_each(${row}.body,'$.procedureIds') procedure`;
+  prepareAmendmentProjectionTriggers(db,'amendment_targets','amendment_procedure','amendment_procedure_targets','target',targets);
+  for(const [source,destination,column] of [[table,'amendment_contributors',body],['amendment_targets','amendment_procedure_targets','body']]) {
     db.exec('DELETE FROM '+destination);
     // A correlated subquery in FROM is not lateral in SQLite. Replay the same
     // trigger for each retained row rather than use a separate projection rule.
-    for(const {generation} of db.prepare(`SELECT DISTINCT generation FROM ${table}`).all())updateGenerationRows(db,{table,key:'id',set:'body=body'},generation);
+    for(const {generation} of db.prepare(`SELECT DISTINCT generation FROM ${source}`).all())updateGenerationRows(db,{table:source,key:'id',set:`${column}=${column}`},generation);
   }
   const documents=(row,from='')=>`SELECT ${row}.generation,replace(replace(CASE WHEN ref.type='object' THEN json_extract(ref.value,'$.id') ELSE ref.value END,'https://data.europarl.europa.eu/',''),'http://data.europarl.europa.eu/',''),${row}.key
     FROM ${from}json_each(${row}.body,'$.inverse_created_a_realization_of') ref WHERE ${row}.kind='document'
@@ -153,6 +138,38 @@ export function prepareCommitteeAmendmentIndexes(db) {
   }
   db.exec('DELETE FROM committee_document_procedures');
   db.exec('INSERT OR IGNORE INTO committee_document_procedures '+documents('source','sources source,'));
+}
+
+export function prepareAmendmentContributorTriggers(db) {
+  const {table,body:column}=amendmentStorage(db);
+  const contributors=row=>{
+    const shared=column==='body_id',body=shared?'record.amendment_body':`${row}.body`;
+    const records=shared?`SELECT body,body AS amendment_body FROM amendment_bodies WHERE id=${row}.body_id
+      UNION ALL SELECT variant.value,payload.body FROM amendment_bodies payload,json_each(payload.body,'$.variants') variant WHERE payload.id=${row}.body_id`
+      :`SELECT ${body} AS body UNION ALL SELECT value FROM json_each(${body},'$.variants')`;
+    return `SELECT ${row}.generation,${row}.id,replace(CAST(json_extract(author.value,'$.personId') AS TEXT),'person/',''),COALESCE(json_extract(${body},'$.scope'),'plenary'),
+    COALESCE(json_extract(record.body,'$.proposerDate'),json_extract(record.body,'$.documentDate'),json_extract(record.body,'$.listDocumentDate')),procedure.value,
+    MAX(COALESCE(json_extract(record.body,'$.proposerDate'),json_extract(record.body,'$.documentDate'),json_extract(record.body,'$.listDocumentDate')),COALESCE(json_extract(record.body,'$.listDocumentDate'),json_extract(record.body,'$.proposerDate'),json_extract(record.body,'$.documentDate')),COALESCE(json_extract(${body},'$.tabling.date'),json_extract(record.body,'$.proposerDate'),json_extract(record.body,'$.documentDate'),json_extract(record.body,'$.listDocumentDate'))),
+    COALESCE(json_extract(record.body,'$.proposerSource'),json_extract(record.body,'$.metadataSource')),COALESCE(json_extract(record.body,'$.listId'),json_extract(${body},'$.listId'))
+    FROM (${records}) record,
+      json_each(COALESCE(json_extract(record.body,'$.procedureIds'),json_extract(${body},'$.procedureIds'))) procedure,json_each(record.body,'$.authors') author
+    WHERE COALESCE(json_extract(record.body,'$.conflicted'),0)=0 AND ${supportedProposerDateSql('record.body')}
+      AND json_extract(author.value,'$.status')='resolved' AND replace(CAST(json_extract(author.value,'$.personId') AS TEXT),'person/','') GLOB '[1-9]*'
+      AND replace(CAST(json_extract(author.value,'$.personId') AS TEXT),'person/','') NOT GLOB '*[^0-9]*'
+      AND COALESCE(json_extract(${body},'$.contributionKind'),'tabled-amendment')='tabled-amendment'
+      AND COALESCE(json_extract(${body},'$.identityConflict'),0)=0 AND CAST(replace(CAST(json_extract(author.value,'$.personId') AS TEXT),'person/','') AS INTEGER)<=9007199254740991`;
+  };
+  prepareAmendmentProjectionTriggers(db,table,'amendment_contributor','amendment_contributors','amendment_id',contributors);
+}
+
+function prepareAmendmentProjectionTriggers(db,table,prefix,destination,identity,projection) {
+  const revision="INSERT INTO meta(key,value) VALUES ('amendmentMutationRevision','1') ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT);";
+  for(const event of ['INSERT','UPDATE','DELETE']) {
+    const name=prefix+'_'+event.toLowerCase();db.exec('DROP TRIGGER IF EXISTS '+name);
+    db.exec(`CREATE TRIGGER ${name} AFTER ${event} ON ${table} BEGIN
+      DELETE FROM ${destination} WHERE generation=${event==='INSERT'?'NEW':'OLD'}.generation AND ${identity}=${event==='INSERT'?'NEW':'OLD'}.id;
+      ${event==='DELETE'?'':'INSERT OR IGNORE INTO '+destination+' '+projection('NEW')+';'} ${revision} END`);
+  }
 }
 
 export function amendmentProcedureTargets(store,procedure,{scope='all',committee=null,limit=1001}={}) {
@@ -184,10 +201,10 @@ export function amendmentContributors(store,{procedures,asOf=null,member=null,sc
   return {items:rows.slice(0,limit).map(row=>({...row,source:row.source?parse(row.source):null,procedureIds:row.procedureIds?parse(row.procedureIds):[]})),next:truncated?offset+limit:null,truncated};
 }
 export function amendmentsSchema(db) {
-  db.exec(`CREATE TABLE IF NOT EXISTS amendments (generation INTEGER, id TEXT, target TEXT, date TEXT, outcome TEXT, body TEXT, PRIMARY KEY(generation,id));
-    CREATE INDEX IF NOT EXISTS amendment_target ON amendments(generation,target,date DESC,id);
-    CREATE INDEX IF NOT EXISTS amendment_outcome ON amendments(generation,outcome,date DESC,id);
-    CREATE TABLE IF NOT EXISTS amendment_jobs (generation INTEGER,key TEXT,kind TEXT,body TEXT,priority INTEGER,done INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,retry_at INTEGER DEFAULT 0,error TEXT,PRIMARY KEY(generation,key));
+  const {table}=amendmentStorage(db);
+  if(table==='amendments')createLegacyAmendments(db);
+  createAmendmentIndexes(db,table);
+  db.exec(`CREATE TABLE IF NOT EXISTS amendment_jobs (generation INTEGER,key TEXT,kind TEXT,body TEXT,priority INTEGER,done INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,retry_at INTEGER DEFAULT 0,error TEXT,PRIMARY KEY(generation,key));
     CREATE TABLE IF NOT EXISTS amendment_author_targets (generation INTEGER,name TEXT,target TEXT,PRIMARY KEY(generation,name,target));
     CREATE TABLE IF NOT EXISTS amendment_member_dependencies (generation INTEGER,person_id TEXT,target TEXT,PRIMARY KEY(generation,person_id,target));
     CREATE TABLE IF NOT EXISTS amendment_dependency_bootstrap (generation INTEGER PRIMARY KEY,stage TEXT,after_key TEXT,ready INTEGER DEFAULT 0);
@@ -212,11 +229,17 @@ export function amendmentReadIndexes(db) {
   db.exec('CREATE TABLE IF NOT EXISTS amendment_read_flags(generation INTEGER,id TEXT,target TEXT,wording INTEGER,proposer INTEGER,splits INTEGER,freshness INTEGER,PRIMARY KEY(generation,id))');
   db.exec('CREATE INDEX IF NOT EXISTS amendment_read_scope ON amendment_read_flags(generation,target,wording,proposer,splits,freshness)');
 
-  for(const name of ['insert','update'])db.exec('DROP TRIGGER IF EXISTS amendment_read_'+name);
-  for(const event of ['INSERT','UPDATE OF body,target'])db.exec(`CREATE TRIGGER IF NOT EXISTS amendment_read_${event.split(' ')[0].toLowerCase()} AFTER ${event} ON amendments BEGIN
-    INSERT OR REPLACE INTO amendment_read_flags SELECT NEW.generation,NEW.id,NEW.target,${amendmentReadFlagsSql('NEW.body')}; END`);
-  db.exec('CREATE TRIGGER IF NOT EXISTS amendment_read_delete AFTER DELETE ON amendments BEGIN DELETE FROM amendment_read_flags WHERE generation=OLD.generation AND id=OLD.id; END');
+  prepareAmendmentReadTriggers(db);
   db.exec('INSERT OR REPLACE INTO amendment_read_flags '+amendmentReadProjectionSql);
+}
+
+export function prepareAmendmentReadTriggers(db) {
+  const {table,body}=amendmentStorage(db);
+  for(const name of ['insert','update'])db.exec('DROP TRIGGER IF EXISTS amendment_read_'+name);
+  const shared=body==='body_id';
+  for(const event of ['INSERT',`UPDATE OF ${body},target`])db.exec(`CREATE TRIGGER IF NOT EXISTS amendment_read_${event.split(' ')[0].toLowerCase()} AFTER ${event} ON ${table} BEGIN
+    INSERT OR REPLACE INTO amendment_read_flags SELECT NEW.generation,NEW.id,NEW.target,${amendmentReadFlagsSql(shared?'body':'NEW.body')}${shared?' FROM amendment_bodies WHERE id=NEW.body_id':''}; END`);
+  db.exec(`CREATE TRIGGER IF NOT EXISTS amendment_read_delete AFTER DELETE ON ${table} BEGIN DELETE FROM amendment_read_flags WHERE generation=OLD.generation AND id=OLD.id; END`);
 }
 
 function extensionGeneration(db) {
@@ -224,7 +247,7 @@ function extensionGeneration(db) {
   // that rolling back to this image stays safe.
   const building=JSON.parse(db.prepare("SELECT value FROM meta WHERE key='generationBegin'").get()?.value??'null')?.generation??-1;
   // Two ranges keep each MAX an index seek. A generation number is never reused.
-  const newest=['amendments','amendment_targets','amendment_jobs'].flatMap(table=>[`SELECT MAX(generation) generation FROM ${table} WHERE generation>?1`,`SELECT MAX(generation) FROM ${table} WHERE generation<?1`]).join(' UNION ALL ');
+  const newest=[amendmentStorage(db).table,'amendment_targets','amendment_jobs'].flatMap(table=>[`SELECT MAX(generation) generation FROM ${table} WHERE generation>?1`,`SELECT MAX(generation) FROM ${table} WHERE generation<?1`]).join(' UNION ALL ');
   return db.prepare(`SELECT MAX(generation) AS generation FROM (${newest})`).get(building)?.generation || 0;
 }
 // The generation amendmentsCopy would read from. Active when it can serve reads
@@ -232,14 +255,17 @@ function extensionGeneration(db) {
 export function amendmentSnapshotSource(db,active) {
   const source=extensionGeneration(db)||active;
   if(source!==active)return source;
-  return !db.prepare('SELECT 1 FROM amendments WHERE generation=? LIMIT 1').get(active)||db.prepare('SELECT 1 FROM amendment_targets WHERE generation=? LIMIT 1').get(active)?active:null;
+  return !db.prepare(`SELECT 1 FROM ${amendmentStorage(db).table} WHERE generation=? LIMIT 1`).get(active)||db.prepare('SELECT 1 FROM amendment_targets WHERE generation=? LIMIT 1').get(active)?active:null;
 }
 export function amendmentsCopy(db,generation,active,{source=extensionGeneration(db)||active,amendmentsCopied=false}={}) {
   // Legacy workers advance core generations without knowing these additive
   // tables. Adopt their last retained extension snapshot before deleting any
   // rows, including pending page cursors, rather than copying an empty core ID.
   if(source && source!==generation) {
-    if(!amendmentsCopied)copyProjectedGenerationRows(db,{table:'amendments',key:'id',select:'INSERT OR IGNORE INTO amendments SELECT ?,id,target,date,outcome,body FROM amendments'},generation,source,{replay:source!==active});
+    if(!amendmentsCopied) {
+      const {table,body}=amendmentStorage(db);
+      copyProjectedGenerationRows(db,{table,key:'id',select:`INSERT OR IGNORE INTO ${table} SELECT ?,id,target,date,outcome,${body} FROM ${table}`},generation,source,{replay:source!==active});
+    }
     db.prepare('INSERT OR IGNORE INTO amendment_author_targets SELECT ?,name,target FROM amendment_author_targets WHERE generation=?').run(generation,source);
     db.prepare('INSERT OR IGNORE INTO amendment_member_dependencies SELECT ?,person_id,target FROM amendment_member_dependencies WHERE generation=?').run(generation,source);
     db.prepare('INSERT OR IGNORE INTO amendment_dependency_bootstrap SELECT ?,stage,after_key,ready FROM amendment_dependency_bootstrap WHERE generation=?').run(generation,source);
@@ -403,7 +429,7 @@ export function saveAmendmentRows(store,generation,target,rows,coverage,{observe
     // A target rebuild re-derives every row, but one list refresh usually
     // changes only its own rows. Identical rows keep their stored bytes.
     const stored=new Map(prior.map(row=>[row.id,row]));
-    const put=store.db.prepare('INSERT OR REPLACE INTO amendments VALUES (?,?,?,?,?,?)');
+    const put=amendmentRowWriter(store.db);
     const memberDependencies=new Set();
     for(const row of merged.values()) {
       // Include parallel-language and ambiguous resolution candidates whose
@@ -416,7 +442,7 @@ export function saveAmendmentRows(store,generation,target,rows,coverage,{observe
       }
       const outcome=amendmentRowOutcome(row),date=row.date || target.date || '',body=JSON.stringify({...row,outcome}),previous=stored.get(row.id);
       if(previous?.body===body&&previous.date===date&&previous.outcome===outcome)continue;
-      put.run(generation,row.id,target.id,date,outcome,body);
+      put(generation,row.id,target.id,date,outcome,body);
     }
     const dependency=store.db.prepare('INSERT OR IGNORE INTO amendment_member_dependencies VALUES (?,?,?)');
     for(const person of memberDependencies)dependency.run(generation,person,target.id);
