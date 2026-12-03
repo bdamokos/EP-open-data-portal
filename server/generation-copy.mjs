@@ -45,7 +45,7 @@ export function copyFastReadProgress(db,projection,generation,source) {
   db.prepare('INSERT OR REPLACE INTO fast_read_progress(projection,generation,cursor,ready) SELECT projection,?,cursor,ready FROM fast_read_progress WHERE projection=? AND generation=?').run(generation,projection,source);
 }
 export function copyProjectedGenerationRows(db,spec,generation,source,{replay=false}={}) {
-  const [projection,tables]=projections[spec.table];
+  const [projection,tables]=projections[spec.table==='amendment_rows'?'amendments':spec.table];
   // Existing destination rows (extension replay) and incomplete backfills must
   // retain ordinary trigger semantics. The caller owns the single transaction.
   if(!db.isTransaction)throw new Error('Generation copy requires a transaction.');
@@ -57,7 +57,7 @@ export function copyProjectedGenerationRows(db,spec,generation,source,{replay=fa
   try {
     const result=db.prepare(`${spec.select} WHERE generation=?`).run(generation,source);
     // The contributor insert trigger also invalidates mutation-sensitive cursors.
-    if(spec.table==='amendments' && Number(result.changes))db.prepare("INSERT INTO meta(key,value) VALUES ('amendmentMutationRevision',?) ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(value AS INTEGER)+CAST(excluded.value AS INTEGER) AS TEXT)").run(String(result.changes));
+    if(projection==='amendments' && Number(result.changes))db.prepare("INSERT INTO meta(key,value) VALUES ('amendmentMutationRevision',?) ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(value AS INTEGER)+CAST(excluded.value AS INTEGER) AS TEXT)").run(String(result.changes));
     for(const table of tables) {
       const columns=db.prepare(`PRAGMA table_info(${table})`).all().map(row=>row.name).filter(name=>name!=='generation');
       db.prepare(`INSERT INTO ${table}(generation,${columns.join(',')}) SELECT ?,${columns.join(',')} FROM ${table} WHERE generation=?`).run(generation,source);
@@ -71,10 +71,10 @@ export function copyProjectedGenerationRows(db,spec,generation,source,{replay=fa
 // A separate shared schema gate installs only trigger definitions. Keep existing
 // SQL (including mutation revisions) intact and never replay the retained corpus.
 export const generationCopySchemaVersion=1;
-export function prepareGenerationCopy(db) {
-  for(const name of ['amendment_contributor_insert','amendment_read_insert','fast_amendment_page_insert',
+export function prepareGenerationCopy(db,names=['amendment_contributor_insert','amendment_read_insert','fast_amendment_page_insert',
     'motion_links_insert','report_procedures_insert','amendment_sitting_insert','motion_sitting_insert',
     'refresh_policy_insert','dossier_documents_insert','committee_document_insert']) {
+  for(const name of names) {
     const {sql}=db.prepare("SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?").get(name);
     if(sql.includes('fastReadCopyGeneration'))continue;
     db.exec('DROP TRIGGER '+name);

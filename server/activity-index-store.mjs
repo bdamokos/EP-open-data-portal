@@ -28,6 +28,7 @@ import { CATEGORIES, CATEGORY_GROUPS, CATEGORY_GAPS, localize, documentFiles, do
 import { isMotion, motionOutcome, motionReference, motionSourceKey } from './motion-outcomes.mjs';
 import {committeeAmendmentIndexVersion,prepareCommitteeAmendmentIndexes,amendmentParserCursorIndexVersion,prepareAmendmentParserCursorIndex,amendmentContributorIdentityIndexVersion,prepareAmendmentContributorIdentityIndex} from './amendments-store.mjs';
 import { amendmentReadVersion, amendmentReadIndexes, amendmentLinkIndexVersion, amendmentLinkIndexes, amendmentParserSourceRevisionKey, amendmentsSchema, amendmentsCopy, amendmentsPrune, amendmentFailureSummary, amendmentGeneration } from './amendments-store.mjs';
+import {amendmentStorage} from './amendment-storage.mjs';
 import {AMENDMENT_EXTRACTION_VERSION} from './amendment-documents.mjs';
 import {outsideSchema,outsideCopy,outsideTasksCopy,outsidePrune} from './outside-store.mjs';
 import {observeSqlite,threadReadBytes} from './sqlite-observability.mjs';
@@ -596,7 +597,7 @@ export class ActivityStore {
     const recoveryExamples=this.db.prepare('SELECT body,attempts,retry_at,error FROM tasks WHERE '+recoveryWhere+' ORDER BY key LIMIT 20').all(recoveryGeneration).map(task=>{const body=parse(task.body);return {sourceId:body.recoveryId,detectedAt:body.detectedAt,searchWindow:body.searchWindow,attempts:task.attempts,nextRetryAt:new Date(task.retry_at || this.clock()).toISOString(),lastError:task.error};});
     const gapCount=this.db.prepare('SELECT COUNT(*) AS n FROM refresh_gaps WHERE generation=?').get(generation).n;
     const gapExamples=this.db.prepare("SELECT key,kind,error,attempts,failed_at AS failedAt,CASE WHEN kind='coverage' THEN NULL ELSE retry_at END AS retryAt,sitting_id AS sittingId,json_extract(body,'$.endpoint') AS endpoint,json_extract(body,'$.recoveryId') AS sourceId,json_extract(body,'$.start') AS start,json_extract(body,'$.end') AS end FROM refresh_gaps WHERE generation=? ORDER BY key LIMIT 20").all(generation).map(gap=>({...gap,retryAt:gap.retryAt===null?null:new Date(gap.retryAt).toISOString()}));
-    const refreshSnapshotReady=refreshSnapshotMatches(this);
+    const refreshSnapshotReady=refreshSnapshotMatches(this),amendmentsGeneration=amendmentGeneration(this);
     return { schemaVersion:2, enabled:true, term:10, complete:Boolean(active)&&gapCount===0&&refreshSnapshotReady, servingGeneration:generation,
       history:historyReadiness(this,generation),
       refreshSnapshotReady,officialContext:this.get('officialContextCapacity')?{version:OFFICIAL_CONTEXT_STATUS_VERSION,...this.get('officialContextCapacity')}:null,documentBodies:this.get('documentBodyCapacity')||null,
@@ -605,7 +606,7 @@ export class ActivityStore {
       phase:cycle?.phase || (active?'ready':'waiting'), lastSuccessfulRefresh:this.get('lastSuccess'), refreshStartedAt:cycle?.startedAt || null,
       stale:!this.get('lastSuccess') || this.clock()-Date.parse(this.get('lastSuccess'))>26*60*60_000,
       refreshInProgress:Boolean(cycle), progress:cycle?this.taskCounts(cycle.generation):null, backgroundRequests:cycle?.requests || 0, lastRefreshRequests:this.get('lastRefreshRequests') || 0,
-      amendments:{indexed:this.db.prepare('SELECT COUNT(*) AS n FROM amendments WHERE generation=?').get(amendmentGeneration(this)).n,servingGeneration:amendmentGeneration(this),failures:amendmentFailureSummary(this)},
+      amendments:{indexed:this.db.prepare(`SELECT COUNT(*) AS n FROM ${amendmentStorage(this.db).table} WHERE generation=?`).get(amendmentsGeneration).n,servingGeneration:amendmentsGeneration,failures:amendmentFailureSummary(this)},
       pendingSpeechRecoveries:{count:recoveryCount,examples:recoveryExamples},
       sourceCounts:Object.fromEntries(counts.map(c=>[c.kind,c.count])), currentMeps:this.db.prepare('SELECT COUNT(*) AS n FROM members').get().n,
       rosterFetchedAt:this.get('rosterFetchedAt'), lastError:cycle?.phase==='paused' ? cycle.error : cycle ? this.db.prepare('SELECT error FROM tasks WHERE generation=? AND (done IN (-1,0) OR done IS NULL) AND error IS NOT NULL ORDER BY retry_at DESC LIMIT 1').get(cycle.generation)?.error || null : null, exclusiveWriterActive:Boolean(lease && lease.expires>this.clock()),

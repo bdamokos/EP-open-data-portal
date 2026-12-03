@@ -42,6 +42,7 @@ import { ODP_BASE, boundedUpstream, backoffUpstream, observedOdpFetch } from './
 import { amendmentTask, rebuildAmendmentTarget, scheduleAmendments, scheduleSittingOutcomes, prepareAmendments, amendmentParserUpgradeDue, prepareAmendmentParserUpgrade, parseSavedSplits, refreshSittingTargets, failAmendmentTask, amendmentDownloads } from './amendments-worker.mjs';
 import { projectAmendmentDecisions, projectAmendmentSplits, AMENDMENT_SITTING_PROJECTION_VERSION } from './amendments.mjs';
 import { amendmentReadVersion, nextAmendmentTask, amendmentGeneration, amendmentsCopy, amendmentCompletionMarker, invalidateAmendmentLinks } from './amendments-store.mjs';
+import {amendmentBodyGcPending,collectAmendmentBodies} from './amendment-storage.mjs';
 import {spId,validateTA,validateReply,projectFollowup,projectFollowupReferences,followupReferences} from './commission-followups-model.mjs';
 import {mutableRecoveryDue} from './mutable-document-recovery.mjs';
 import {generationBeginPending} from './generation-begin.mjs';
@@ -907,7 +908,8 @@ export class ActivityWorker {
     const officialDue=Boolean(this.officialContext?.due());
     const documentBodiesDue=this.documentBodies.due(),baseBackfillDue=this.baseBackfill?.due(),placementLogDue=this.placementLog?.due();
     const projectionDue=this.projectionGenerations().length>0||this.questionFileGenerations().length>0;
-    if(!votingListsDue&&!due&&!pressDue&&!snapshotsDue&&!projectionDue&&!officialDue&&!documentBodiesDue&&!baseBackfillDue&&!placementLogDue || !this.store.acquire())return;
+    const bodyGcDue=amendmentBodyGcPending(this.store.db);
+    if(!votingListsDue&&!due&&!pressDue&&!snapshotsDue&&!projectionDue&&!officialDue&&!documentBodiesDue&&!baseBackfillDue&&!placementLogDue&&!bodyGcDue || !this.store.acquire())return;
     // Lease loss cancels one iteration. Only stop() shuts down the service;
     // a later tick must acquire ownership again before it can resume work.
     this.controller=new AbortController();
@@ -922,6 +924,7 @@ export class ActivityWorker {
         if(this.stopped)return;
         this.controller.signal.throwIfAborted();
       }
+      if(bodyGcDue)this.collectAmendmentBodyBatch();
       // Commits a finished list and starts the next on its own thread; never waits.
       this.placementLog?.step();
       for(const generation of this.questionFileGenerations()) {
@@ -962,7 +965,13 @@ export class ActivityWorker {
         // Local migrations must progress even when no upstream job is due.
         // Yield between commits and keep each idle turn within one second.
         const localDeadline=Math.min(this.runDeadline,this.monotonic()+1000);
-        while(!this.stopped&&!this.controller.signal.aborted&&this.monotonic()<localDeadline&&this.projectionGenerations().length)await this.fillProjectionBatch();
+        while(!this.stopped&&!this.controller.signal.aborted&&this.monotonic()<localDeadline) {
+          if(this.projectionGenerations().length)await this.fillProjectionBatch();
+          else if(amendmentBodyGcPending(this.store.db)) {
+            this.collectAmendmentBodyBatch();
+            await projectionYield(undefined,{signal:this.controller.signal});
+          } else break;
+        }
         return;
       }
       if(this.stopped)return;
@@ -1130,6 +1139,9 @@ export class ActivityWorker {
       if(!this.stopped&&this.generationExecutor&&topicRebuildDue(this.store,this.clock()))await this.generationExecutor('topics',{generation:this.store.get('active'),signal:this.controller.signal});
       if(!this.stopped&&cycle&&this.store.get('working'))publishMissingHistory(this.store,generation);
     } finally {clearInterval(heartbeat);this.store.release();this.running=false;delete this.runDeadline;}
+  }
+  collectAmendmentBodyBatch() {
+    this.store.transaction(()=>{this.store.assertWriter();collectAmendmentBodies(this.store.db);});
   }
   stop(){this.stopped=true;this.controller.abort();this.placementLog?.stop();if(!this.running)this.store.release();}
 }

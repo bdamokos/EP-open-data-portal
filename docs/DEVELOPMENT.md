@@ -108,6 +108,18 @@ Disk budgets (MiB unless stated):
 
 When one of these budgets is full, collection pauses until it is raised; retained sources aren’t evicted. Portraits have their own 1.4 GB cap.
 
+### Shared amendment bodies pilot
+
+The application opens either activity-index layout. To share byte-identical bodies for the same amendment across generations, stop the app, wait for the writer lease to release or expire, and run:
+
+```sh
+node server/migrate-amendment-bodies.mjs --activity-dir DIR
+```
+
+Keep the app stopped until the command finishes. After interruption, rerun the same command to continue from its last committed batch. Allow space for both amendment layouts, SQLite temporary files and the WAL during the conversion. The old table’s pages become available for SQLite to reuse. The command leaves the database file allocated, which counts toward the activity index’s disk budget.
+
+Before starting an older image that requires the legacy amendment table, stop the app and run the same command with `--reverse` using the migration-capable image or checkout. Wait for the reverse migration to finish before starting the older image.
+
 ## Operations
 
 - `node server/placement-log-report.mjs --since YYYY-MM-DD` lists amendments on newly held lists that could not be placed, by reason and week. It reads `ACTIVITY_INDEX_DIR` (or `--index-dir`); `PLACEMENT_LOG_ENABLED=false` stops the logging.

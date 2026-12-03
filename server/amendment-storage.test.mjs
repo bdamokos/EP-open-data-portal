@@ -1,0 +1,246 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {ActivityStore,ACTIVITY_SCHEMA_GATES} from './activity-index-store.mjs';
+import {amendmentById,amendmentContributors,amendmentsPage,saveAmendmentRows} from './amendments-store.mjs';
+import {amendmentBodyGcPending,amendmentRowWriter,collectAmendmentBodies} from './amendment-storage.mjs';
+import {discardGenerationBegin} from './generation-begin.mjs';
+import {migrateAmendmentBodies} from './migrate-amendment-bodies.mjs';
+import {prepareIndexes} from './migrate-indexes.mjs';
+
+const clock=()=>Date.parse('2026-11-02T02:00:00Z');
+const target='A-10-2026-0001',date='2026-10-13',revision='amendmentMutationRevision';
+const id=number=>target+'-AM-'+number;
+const record=(number,extra={})=>({id:id(number),number,targetDocumentId:target,date,documentDate:date,proposerDate:date,
+  procedureIds:['2026-0001'],authors:[{personId:'42',status:'resolved'}],language:'en',gaps:[],
+  variants:[{documentDate:date,authors:[{personId:'43',status:'resolved'}]}],...extra});
+const body=number=>JSON.stringify(record(number));
+const bodyId=(db,generation,number)=>db.prepare('SELECT body_id FROM amendment_rows WHERE generation=? AND id=?').get(generation,id(number))?.body_id;
+const countBodies=db=>db.prepare('SELECT COUNT(*) n FROM amendment_bodies').get().n;
+const layout=db=>db.prepare("SELECT type FROM sqlite_schema WHERE name='amendments'").get().type;
+const open=directory=>{const store=new ActivityStore(directory,{clock});assert(store.acquire());return store;};
+const migrate=(activityDirectory,options)=>migrateAmendmentBodies({activityDirectory,clock,batch:2,log:()=>{},...options});
+const projected=['amendment_contributors','amendment_read_flags','amendment_page_reads','amendment_target_reads','amendment_procedure_targets','fast_read_progress'];
+const snapshot=store=>({
+  rows:store.db.prepare('SELECT * FROM amendments ORDER BY generation,id').all(),
+  projections:Object.fromEntries(projected.map(table=>[table,store.db.prepare(`SELECT * FROM ${table}`).all().map(row=>JSON.stringify(row)).sort()])),
+  revision:store.get(revision),
+  status:store.status().amendments,
+  page:amendmentsPage(store,{document:target}),
+  filtered:amendmentsPage(store,{document:target,member:'42',procedure:'2026-0001'}),
+  amendment:amendmentById(store,{document:target,id:id(1)}),
+  contributors:amendmentContributors(store,{procedures:['2026-0001']}),
+});
+function fixture(t) {
+  const directory=mkdtempSync(path.join(tmpdir(),'amendment-storage-'));
+  t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  const store=open(directory),{db}=store;
+  try {
+    const put=amendmentRowWriter(db);
+    for(const generation of [1,2]) {
+      assert.equal(store.beginCycle({batched:false}).generation,generation);
+      store.transaction(()=>{
+        if(generation===2)db.prepare('DELETE FROM amendments WHERE generation=? AND id=?').run(generation,id(4));
+        put(generation,id(1),target,date,'unavailable',body(1));
+        put(generation,id(2),target,date,'unavailable',body(2)+(generation===2?'\n':''));
+        // Identical text under a different ID is outside the sharing rule.
+        put(generation,id(3),target,date,'unavailable',body(1));
+        if(generation===1)put(generation,id(4),target,date,'unavailable',body(4));
+        db.prepare('INSERT OR REPLACE INTO amendment_targets VALUES (?,?,?)').run(generation,target,JSON.stringify({id:target,procedureIds:['2026-0001']}));
+      });
+      while(store.backfillFastReads(generation)){}
+      store.set('questionFileBackfill:'+generation,{version:1});
+      store.publish(generation);
+    }
+    return {directory,expected:snapshot(store)};
+  } finally {store.close();}
+}
+
+test('the offline command fences writers, resumes both directions and preserves reads and projections',t=>{
+  const {directory,expected}=fixture(t),locked=open(directory);
+  try {assert.throws(()=>migrate(directory),/Writer lease is active/);}
+  finally {locked.close();}
+  const stop=Error('interrupted after a committed batch');
+  const interrupt={log:(_prefix,message)=>{if(message.startsWith('Copied '))throw stop;}};
+  assert.throws(()=>migrate(directory,interrupt),error=>error===stop);
+  const interrupted=new ActivityStore(directory,{clock});
+  try {
+    assert.equal(layout(interrupted.db),'table');
+    assert.equal(interrupted.get('amendmentBodyMigration').rows,2);
+    assert.deepEqual(interrupted.get('amendmentBodyMigration').cursor,[id(1),2]);
+    assert.throws(()=>interrupted.acquire(),/migration is pending/);
+    assert.deepEqual(snapshot(interrupted),expected);
+  } finally {interrupted.close();}
+  assert.throws(()=>migrate(directory,{reverse:true}),/original direction/);
+  assert.deepEqual(migrate(directory),{finished:true,rows:7});
+  assert.deepEqual(migrate(directory),{noop:true});
+
+  const preparation=()=>prepareIndexes({activityDirectory:directory,clock,log:()=>{}})[0];
+  assert.equal(preparation().noop,true);
+  const shared=open(directory);
+  try {
+    const {db}=shared;
+    assert.equal(layout(db),'view');
+    assert.equal(shared.get('amendmentBodyLayout'),1);
+    assert.deepEqual(snapshot(shared),expected);
+    assert.equal(countBodies(db),5);
+    assert.equal(bodyId(db,1,1),bodyId(db,2,1));
+    assert.notEqual(bodyId(db,1,1),bodyId(db,2,3));
+    assert.notEqual(bodyId(db,1,2),bodyId(db,2,2));
+    assert.throws(()=>db.prepare('DELETE FROM amendments').run(),/view/);
+    assert.deepEqual(db.prepare('SELECT body_id FROM amendment_rows WHERE body_id NOT IN (SELECT id FROM amendment_bodies)').all(),[]);
+    for(const [where,key] of [
+      ['generation=2 AND id=?','sqlite_autoindex_amendment_rows_1'],
+      ['generation=2 AND target=? ORDER BY date DESC,id','amendment_target'],
+      ['generation=2 AND outcome=? ORDER BY date DESC,id','amendment_outcome'],
+    ]) {
+      const plan=db.prepare('EXPLAIN QUERY PLAN SELECT body FROM amendments WHERE '+where).all(target).map(row=>row.detail).join('\n');
+      assert.match(plan,new RegExp('SEARCH r USING INDEX '+key));
+      assert.match(plan,/SEARCH b USING INTEGER PRIMARY KEY/);
+      assert.doesNotMatch(plan,/SCAN |TEMP B-TREE/);
+    }
+    const pagePlan=db.prepare(`EXPLAIN QUERY PLAN SELECT source.body FROM (
+      SELECT generation,id,date,target,number FROM amendment_page_reads WHERE generation=2 AND target=? ORDER BY date DESC,target,number,id LIMIT 20
+    ) page JOIN amendments source ON source.generation=page.generation AND source.id=page.id`).all(target).map(row=>row.detail).join('\n');
+    assert.match(pagePlan,/SEARCH amendment_page_reads USING COVERING INDEX amendment_page_target/);
+    assert.match(pagePlan,/SEARCH r USING INDEX sqlite_autoindex_amendment_rows_1/);
+    assert.match(pagePlan,/SEARCH b USING INTEGER PRIMARY KEY/);
+  } finally {shared.close();}
+
+  assert.throws(()=>migrate(directory,{reverse:true,...interrupt}),error=>error===stop);
+  const reversing=new ActivityStore(directory,{clock,readOnly:true});
+  try {assert.equal(layout(reversing.db),'view');assert.deepEqual(snapshot(reversing),expected);}
+  finally {reversing.close();}
+  assert.deepEqual(migrate(directory,{reverse:true}),{finished:true,rows:7});
+  assert.deepEqual(migrate(directory,{reverse:true}),{noop:true});
+  const restored=open(directory);
+  try {
+    assert.equal(layout(restored.db),'table');
+    assert.equal(restored.get('amendmentBodyLayout'),null);
+    assert.deepEqual(snapshot(restored),expected);
+    assert.deepEqual(restored.db.prepare("SELECT name FROM sqlite_schema WHERE name GLOB 'amendment_bod*' OR name GLOB 'amendment_migration*' OR name='amendment_rows'").all(),[]);
+    restored.db.prepare('UPDATE amendments SET body=? WHERE generation=2 AND id=?').run(JSON.stringify(record(8)),id(1));
+    assert.equal(restored.db.prepare('SELECT number FROM amendment_page_reads WHERE generation=2 AND id=?').get(id(1)).number,8);
+  } finally {restored.close();}
+});
+
+for(const batched of [false,true])test(`shared ${batched?'batched':'atomic'} rotation and later writes store only new bodies`,t=>{
+  const {directory}=fixture(t);
+  migrate(directory);
+  const store=open(directory),{db}=store;
+  try {
+    const before=store.get(revision),pauses=[];
+    const cycle=store.beginCycle({batched,batch:1,pause:ms=>pauses.push(ms)});
+    assert.equal(cycle.generation,3);
+    if(batched)assert.ok(pauses.length>5);
+    assert.ok(store.get(revision)>=before+3);
+    assert.ok(store.fastReadsReady(3,'amendments'));
+    for(const number of [1,2,3])assert.equal(bodyId(db,2,number),bodyId(db,3,number));
+    assert.equal(countBodies(db),3,'prune collects just the two bodies unique to generation 1');
+    for(const table of projected) {
+      const rows=generation=>db.prepare(`SELECT * FROM ${table} WHERE generation=?`).all(generation).map(({generation,...row})=>JSON.stringify(row)).sort();
+      assert.deepEqual(rows(3),rows(2),table);
+    }
+    // Both formats have the same decoded fields, but only identical bytes share storage.
+    const raw=body(2)+'\n';
+    store.transaction(()=>amendmentRowWriter(db)(3,id(2),target,date,'adopted',raw));
+    assert.equal(countBodies(db),3);
+    store.transaction(()=>amendmentRowWriter(db)(3,id(2),target,date,'adopted',body(2)));
+    assert.equal(countBodies(db),4);
+    const changed=record(2,{number:12,authors:[{personId:'99',status:'resolved'}]});
+    saveAmendmentRows(store,3,{id:target,date},[changed],{gaps:[]});
+    assert.notEqual(bodyId(db,2,2),bodyId(db,3,2));
+    const written=countBodies(db);
+    assert.equal(db.prepare('SELECT number FROM amendment_page_reads WHERE generation=3 AND id=?').get(id(2)).number,12);
+    assert.ok(db.prepare('SELECT 1 FROM amendment_contributors WHERE generation=3 AND amendment_id=? AND person_id=?').get(id(2),'99'));
+    assert.ok(written>=4);
+    const same=db.prepare('SELECT body FROM amendments WHERE generation=3 AND id=?').get(id(2)).body;
+    store.transaction(()=>amendmentRowWriter(db)(3,id(2),target,date,'adopted',same));
+    assert.equal(countBodies(db),written,'changing a scalar alone keeps the body');
+    assert.equal(db.prepare('SELECT outcome FROM amendment_page_reads WHERE generation=3 AND id=?').get(id(2)).outcome,'adopted');
+  } finally {store.close();}
+});
+
+test('collection resumes across commits and protects a reference in a partial working copy',t=>{
+  const {directory}=fixture(t);
+  migrate(directory);
+  let store=open(directory);
+  try {
+    const stop=Error('partial generation');
+    assert.throws(()=>store.beginCycle({batch:1,pause:()=>{
+      if(bodyId(store.db,3,1))throw stop;
+    }}),error=>error===stop);
+    const original=bodyId(store.db,3,1);
+    const extra=[];
+    store.transaction(()=>{
+      const put=amendmentRowWriter(store.db);
+      put(2,id(1),target,date,'unavailable',body(5));
+      for(const number of [5,6]) {
+        put(2,id(number),target,date,'unavailable',body(number));
+        extra.push(bodyId(store.db,2,number));
+      }
+      store.db.prepare('DELETE FROM amendment_rows WHERE generation=2 AND id IN (?,?)').run(id(5),id(6));
+      // Reusing a queued candidate before collection must be safe too.
+      store.db.prepare('INSERT INTO amendment_body_gc VALUES (?)').run(original);
+      assert.equal(collectAmendmentBodies(store.db,1),0);
+    });
+    store.close();
+    store=open(directory);
+    const {db}=store,exists=bodyId=>Boolean(db.prepare('SELECT 1 FROM amendment_bodies WHERE id=?').get(bodyId));
+    assert.ok(exists(original));
+    assert.ok(extra.every(exists));
+    assert.equal(amendmentBodyGcPending(db),true);
+    assert.equal(store.transaction(()=>collectAmendmentBodies(db,1)),1);
+    assert.equal(extra.filter(exists).length,1);
+    assert.equal(store.transaction(()=>collectAmendmentBodies(db)),1);
+    assert.equal(amendmentBodyGcPending(db),false);
+    assert.ok(exists(original));
+    store.transaction(()=>discardGenerationBegin(store));
+    assert.equal(store.beginCycle({batch:1}).generation,4);
+    assert.equal(bodyId(db,3,1),undefined);
+    assert.equal(exists(original),false,'discard releases the final reference');
+  } finally {store.close();}
+});
+
+for(const reverse of [false,true])test(`an in-progress generation resumes across the ${reverse?'reverse':'forward'} swap`,t=>{
+  const {directory}=fixture(t);
+  if(reverse)migrate(directory);
+  let store=open(directory);
+  const stop=Error('partial generation');
+  try {
+    assert.throws(()=>store.beginCycle({batch:1,pause:()=>{
+      if(store.db.prepare('SELECT 1 FROM amendments WHERE generation=3').get())throw stop;
+    }}),error=>error===stop);
+    const partial=store.get('generationBegin');
+    const before=store.get(revision);
+    store.close();
+    migrate(directory,{reverse});
+    store=open(directory);
+    const state=store.get('generationBegin');
+    const logical=plan=>plan.split(',').map(step=>step==='amendment_rows'?'amendments':step).join(',');
+    assert.deepEqual({...state,plan:logical(state.plan)},{...partial,plan:logical(partial.plan)});
+    assert.equal(store.get(revision),before);
+    assert.equal(store.beginCycle({batch:1}).generation,3);
+    assert.equal(store.get('generationBegin'),null);
+    // Two remaining rows, the copied target, and one invalidation for the old projections.
+    assert.equal(store.get(revision),before+4);
+    assert.deepEqual(store.db.prepare('SELECT id,body FROM amendments WHERE generation=3 ORDER BY id').all(),
+      store.db.prepare('SELECT id,body FROM amendments WHERE generation=2 ORDER BY id').all());
+  } finally {store.close();}
+});
+
+test('startup can rebuild each schema gate on the shared layout',async t=>{
+  const {directory}=fixture(t);
+  migrate(directory);
+  for(const {key,value} of ACTIVITY_SCHEMA_GATES)await t.test(key,()=>{
+    const store=open(directory);
+    try {store.db.prepare('DELETE FROM meta WHERE key=?').run(key);}
+    finally {store.close();}
+    assert.equal(prepareIndexes({activityDirectory:directory,clock,log:()=>{}})[0].noop,false);
+    const prepared=open(directory);
+    try {assert.equal(prepared.get(key),value);assert.equal(layout(prepared.db),'view');}
+    finally {prepared.close();}
+  });
+});
