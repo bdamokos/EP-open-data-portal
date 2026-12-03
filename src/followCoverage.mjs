@@ -6,13 +6,13 @@ export const COVERAGE_KEY='ep.following.coverage.v1';
 const dimensions=['country','group','committee'];
 const ids=value=>Array.isArray(value)&&value.every(id=>typeof id==='string'&&/^[1-9]\d{0,8}$/.test(id));
 const values=member=>({country:member.countryCode?filterCountry(member.countryCode):null,group:member.groupCode||null,
-  committee:member.memberships===null?null:[...new Set(member.memberships.filter(v=>matchesCommittee({memberships:[v]},v.id)).map(v=>v.id))]});
+  committee:member.committees===null?null:[...new Set((member.committees||[]).filter(v=>matchesCommittee({committees:[v]},v[0])).map(([id])=>id))]});
 const matches=(value,target)=>Array.isArray(value)?value.includes(target):value===target;
 const filter=value=>dimensions.includes(value?.dimension)&&typeof value.value==='string'&&Boolean(value.value);
 const observation=value=>value&&typeof value==='object'&&!Array.isArray(value)&&Object.entries(value).every(([id,value])=>ids([id])&&(value===null||typeof value==='string'||Array.isArray(value)&&value.every(v=>typeof v==='string')));
 const timestamp=value=>Number.isFinite(value)&&value>=0;
 const initialState=()=>({version:4,coverages:[],followed:[],last:{},cancelled:[],unresolvedFollows:{},nearDismissed:{},storageError:false});
-const completeDimension=(directory,dimension)=>dimension!=='committee'||directory.index.complete&&!directory.index.error&&!directory.members.some(m=>m.memberships===null);
+const completeDimension=(directory,dimension)=>dimension!=='committee'||directory.index.complete&&!directory.index.error&&!directory.members.some(m=>m.committees===null);
 function decode(raw,now) {
   try {
     const data=JSON.parse(raw);
@@ -162,8 +162,9 @@ export function coverageReason(coverage,member,directory,events=[],language='en'
   let reason;
   if(dated)reason=dated.type==='mandate-started'?ui.t(dated.subtype==='returned'?'followcoverage.returned_to_parliament_on_date.1fe8ce':'followcoverage.joined_parliament_on_date.012cb4',{date:date(dated.date)}):ui.t('followcoverage.joined_the_group_group_on_date.8f50e3',{group:value,date:date(dated.date)});
   else if(dimension==='committee'){
-    const membership=member.memberships?.filter(v=>v.current&&v.id===value&&v.start&&Date.parse(v.start)>enrolledAt).sort((a,b)=>b.start.localeCompare(a.start))[0];
-    reason=membership?ui.t(membership.role==='MEMBER_SUBSTITUTE'?'followcoverage.became_a_substitute_on_code_on_date.f1696f':membership.role.includes('VICE')?'followcoverage.became_a_vice_chair_on_code_on_date.310c9c':membership.role.includes('CHAIR')?'followcoverage.became_chair_on_code_on_date.81f46a':'followcoverage.became_a_member_on_code_on_date.4d48ab',{code,date:date(membership.start)}):ui.t('followcoverage.now_on_code.36d1ee',{code});
+    const membership=member.committees?.filter(([id,,start])=>id===value&&start&&Date.parse(start)>enrolledAt).sort((a,b)=>b[2].localeCompare(a[2]))[0];
+    const role=membership?.[1]||'';
+    reason=membership?ui.t(role==='MEMBER_SUBSTITUTE'?'followcoverage.became_a_substitute_on_code_on_date.f1696f':role.includes('VICE')?'followcoverage.became_a_vice_chair_on_code_on_date.310c9c':role.includes('CHAIR')?'followcoverage.became_chair_on_code_on_date.81f46a':'followcoverage.became_a_member_on_code_on_date.4d48ab',{code,date:date(membership[2])}):ui.t('followcoverage.now_on_code.36d1ee',{code});
   }else reason=dimension==='group'?ui.t("followcoverage.now_in_the_group_group.2e223a", {group: String(value)}):ui.t("followcoverage.now_represents_countryname.1f4fbf", {country: String(countryName(language,value, ui))});
   return {context,reason};
 }

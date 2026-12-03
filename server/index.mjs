@@ -407,7 +407,8 @@ async function handleApi(request,response,url,apiPrefix){
     else if (segments.length === 1 && segments[0] === "directory") {
       const retry=url.searchParams.get('retry');
       if (retry!==null && retry!=='committee-details') throw new HttpError(400,'invalid_retry','Unsupported directory retry.');
-      result = await odpDirectory({retryCommitteeDetails:retry==='committee-details'});
+      const requestedLang=url.searchParams.has('lang') ? language : null;
+      result = await odpDirectory({retryCommitteeDetails:retry==='committee-details',lang:requestedLang});
     }
     else if (segments.length === 2 && segments[0] === "profile") result = await odpProfileWithMemberships(positiveId(segments[1]));
     else if (segments.length === 2 && segments[0] === "activities") result = await recentActivities(positiveId(segments[1]), language);

@@ -56,12 +56,12 @@ test('a cold directory yields roster and exact committee IDs before optional det
     console.log(JSON.stringify({first,pending,complete,detailCalls,profileCalls}));process.exit(0);
   `);
   assert.equal(out.first.members[0].id,43);
-  assert.equal(out.first.members[0].memberships,null,'unknown memberships stay unavailable, not empty');
+  assert.equal(out.first.members[0].committees,null,'unknown memberships stay unavailable, not empty');
   assert.equal(out.first.committees[0].id,'6572');assert.equal(out.first.committees[0].code,'EMPL');
   assert.deepEqual(out.first.committees[0].names,{});assert.equal(out.first.committeeDetails.complete,false);
   assert.equal(out.pending.directoryCache.refreshInProgress,true);
   assert.deepEqual(out.complete.committees[0].names,{fr:'Emploi'});
-  assert.equal(out.complete.index.complete,true);assert.equal(out.complete.members[0].memberships[0].id,'6572');
+  assert.equal(out.complete.index.complete,true);assert.deepEqual(out.complete.members[0].committees,[['6572','MEMBER','2024-07-16']]);
   assert.equal(out.detailCalls,1);assert.equal(out.profileCalls,1,'polling must join the existing owners');
 });
 
@@ -119,7 +119,7 @@ test('a partial membership retry retains successful profiles and requests only m
     console.log(JSON.stringify({partial,before,complete,calls}));process.exit(0);
   `);
   assert.equal(out.partial.index.loaded,1);assert.equal(out.partial.index.complete,false);
-  assert.equal(out.partial.members[0].memberships[0].id,'6572');assert.equal(out.partial.members[1].memberships,null);
+  assert.equal(out.partial.members[0].committees[0][0],'6572');assert.equal(out.partial.members[1].committees,null);
   assert.equal(out.complete.index.complete,true);assert.equal(out.complete.index.loaded,2);
   assert.equal(out.complete.index.error,null);assert.equal(out.complete.index.failed,0);
   assert.equal(out.calls['43'],1,'a failed peer must not restart successful profile reads');
@@ -194,9 +194,10 @@ test('a profile body observation applies exact ended bounds to the existing dire
   await odpProfileWithMemberships(43);const readCount=reads;
   const after=await odpDirectory();console.log(JSON.stringify({before,after,readCount,reads}));process.exit(0);
  `);
- assert.equal(out.before.members[0].organizationMemberships[0].id,'6831');
- assert.equal(out.before.members[0].organizationMemberships[0].current,true);
- assert.equal(out.after.members[0].organizationMemberships[0].current,false);
+ assert.deepEqual(out.before.members[0].orgIds,['6831']);
+ assert.equal(out.before.members[0].partyId,'6831');
+ assert.deepEqual(out.after.members[0].orgIds,[]);
+ assert.equal(out.after.members[0].partyId,undefined);
  assert.equal(out.reads,out.readCount,'directory applies known metadata without fetching bodies');
 });
 
@@ -218,16 +219,17 @@ test('the directory labels current national parties from retained body records o
   };
   const {odpDirectory}=await import(${moduleUrl});
   await odpDirectory();const first=await until(async()=>{const d=await odpDirectory();return d.index.complete&&d;});
-  const statuses=first.members.find(m=>m.id===50).organizationMemberships.map(r=>[r.id,r.current]);
+  const member50=first.members.find(m=>m.id===50);
   await save('/corporate-bodies/6831',{},[party(6831,{label:'PL2'})]);
   await save('/corporate-bodies/6834',{},[parties[3]]);
   const same=(await odpDirectory()).parties;
   const realNow=Date.now;Date.now=()=>realNow()+11*60*1000;
   const later=(await odpDirectory()).parties;
-  console.log(JSON.stringify({parties:first.parties,statuses,same,later,bodyReads}));process.exit(0);
+  console.log(JSON.stringify({parties:first.parties,orgIds:member50.orgIds,partyId:member50.partyId,same,later,bodyReads}));process.exit(0);
  `);
  assert.deepEqual(out.parties,{6831:'PL'},'ended, unlabelled and unretained bodies are left out');
- assert.deepEqual(out.statuses,[['6832',false],['6831',true]],'retained bounds end the predecessor membership');
+ assert.deepEqual(out.orgIds,['6831'],'retained bounds end the predecessor membership');
+ assert.equal(out.partyId,'6831');
  assert.equal(out.same[6831],'PL','labels are not reread within ten minutes');
  assert.equal(out.later[6831],'PL2','a changed retained record is picked up later');
  assert.equal(out.same[6834],undefined,'an unretained body is not probed again within ten minutes');
@@ -254,10 +256,13 @@ test('directory completeness follows newly uncertain body bounds and preserves m
   const after=await odpDirectory();console.log(JSON.stringify({before,after}));process.exit(0);
  `);
  const original=out.before.members.find(m=>m.id===43),updated=out.after.members.find(m=>m.id===43);
- assert.equal(original.organizationMemberships[0].current,true);assert.equal(original.organizationMembershipsComplete,true);
- assert.equal(updated.organizationMemberships[0].current,null);
+ assert.deepEqual(original.orgIds,['6831']);assert.equal(original.unknownOrgIds,undefined);assert.equal(original.organizationMembershipsComplete,undefined);
+ assert.deepEqual(updated.orgIds,[]);assert.deepEqual(updated.unknownOrgIds,['6831']);
  assert.equal(updated.organizationMembershipsComplete,false,'new uncertainty changes aggregate completeness');
- const {organizationCoverageComplete}=await import('../src/memberFilters.mjs');
+ const {organizationCoverageComplete,committeeCoverageComplete}=await import('../src/memberFilters.mjs');
+ assert.equal(organizationCoverageComplete(original,'6831'),true);
+ assert.equal(committeeCoverageComplete(updated,'6831'),false);
+ assert.equal(committeeCoverageComplete(updated,'9999'),true);
  assert.equal(organizationCoverageComplete(updated,'9999'),false,'another organisation filter cannot report definitive coverage');
  assert.equal(out.after.members.find(m=>m.id===44).organizationMembershipsComplete,false,'malformed original observations remain incomplete');
 });
@@ -283,4 +288,35 @@ test('cold profiles project membership status and completeness after body enrich
  assert.equal(out.ended.organizationMembershipsComplete,true);
  assert.equal(out.uncertain.organizationMemberships[0].current,null,'invalid enriched bounds remain uncertain');
  assert.equal(out.uncertain.organizationMembershipsComplete,false);
+});
+
+test('slim directory strips historical rows, omits ambiguous partyId, and trims committee names when lang is requested',async t=>{
+ const out=await run(t,`
+  const partyClass='def/ep-entities/NATIONAL_POLITICAL_GROUP';
+  const multiBody={...body,prefLabel:{en:'Employment',fr:'Emploi',de:'Beschäftigung',hu:'Foglalkoztatás'}};
+  const p={...person(43),hasMembership:[
+    {organization:'org/6572',role:'def/ep-roles/MEMBER',membershipClassification:classification,memberDuring:{startDate:'2024-07-16'}},
+    {organization:'org/6573',role:'def/ep-roles/MEMBER',membershipClassification:classification,memberDuring:{startDate:'2019-07-02',endDate:'2024-07-15'}},
+    {organization:'org/6831',role:'def/ep-roles/MEMBER',membershipClassification:partyClass,memberDuring:{startDate:'2024-07-16'}},
+    {organization:'org/6832',role:'def/ep-roles/MEMBER',membershipClassification:partyClass,memberDuring:{startDate:'2024-07-16'}},
+  ]};
+  await save('/meps/show-current',{limit:1000,offset:0},[p]);
+  await save('/corporate-bodies/show-current',{limit:1000,offset:0},[body]);
+  await save('/corporate-bodies/6572',{},[multiBody]);
+  await save('/meps/43',{},[p]);
+  globalThis.fetch=async url=>{throw Error('Cached sources must suffice: '+url);};
+  const {odpDirectory}=await import(${moduleUrl});
+  await odpDirectory();
+  const full=await until(async()=>{const d=await odpDirectory();return d.index.complete&&d.committeeDetails.complete&&d;});
+  const localized=await odpDirectory({lang:'hu'});
+  console.log(JSON.stringify({full,localized}));process.exit(0);
+ `);
+ assert.deepEqual(out.full.members[0].committees,[['6572','MEMBER','2024-07-16']],'historical committees are omitted');
+ assert.deepEqual(out.full.members[0].orgIds,['6572','6831','6832'],'historical organizations are omitted');
+ assert.equal(out.full.members[0].partyId,undefined,'two open national parties withhold partyId');
+ assert.deepEqual(Object.keys(out.full.committees[0].names).sort(),['de','en','fr','hu']);
+ assert.deepEqual(out.localized.committees[0].names,{hu:'Foglalkoztatás',en:'Employment'});
+ assert.equal(out.localized.committees[0].start,undefined);
+ assert.equal(out.localized.committees[0].end,undefined);
+ assert.equal(out.full.listedAt,undefined);
 });

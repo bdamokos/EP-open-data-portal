@@ -678,7 +678,7 @@ let directorySources = [];
 let directoryDetailsPromise;
 let directoryDetailWork;
 let committeeDetails = {complete:false,loaded:0,total:0,failed:0,error:null};
-export const DIRECTORY_VERSION = 6;
+export const DIRECTORY_VERSION = 7;
 export const PROFILE_VERSION = 9;
 let directoryError = null;
 let indexPromise;
@@ -1000,37 +1000,60 @@ async function retainNationalParties() {
     if(partyLabels.size>MAX_CACHE_ENTRIES)partyLabels.delete(partyLabels.keys().next().value);
   }));
 }
+function memberPartyId(orgMemberships) {
+  if(!orgMemberships)return null;
+  const open=orgMemberships.filter(row=>row.classification==='NATIONAL_POLITICAL_GROUP'&&row.current!==false);
+  const ids=new Set(open.map(row=>row.id));
+  if(ids.size!==1||!open.some(row=>row.current===true))return null;
+  return [...ids][0];
+}
 function nationalParties(members) {
   const parties={};
-  for(const member of members)for(const row of member.organizationMemberships??[])
-    if(row.classification==='NATIONAL_POLITICAL_GROUP'&&row.current===true&&partyLabels.get(row.id)?.label)parties[row.id]=partyLabels.get(row.id).label;
+  for(const member of members)
+    if(member.partyId&&partyLabels.get(member.partyId)?.label)parties[member.partyId]=partyLabels.get(member.partyId).label;
   return parties;
 }
-export async function odpDirectory({retryCommitteeDetails=false}={}) {
+function committeeNames(names,lang) {
+  if(!lang||!names)return names||{};
+  const selected={};
+  if(Object.hasOwn(names,lang))selected[lang]=names[lang];
+  if(lang!=='en'&&Object.hasOwn(names,'en'))selected.en=names.en;
+  return selected;
+}
+export async function odpDirectory({retryCommitteeDetails=false,lang=null}={}) {
   const d = await directoryData();
   if (directoryDetailWork) startDirectoryDetails(directoryDetailWork,{retry:retryCommitteeDetails});
   startIndex();
   if (indexState.complete) scheduleSync();
   await retainNationalParties();
+  const day = today();
   const members = d.members.map(m => {
     const profile=profileIndex.get(m.id);
-    const organizationMemberships=profile?.organizationMemberships?.map(row=>({...row,current:organizationMembershipStatus(row,today(),knownOrganizationBodies.get(row.id))})) ?? null;
+    const orgRows=profile?.organizationMemberships?.map(row=>({...row,current:organizationMembershipStatus(row,day,knownOrganizationBodies.get(row.id))})) ?? null;
+    const committees=profile?.memberships?.filter(membership=>validDuring({startDate:membership.start,endDate:membership.end},day))
+      .map(membership=>membership.start?[membership.id,membership.role,membership.start]:[membership.id,membership.role]) ?? null;
+    const orgIds=orgRows===null?null:[...new Set(orgRows.filter(row=>row.current===true).map(row=>row.id))];
+    const unknownOrgIds=orgRows===null?[]:[...new Set(orgRows.filter(row=>row.current===null).map(row=>row.id))];
+    const complete=Boolean(profile?.organizationMembershipsComplete && orgRows?.every(row=>row.current!==null));
+    const partyId=memberPartyId(orgRows);
     return {
-      ...m,
-      hasEmail: profile?.hasEmail ?? m.hasEmail,
-      organizationMemberships,
-      organizationMembershipsComplete: Boolean(profile?.organizationMembershipsComplete && organizationMemberships?.every(row=>row.current!==null)),
-      birthDate: profile?.birthDate,
-      gender: profile ? profile.gender : m.gender,
-      memberships: profile?.memberships.map(membership => ({
-        ...membership,
-        current: validDuring({startDate:membership.start,endDate:membership.end}),
-      })) ?? null,
+      id: m.id,
+      firstName: m.firstName,
+      lastName: m.lastName,
+      countryCode: m.countryCode,
+      groupCode: m.groupCode,
+      committees,
+      orgIds,
+      ...(unknownOrgIds.length?{unknownOrgIds}:{}),
+      ...(!complete&&orgIds!==null?{organizationMembershipsComplete:false}:{}),
+      ...(partyId?{partyId}:{}),
     };
   });
   return {
-    ...d,
-    committees: d.committees.filter(body => activeCommittee({ classification: body.classification, temporal: { startDate: body.start, endDate: body.end } })),
+    day: d.day,
+    committees: d.committees
+      .filter(body => activeCommittee({ classification: body.classification, temporal: { startDate: body.start, endDate: body.end } }, day))
+      .map(body => ({id: body.id, code: body.code, names: committeeNames(body.names, lang), classification: body.classification})),
     fetchedAt: new Date(d.fetchedAt).toISOString(),
     source: "European Parliament Open Data API v2",
     index: { ...indexState },
@@ -1038,7 +1061,7 @@ export async function odpDirectory({retryCommitteeDetails=false}={}) {
     sync: { ...syncState },
     directoryCache: {
       computedAt: new Date(directoryCheckedAt).toISOString(),
-      stale: directoryStale || d.day !== today() || Date.now() - d.listedAt >= TTL,
+      stale: directoryStale || d.day !== day || Date.now() - d.listedAt >= TTL,
       refreshInProgress: Boolean(directoryPromise || directoryDetailsPromise) || directorySources.some(source => pending.has(source.url)),
       refreshError: directoryError || directorySources.map(source => refreshFailures.get(source.url)?.message).find(Boolean) || null,
     },

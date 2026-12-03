@@ -8,25 +8,21 @@ export const effectiveMemberView=view=>view||'cards';
 const codes=new Intl.Collator('en',{usage:'sort',sensitivity:'base'});
 // Current committees as codes, members before substitutes; null while memberships are unknown.
 export function memberCommittees(member,committees) {
-  if(!member.memberships)return null;
+  if(!member.committees)return null;
   const known=new Map(committees.map(committee=>[committee.id,committee.code]));
   const rows=new Map();
-  for(const row of member.memberships) {
-    const code=row.current&&known.get(row.id);
-    if(code)rows.set(code,(rows.get(code)??true)&&row.role==='MEMBER_SUBSTITUTE');
+  for(const [id,role] of member.committees) {
+    const code=known.get(id);
+    if(code)rows.set(code,(rows.get(code)??true)&&role==='MEMBER_SUBSTITUTE');
   }
   return [...rows].map(([code,substitute])=>({code,substitute}))
     .sort((a,b)=>Number(a.substitute)-Number(b.substitute)||codes.compare(a.code,b.code));
 }
 
-// The national party named by exactly one membership that is not known to have ended, and current
-// with a retained label; an unresolved second membership withholds it.
+// The national party named by the server's precomputed partyId and a retained label.
 export function memberParty(member,parties) {
-  const open=(member.organizationMemberships??[]).filter(row=>row.classification==='NATIONAL_POLITICAL_GROUP'&&row.current!==false);
-  const ids=new Set(open.map(row=>row.id));
-  if(ids.size!==1||!open.some(row=>row.current===true))return null;
-  const [id]=ids;
-  return parties&&Object.hasOwn(parties,id)?parties[id]:null;
+  const id=member.partyId;
+  return typeof id==='string'&&parties&&Object.hasOwn(parties,id)?parties[id]:null;
 }
 
 // `group` and `country` give each member's display label; members without one sort last in both directions.

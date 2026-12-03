@@ -83,7 +83,7 @@ test('a cold process serves the expired saved directory without waiting for Parl
     assert(out.data.directoryCache.stale);assert(out.data.directoryCache.refreshInProgress);
     assert.equal(out.second.index.loaded,1);assert.equal(out.second.index.complete,true);
     assert.equal(out.responses,0,'cached directory and memberships return while the upstream gate remains unresolved');
-    assert.equal(out.second.members[0].memberships[0].role,'MEMBER');
+    assert.equal(out.second.members[0].committees[0][1],'MEMBER');
     assert.equal(out.data.members[0].firstName,'Maravillas');assert.equal(out.data.members[0].lastName,'Abadía Jover');
     assert.equal(out.requests,1,'one bounded shared-queue refresh starts; no roster/profile fan-out');
   }finally{await rm(f.directory,{recursive:true,force:true});}
@@ -129,12 +129,12 @@ test('expiry keeps a loaded directory and memberships available while refresh is
     assert.equal(out.pending.members[0].firstName,'Maravillas');assert.equal(out.pending.members[0].lastName,'Abadía Jover');
     assert.equal(Date.parse(out.data.fetchedAt),f.fetchedAt);
     assert.deepEqual(out.settled,['rejected','rejected']);
-    assert.equal(out.data.members[0].memberships[0].role,'MEMBER');
+    assert.equal(out.data.members[0].committees[0][1],'MEMBER');
     assert(out.after.index.complete,'refresh must not clear the loaded membership map');
     assert.equal(out.after.members.length,1);assert(out.after.directoryCache.stale);
     assert.equal(out.after.members[0].firstName,'Maravillas');assert.equal(out.after.members[0].lastName,'Abadía Jover');
     assert.equal(Date.parse(out.after.fetchedAt),f.fetchedAt);assert.equal(out.after.index.loaded,1);
-    assert.equal(out.after.members[0].memberships[0].role,'MEMBER');
+    assert.equal(out.after.members[0].committees[0][1],'MEMBER');
     assert.equal(out.after.directoryCache.refreshInProgress,false);
     assert.match(out.after.directoryCache.refreshError,/500/);
     assert.equal(out.requests,out.settledRequests,'polling does not restart failed sources: '+JSON.stringify(out.requestUrls));
@@ -179,11 +179,11 @@ test('a completed source refresh replaces saved names without clearing loaded me
     assert.equal(out.first.members[0].firstName,'Maravillas');assert(out.loaded.index.complete);
     assert.equal(out.during.members[0].firstName,'Maravillas','last good projection remains visible during replacement');
     assert.equal(out.after.members[0].firstName,'Updated');
-    assert(out.after.index.complete);assert.equal(out.after.members[0].memberships[0].role,'MEMBER');
+    assert(out.after.index.complete);assert.equal(out.after.members[0].committees[0][1],'MEMBER');
   }finally{await rm(f.directory,{recursive:true,force:true});}
 });
 
-test('cached raw sources reclassify other and missing genders consistently in profiles and directory overlays',async t=>{
+test('cached raw sources reclassify other and missing genders in profiles while slim directory omits gender',async t=>{
  const f=await fixture(t,0);
  for(const hasGender of ['authority/NKN','authority/OP',undefined]){
   for(const record of f.records){
@@ -197,8 +197,8 @@ test('cached raw sources reclassify other and missing genders consistently in pr
    const {odpDirectory,odpProfile}=await import(${moduleUrl});
    const before=await odpDirectory();const profile=await odpProfile('257043');
    const after=await observe(()=>odpDirectory(),state=>state.index.complete,'gender projection');
-   console.log(JSON.stringify({before:before.members[0].gender,profile:profile.gender,after:after.members[0].gender}));process.exit(0);
+   console.log(JSON.stringify({beforeHasGender:'gender' in before.members[0],profile:profile.gender,afterHasGender:'gender' in after.members[0]}));process.exit(0);
   `);
-  assert.equal(out.before,'m');assert.equal(out.profile,hasGender?'other':null);assert.equal(out.after,out.profile);
+  assert.equal(out.beforeHasGender,false);assert.equal(out.profile,hasGender?'other':null);assert.equal(out.afterHasGender,false);
  }
 });

@@ -11,15 +11,14 @@ export interface Membership {
   end: string | null;
   current: boolean;
 }
+export type DirectoryCommitteeMembership = [id: string, role: string, start?: string | null];
 export interface DirectoryMember extends MemberSummary {
   groupCode: string|null;
-  hasEmail?:boolean|null;
-  hasCv?:boolean|null;
-  hasNews?:boolean|null;
-  hasVideo?:boolean|null;
-  memberships: Membership[] | null;
-  organizationMemberships?: (Omit<Membership,'current'> & {current:boolean|null})[] | null;
-  organizationMembershipsComplete?:boolean;
+  committees: DirectoryCommitteeMembership[] | null;
+  orgIds?: string[] | null;
+  unknownOrgIds?: string[];
+  organizationMembershipsComplete?: boolean;
+  partyId?: string | null;
 }
 export interface Committee {
   id: string;
@@ -63,7 +62,15 @@ export interface ProfileMembershipHistory {
     body:({id:string;identifier:string;prefLabel?:Record<string,string>;classification:string;temporal?:unknown;isVersionOf?:unknown;
       source:{url:string;retrievedFrom?:string;fetchedAt:string;stale:boolean}} & Record<string,unknown>)|null}[];
 }
-export interface MemberProfile extends DirectoryMember {
+export interface MemberProfile extends MemberSummary {
+  groupCode: string|null;
+  hasEmail?:boolean|null;
+  hasCv?:boolean|null;
+  hasNews?:boolean|null;
+  hasVideo?:boolean|null;
+  memberships: Membership[] | null;
+  organizationMemberships?: (Omit<Membership,'current'> & {current:boolean|null})[] | null;
+  organizationMembershipsComplete?:boolean;
   membershipHistory?:ProfileMembershipHistory;
   birthDate?: string;
   birthPlace?: string;

@@ -43,7 +43,8 @@ test('directory polling and conditional reads cannot retain a loading membership
   const initial = await first.json();
   assert.equal(initial.index.complete, false);
   assert.equal(initial.index.loaded, 0);
-  assert.equal(initial.members[0].memberships, null);
+  assert.equal(initial.members[0].committees, null);
+  assert.equal(initial.members[0].orgIds, null);
   const etag = first.headers.get('etag');
   for (const [response, status] of [[first, 200], [await originalFetch(url, {method: 'HEAD'}), 200], [await originalFetch(url, {headers: {'If-None-Match': etag}}), 304]]) {
     assert.equal(response.status, status);
@@ -62,6 +63,9 @@ test('directory polling and conditional reads cannot retain a loading membership
   } while (Date.now() < deadline);
   assert.equal(loaded.index.complete, true);
   assert.equal(loaded.index.loaded, 1);
-  assert.deepEqual(loaded.members[0].memberships, []);
+  assert.deepEqual(loaded.members[0].committees, []);
+  assert.deepEqual(loaded.members[0].orgIds, []);
+  for (const unused of ['memberships', 'organizationMemberships', 'imageUrl', 'sortName', 'gender', 'birthDate', 'hasEmail', 'hasCv', 'hasNews', 'hasVideo'])
+    assert.equal(Object.hasOwn(loaded.members[0], unused), false, unused);
   assert.match(response.headers.get('cdn-cache-control'), /^public, max-age=([6-9]\d|\d{3,5}), stale-if-error=0$/);
 });
