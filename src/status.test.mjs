@@ -80,7 +80,7 @@ test('pending requests cancel queued success, and a repeated explicit reader fai
   await render({scope:'next-reader',message:'Obsolete reader'});await h.unmount();await h.tick(30);assert.equal(h.container.textContent,'');
 });
 
-const member=(id,countryCode)=>({id,firstName:'Fixture',lastName:String(id),sortName:String(id),countryCode,groupCode:'EPP',gender:'f',memberships:[],accounts:[]});
+const member=(id,countryCode)=>({id,firstName:'Fixture',lastName:String(id),sortName:String(id),countryCode,groupCode:'EPP',committees:[],orgIds:[]});
 const directory={day:'2026-10-16',members:[member(1,'BE'),member(2,'FI')],committees:[{id:'ENVI',code:'ENVI',names:{en:'Environment'}}],index:{complete:false,loaded:0,total:2,failed:0,error:null}};
 test('member count labels partial committee coverage, and polling never reannounces a settled filter',async t=>{
   let resolve,response=directory;
@@ -96,7 +96,7 @@ test('member count labels partial committee coverage, and polling never reannoun
   const status=h.container.querySelector('[role="status"][aria-atomic="true"]');assert(status);assert.equal(status.textContent,'');
   await act(async()=>resolve(directory));await wait(380);
   assert.equal(status.textContent,'No matches yet. Committee memberships are incomplete.','incomplete membership data must not announce a false zero');assert.equal(h.container.querySelector('.explorer-results strong').textContent,'—');
-  response={...directory,index:{...directory.index,complete:true,loaded:2},members:directory.members.map(m=>({...m,memberships:[{id:'ENVI',current:true,role:'MEMBER'}]}))};
+  response={...directory,index:{...directory.index,complete:true,loaded:2},members:directory.members.map(m=>({...m,committees:[['ENVI','MEMBER']]}))};
   await act(async()=>poll.at(-1)());await wait(380);assert.equal(status.textContent,'','background completion must not reannounce the same filter');
   const country=h.container.querySelector('select[aria-label="Country"]')||[...h.container.querySelectorAll('select')].find(n=>[...n.options].some(o=>o.value==='FI'));assert(country);country.focus();
   await act(async()=>{country.value='FI';country.dispatchEvent(new h.window.Event('change',{bubbles:true}));});await wait(380);
@@ -107,7 +107,7 @@ test('member count labels partial committee coverage, and polling never reannoun
 
 
 test('known committee matches stay usable after another profile fails, with honest counts and recoverable details',async t=>{
-  let response={...directory,refreshInProgress:true,committeeDetails:{complete:false,loaded:0,total:1,failed:1,error:'Some committee details are unavailable. Showing retained names or committee codes.'},committees:[{id:'ENVI',code:'ENVI',names:{}}],index:{...directory.index,loaded:1,failed:1,error:'Some membership profiles could not be loaded. Retry the membership index.'},members:[{...member(1,'BE'),memberships:[{id:'ENVI',current:true,role:'MEMBER'}]},{...member(2,'FI'),memberships:null}]};
+  let response={...directory,refreshInProgress:true,committeeDetails:{complete:false,loaded:0,total:1,failed:1,error:'Some committee details are unavailable. Showing retained names or committee codes.'},committees:[{id:'ENVI',code:'ENVI',names:{}}],index:{...directory.index,loaded:1,failed:1,error:'Some membership profiles could not be loaded. Retry the membership index.'},members:[{...member(1,'BE'),committees:[['ENVI','MEMBER']]},{...member(2,'FI'),committees:null,orgIds:null}]};
   const directoryReads=[];
   const h=await harness(t,'?committee=ENVI',url=>{
     if(url.pathname.endsWith('/directory')){directoryReads.push(url);return response;}
@@ -123,7 +123,7 @@ test('known committee matches stay usable after another profile fails, with hone
   assert.match(h.container.querySelector('option[value="ENVI"]').textContent,/ENVI.*Name unavailable/);
   assert.equal([...h.container.querySelectorAll('button')].some(node=>/Retry/.test(node.textContent)),false);
   await automaticRecovery(t);await wait(30);assert(directoryReads.some(url=>url.searchParams.get('retry')==='committee-details'));
-  response={...response,refreshInProgress:false,committeeDetails:{complete:true,loaded:1,total:1,failed:0,error:null},committees:[{id:'ENVI',code:'ENVI',names:{fr:'Environnement'}}],index:{complete:true,loaded:2,total:2,failed:0,error:null},members:response.members.map(m=>({...m,memberships:[{id:'ENVI',current:true,role:'MEMBER'}]}))};
+  response={...response,refreshInProgress:false,committeeDetails:{complete:true,loaded:1,total:1,failed:0,error:null},committees:[{id:'ENVI',code:'ENVI',names:{fr:'Environnement'}}],index:{complete:true,loaded:2,total:2,failed:0,error:null},members:response.members.map(m=>({...m,committees:[['ENVI','MEMBER']],orgIds:['ENVI']}))};
   await automaticRecovery(t);await wait(380);
   assert.equal(h.container.querySelector('.explorer-results strong').textContent,'2');assert.equal(h.container.querySelectorAll('.explorer-portrait-item').length,2);
   const option=h.container.querySelector('option[value="ENVI"]');assert.match(option.textContent,/Environnement/);assert.equal(option.lang,'fr');

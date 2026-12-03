@@ -1040,6 +1040,7 @@ export async function odpDirectory({retryCommitteeDetails=false,lang=null}={}) {
       id: m.id,
       firstName: m.firstName,
       lastName: m.lastName,
+      sortName: m.sortName,
       countryCode: m.countryCode,
       groupCode: m.groupCode,
       committees,

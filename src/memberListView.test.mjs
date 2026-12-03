@@ -6,14 +6,14 @@ import {freshLoader} from './test-support/viteRunner.mjs';
 import {viewReady} from './test-support/viewReady.mjs';
 
 const committees=[{id:'6567',code:'BUDG',names:{en:'Budgets'},classification:'COMMITTEE_PARLIAMENTARY_STANDING'},{id:'6568',code:'AFET',names:{en:'Foreign Affairs'},classification:'COMMITTEE_PARLIAMENTARY_STANDING'}];
-const person=(id,firstName,lastName,countryCode,groupCode,seats,party)=>({id,firstName,lastName,sortName:lastName,gender:null,countryCode,groupCode,
-  memberships:seats.map(([committee,role])=>({id:committee,role,classification:'COMMITTEE_PARLIAMENTARY_STANDING',current:true,start:'2024-07-19',end:null})),
-  organizationMemberships:party?[{id:party,role:'MEMBER',classification:'NATIONAL_POLITICAL_GROUP',current:true,start:'2024-07-19',end:null}]:[],organizationMembershipsComplete:true});
+const person=(id,firstName,lastName,countryCode,groupCode,seats,party)=>({id,firstName,lastName,sortName:lastName,countryCode,groupCode,
+  committees:seats.map(([committee,role])=>[committee,role,'2024-07-19']),
+  orgIds:party?[party]:[],...(party?{partyId:party}:{})});
 const members=[
   person(1,'Anna','Abel','MT','PPE',[['6568','MEMBER'],['6567','MEMBER_SUBSTITUTE']],'900'),
   person(2,'Bela','Bay','HU','Verts/ALE',[['6567','MEMBER']],'901'),
   person(3,'Cora','Cox','MT','S&D',[],null),
-  {...person(4,'Dan','Dee','HU','PPE',[],'902'),memberships:null},
+  {...person(4,'Dan','Dee','HU','PPE',[],'902'),committees:null},
 ];
 const directory=(count=members.length)=>({day:'2026-11-06',members:members.length>=count?members.slice(0,count):members,committees,parties:{900:'PN',901:'GRÜNE'},index:{complete:true,loaded:4,total:4,failed:0,error:null},committeeDetails:{complete:true,loaded:2,total:2,failed:0,error:null},sync:{error:null,lastSuccess:null,lastAttempt:null,changedMeps:0,changedCommittees:0}});
 
