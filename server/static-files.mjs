@@ -3,6 +3,15 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 
 import { config } from "./config.mjs";
+import {
+  MIN_COMPRESS_BYTES,
+  appendVary,
+  encodingEtag,
+  isCompressibleExtension,
+  matchesIfNoneMatch,
+  negotiateEncoding,
+  staticCompressionCache,
+} from "./http-compression.mjs";
 import { HttpError, setCommonSecurityHeaders } from "./http-utils.mjs";
 import { entryDictionary } from "./static-dictionary.mjs";
 
@@ -41,6 +50,12 @@ const contentTypes = new Map([
 ]);
 
 const buildAssetsByRoot = new Map();
+const VERSIONED_VENDOR_ASSET = /^assets\/pdfjs-\d+\.\d+\.\d+\//;
+
+function isVersionedVendorAsset(root, filePath) {
+  const relative = path.relative(root, filePath).split(path.sep).join("/");
+  return VERSIONED_VENDOR_ASSET.test(relative);
+}
 
 function immutableBuildAssets(root) {
   if (!buildAssetsByRoot.has(root)) {
@@ -152,14 +167,13 @@ function staticSecurityHeaders(response) {
 
 export async function sendResolvedFile(request, response, file, options = {}) {
   const extension = path.extname(file.path).toLowerCase();
-  const etag = `W/\"${file.metadata.size.toString(16)}-${Math.trunc(file.metadata.mtimeMs).toString(16)}\"`;
+  const baseEtag = `W/\"${file.metadata.size.toString(16)}-${Math.trunc(file.metadata.mtimeMs).toString(16)}\"`;
   const range = parseRange(request.headers.range, file.metadata.size);
   const dictionaryBody = range === null ? options.dictionaryBody : undefined;
 
   staticSecurityHeaders(response);
   response.setHeader("Content-Type", contentTypes.get(extension) || "application/octet-stream");
   response.setHeader("Accept-Ranges", "bytes");
-  response.setHeader("ETag", etag);
   response.setHeader(
     "Cache-Control",
     range !== null
@@ -169,12 +183,8 @@ export async function sendResolvedFile(request, response, file, options = {}) {
         : options.cacheControl || "public, max-age=300",
   );
 
-  if (range === null && request.headers["if-none-match"] === etag) {
-    response.statusCode = 304;
-    response.end();
-    return;
-  }
   if (range === false) {
+    response.setHeader("ETag", baseEtag);
     response.statusCode = 416;
     response.setHeader("Content-Range", `bytes */${file.metadata.size}`);
     response.setHeader("Content-Length", "0");
@@ -182,20 +192,72 @@ export async function sendResolvedFile(request, response, file, options = {}) {
     return;
   }
 
-  if (dictionaryBody) response.setHeader("Content-Encoding", "dcz");
+  if (dictionaryBody) {
+    const etag = encodingEtag(baseEtag, "dcz");
+    response.setHeader("ETag", etag);
+    if (matchesIfNoneMatch(request.headers["if-none-match"], etag)) {
+      response.statusCode = 304;
+      response.end();
+      return;
+    }
+    response.setHeader("Content-Encoding", "dcz");
+    response.statusCode = 200;
+    response.setHeader("Content-Length", dictionaryBody.length);
+    if (request.method === "HEAD" || file.metadata.size === 0) {
+      response.end();
+      return;
+    }
+    response.end(dictionaryBody);
+    return;
+  }
+
+  if (
+    range === null &&
+    file.metadata.size >= MIN_COMPRESS_BYTES &&
+    isCompressibleExtension(extension)
+  ) {
+    appendVary(response, "Accept-Encoding");
+    const encoding = negotiateEncoding(request.headers["accept-encoding"]);
+    if (encoding) {
+      const candidateEtag = encodingEtag(baseEtag, encoding);
+      if (matchesIfNoneMatch(request.headers["if-none-match"], candidateEtag)) {
+        response.setHeader("ETag", candidateEtag);
+        response.statusCode = 304;
+        response.end();
+        return;
+      }
+      const compressed = await staticCompressionCache.getOrCompress(file, encoding, { extension });
+      if (compressed) {
+        response.setHeader("ETag", candidateEtag);
+        response.setHeader("Content-Encoding", encoding);
+        response.statusCode = 200;
+        response.setHeader("Content-Length", compressed.byteLength);
+        if (request.method === "HEAD") {
+          response.end();
+          return;
+        }
+        response.end(compressed);
+        return;
+      }
+    }
+  }
+
+  response.setHeader("ETag", baseEtag);
+  if (range === null && matchesIfNoneMatch(request.headers["if-none-match"], baseEtag)) {
+    response.statusCode = 304;
+    response.end();
+    return;
+  }
+
   const start = range ? range.start : 0;
   const end = range ? range.end : file.metadata.size - 1;
   response.statusCode = range ? 206 : 200;
-  response.setHeader("Content-Length", dictionaryBody?.length ?? Math.max(end - start + 1, 0));
+  response.setHeader("Content-Length", Math.max(end - start + 1, 0));
   if (range) {
     response.setHeader("Content-Range", `bytes ${start}-${end}/${file.metadata.size}`);
   }
   if (request.method === "HEAD" || file.metadata.size === 0) {
     response.end();
-    return;
-  }
-  if (dictionaryBody) {
-    response.end(dictionaryBody);
     return;
   }
 
@@ -239,7 +301,7 @@ export async function serveStatic(request, response, url) {
     return false;
   }
 
-  const immutable = (await immutableBuildAssets(root)).has(file.path);
+  const immutable = (await immutableBuildAssets(root)).has(file.path) || isVersionedVendorAsset(root, file.path);
   const dictionaryBody = immutable ? await entryDictionary(root, file, request, url, response) : undefined;
   const options = immutable ? {
     cacheControl: dictionaryBody

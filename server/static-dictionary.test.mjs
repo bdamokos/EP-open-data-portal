@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
+import { brotliDecompressSync, gunzipSync, zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { dictionaryFile, sha256 } from "./static-dictionary.mjs";
@@ -92,9 +92,19 @@ test("the entry pilot serves only the immediately preceding dictionary and isola
   assert.deepEqual(delta.body.subarray(8, 40), sha256(previous.body));
   assert.deepEqual(zstdDecompressSync(delta.body.subarray(40), { dictionary: previous.body }), current.body);
 
+  const decode = (reply) => {
+    const enc = reply.headers["content-encoding"];
+    if (!enc) return reply.body;
+    if (enc === "zstd") return zstdDecompressSync(reply.body);
+    if (enc === "br") return brotliDecompressSync(reply.body);
+    if (enc === "gzip") return gunzipSync(reply.body);
+    throw new Error(`unexpected content-encoding: ${enc}`);
+  };
+
   const ineligible = await request({ ...eligible, Cookie: "session=example" });
   assert.equal(ineligible.status, 200);
-  assert.equal(ineligible.headers["content-encoding"], undefined);
+  assert.notEqual(ineligible.headers["content-encoding"], "dcz");
+  assert.deepEqual(decode(ineligible), current.body);
   assert.match(ineligible.headers["use-as-dictionary"], /match="\/assets\/index-\*\.js"/);
   const notModified = await request({ ...eligible, "If-None-Match": delta.headers.etag });
   assert.equal(notModified.status, 304);
@@ -113,9 +123,9 @@ test("the entry pilot serves only the immediately preceding dictionary and isola
     const fallback = await request(headers);
     assert.equal(fallback.status, 200);
     assert.equal(fallback.headers.vary, vary);
-    assert.equal(fallback.headers["content-encoding"], undefined);
+    assert.notEqual(fallback.headers["content-encoding"], "dcz");
     assert.equal(fallback.headers["cache-control"], "public, max-age=31536000, immutable");
-    assert.deepEqual(fallback.body, current.body);
+    assert.deepEqual(decode(fallback), current.body);
   }
   const cold = await request();
   assert.equal(cold.headers["use-as-dictionary"], 'match="/assets/index-*.js", match-dest=("script")');

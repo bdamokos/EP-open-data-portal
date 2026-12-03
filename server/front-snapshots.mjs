@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {existsSync,mkdirSync,openSync,readSync,closeSync,readdirSync,statSync,unlinkSync} from 'node:fs';
 import {readFile,writeFile,rename,unlink} from 'node:fs/promises';
 import path from 'node:path';
+import {MIN_COMPRESS_BYTES,appendVary,compressDynamic,decompressBody,encodingEtag,matchesIfNoneMatch,negotiateEncoding} from './http-compression.mjs';
 
 // Last good API answers kept by the split front (EXPLORER_PROCESS_MODE=split), so
 // that a visitor who arrives while the API process is down is answered from the
@@ -34,10 +35,12 @@ const langPattern=/^[a-z]{2}$/;
 const credentialHeaders=['authorization','cookie','origin','range','if-range','proxy-authorization'];
 // Never replayed: connection-level headers, per-response values and anything that sets state.
 const notReplayed=new Set(['connection','keep-alive','proxy-connection','proxy-authenticate','proxy-authorization','te','trailer','upgrade','expect','transfer-encoding',
-  'content-length','date','server-timing','x-request-id','set-cookie','retry-after','age','content-encoding']);
+  'content-length','date','server-timing','x-request-id','set-cookie','retry-after','age','content-encoding','etag']);
 const brusselsFormat=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Brussels',year:'numeric',month:'2-digit',day:'2-digit'});
 const brusselsDay=time=>brusselsFormat.format(time);
 const etagOf=body=>`"${createHash('sha256').update(body).digest('base64url')}"`;
+const knownEncodings=['zstd','br','gzip'];
+const matchesStoredEtag=(rawEtag,baseEtag)=>rawEtag===baseEtag||knownEncodings.some(enc=>rawEtag===encodingEtag(baseEtag,enc));
 const HEADER_LIMIT=16*1024;
 
 function headerValue(rawHeaders,name) {
@@ -135,13 +138,17 @@ export class FrontSnapshots {
     const now=this.clock();
     try {
       if(status===304)return this.#renew(candidate,rawHeaders,now);
-      if(status!==200||!body||headerValue(rawHeaders,'content-encoding'))return;
+      if(status!==200||!body)return;
       if(!/^application\/json\b/i.test(headerValue(rawHeaders,'content-type')||''))return;
-      const etag=etagOf(body);
-      // The API's ETag is the body's digest; anything else is not a copy to trust.
-      if(headerValue(rawHeaders,'etag')!==etag||body.length>this.maxEntryBytes)return;
-      const expiresAt=this.#expiry(candidate,rawHeaders,body,now);
-      if(expiresAt)this.#store(candidate,{etag,body,rawHeaders,now,expiresAt});
+      const encoding=(headerValue(rawHeaders,'content-encoding')||'').trim().toLowerCase();
+      const rawBody=encoding?decompressBody(body,encoding,{maxBytes:this.maxEntryBytes}):body;
+      if(!rawBody||rawBody.length>this.maxEntryBytes)return;
+      const etag=etagOf(rawBody);
+      const expectedEtag=encoding?encodingEtag(etag,encoding):etag;
+      // The API's ETag is the body's digest (with optional encoding suffix); anything else is not a copy to trust.
+      if(headerValue(rawHeaders,'etag')!==expectedEtag)return;
+      const expiresAt=this.#expiry(candidate,rawHeaders,rawBody,now);
+      if(expiresAt)this.#store(candidate,{etag,body:rawBody,rawHeaders,now,expiresAt});
     } catch(error) {this.#warn('Could not keep a response copy:',error.message);}
   }
   // When a new answer stops being usable; 0 when the route's rule says it is not to be kept.
@@ -158,7 +165,7 @@ export class FrontSnapshots {
   // A 304 proves the stored body is still the API's answer. plenary-live states its own validity in the body, so it is never renewed.
   #renew({key,route,version,sitting},rawHeaders,now) {
     const entry=this.entries.get(key);
-    if(!entry||route==='plenary-live'||entry.meta.version!==version||headerValue(rawHeaders,'etag')!==entry.meta.etag||!this.#fresh(entry.meta,now))return;
+    if(!entry||route==='plenary-live'||entry.meta.version!==version||!matchesStoredEtag(headerValue(rawHeaders,'etag'),entry.meta.etag)||!this.#fresh(entry.meta,now))return;
     const expiresAt=['directory','vote-periods'].includes(route)?cdnMaxAgeMs(rawHeaders)&&now+cdnMaxAgeMs(rawHeaders):this.#expiry({route,sitting},rawHeaders,null,now);
     if(!expiresAt)return;
     Object.assign(entry.meta,{storedAt:now,expiresAt});
@@ -242,10 +249,28 @@ export function sendSnapshot(request,response,hit,{requestId}={}) {
   response.setHeader('CDN-Cache-Control','no-store');
   response.setHeader(SNAPSHOT_HEADER,`stored; age=${Math.round(hit.ageMs/1000)}`);
   if(requestId)response.setHeader('X-Request-Id',requestId);
-  if(request.headers['if-none-match']===hit.etag) {
+  const encoding=hit.body.length>=MIN_COMPRESS_BYTES?negotiateEncoding(request.headers['accept-encoding']):null;
+  let wireBody=hit.body,wireEncoding=null,etag=hit.etag;
+  if(encoding) {
+    const candidateEtag=encodingEtag(hit.etag,encoding);
+    if(matchesIfNoneMatch(request.headers['if-none-match'],candidateEtag)) {
+      response.setHeader('ETag',candidateEtag);
+      response.statusCode=304;response.removeHeader('Content-Type');response.end();return;
+    }
+    const compressed=compressDynamic(hit.body,encoding);
+    if(compressed&&compressed.byteLength<hit.body.length) {
+      wireBody=compressed;wireEncoding=encoding;etag=candidateEtag;
+    }
+  }
+  response.setHeader('ETag',etag);
+  if(matchesIfNoneMatch(request.headers['if-none-match'],etag)) {
     response.statusCode=304;response.removeHeader('Content-Type');response.end();return;
   }
   response.statusCode=200;
-  response.setHeader('Content-Length',hit.body.length);
-  response.end(hit.body);
+  if(wireEncoding) {
+    appendVary(response,'Accept-Encoding');
+    response.setHeader('Content-Encoding',wireEncoding);
+  }
+  response.setHeader('Content-Length',wireBody.length);
+  response.end(wireBody);
 }

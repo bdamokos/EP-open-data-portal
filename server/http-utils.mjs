@@ -1,6 +1,13 @@
 import { createHash } from "node:crypto";
 
 import { config } from "./config.mjs";
+import {
+  MIN_COMPRESS_BYTES,
+  compressDynamic,
+  encodingEtag,
+  matchesIfNoneMatch,
+  negotiateEncoding,
+} from "./http-compression.mjs";
 
 export class HttpError extends Error {
   constructor(status, code, message) {
@@ -67,18 +74,46 @@ export function sendJson(request, response, status, payload, options = {}) {
     throw new HttpError(500, "response_too_large", "The generated response is too large");
   }
 
-  const etag = `"${createHash("sha256").update(body).digest("base64url")}"`;
+  const baseEtag = `"${createHash("sha256").update(body).digest("base64url")}"`;
+  const encoding = body.byteLength >= MIN_COMPRESS_BYTES
+    ? negotiateEncoding(request.headers?.["accept-encoding"])
+    : null;
+  const ifNoneMatch = request.headers?.["if-none-match"];
+  const conditional = status === 200 && (request.method === "GET" || request.method === "HEAD");
+
   response.statusCode = status;
   setCommonSecurityHeaders(response);
   response.setHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'self'");
   response.setHeader("Content-Type", "application/json; charset=utf-8");
   response.setHeader("Cache-Control", options.cacheControl || "no-store");
   response.setHeader("CDN-Cache-Control", options.cdnCacheControl || "no-store");
-  response.setHeader("ETag", etag);
-  response.setHeader("Vary", "Origin");
+  response.setHeader("Vary", "Origin, Accept-Encoding");
   if(Number.isFinite(response.explorerStartedAt))response.setHeader('Server-Timing',`app;dur=${Math.max(0,performance.now()-response.explorerStartedAt).toFixed(1)}`);
 
-  if (status === 200 && (request.method === "GET" || request.method === "HEAD") && request.headers["if-none-match"] === etag) {
+  let wireBody = body;
+  let wireEncoding = null;
+  let etag = baseEtag;
+
+  if (encoding) {
+    const candidateEtag = encodingEtag(baseEtag, encoding);
+    if (conditional && matchesIfNoneMatch(ifNoneMatch, candidateEtag)) {
+      response.setHeader("ETag", candidateEtag);
+      response.statusCode = 304;
+      response.removeHeader("Content-Type");
+      response.removeHeader("Content-Length");
+      response.end();
+      return;
+    }
+    const compressed = compressDynamic(body, encoding);
+    if (compressed && compressed.byteLength < body.byteLength) {
+      wireBody = compressed;
+      wireEncoding = encoding;
+      etag = candidateEtag;
+    }
+  }
+
+  response.setHeader("ETag", etag);
+  if (conditional && matchesIfNoneMatch(ifNoneMatch, etag)) {
     response.statusCode = 304;
     response.removeHeader("Content-Type");
     response.removeHeader("Content-Length");
@@ -86,11 +121,14 @@ export function sendJson(request, response, status, payload, options = {}) {
     return;
   }
 
-  response.setHeader("Content-Length", body.byteLength);
+  if (wireEncoding) {
+    response.setHeader("Content-Encoding", wireEncoding);
+  }
+  response.setHeader("Content-Length", wireBody.byteLength);
   if (request.method === "HEAD") {
     response.end();
   } else {
-    response.end(body);
+    response.end(wireBody);
   }
 }
 
