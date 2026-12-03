@@ -124,6 +124,9 @@ When one of these budgets is full, collection pauses until it is raised; retaine
 | `[event-loop-delay]` | HTTP thread delay over 100 ms (p99) or 250 ms (max) |
 | `[request-slow]` | An API request that took 1 s or more: route (no query), status, elapsed time, main-thread CPU and memory change |
 | `[sqlite-slow]` | A main-thread SQLite statement that took 250 ms or more |
+| `[sqlite-profile]` | Only with `SQLITE_PROFILE_MINUTES` (1–60): per thread and window, the statements that read the most bytes and took the most time. Reads are kernel read calls, page-cache hits included, so they show statements that miss SQLite's cache |
+| `[background-slow]` | A writer loop or task that took 250 ms or more (some 5 s); `threadReadMiB` is everything its thread read meanwhile |
+| `[generation-begin]` | A finished rotation: time and MiB read per step |
 | `[base-source-backfill]` | Progress of the optional base-document collection |
 
 ## Verification

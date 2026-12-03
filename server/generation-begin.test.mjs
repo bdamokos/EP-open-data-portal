@@ -296,3 +296,26 @@ test('the writer resumes a stopped begin before anything else can write',async t
   assert.deepEqual(calls,[['begin',3]]);
   assert.equal(store.get('working').generation,3);assert.equal(store.get('generationBegin'),null);
 });
+
+test('an interrupted begin keeps exact read bytes for its resume',{skip:process.platform!=='linux'},t=>{
+  const directory=base(t),store=open(clone(t,directory));
+  try {
+    assert.throws(()=>store.beginCycle({batch:2,pause:stopWhen(store,copied('amendments'))}),/stop/);
+    const {readBytes}=store.get('generationBegin');
+    assert(Object.keys(readBytes).length);
+    for(const bytes of Object.values(readBytes))assert(Number.isSafeInteger(bytes)&&bytes>=0);
+  } finally {store.close();}
+});
+
+test('a batched begin logs the bytes each step read',{skip:process.platform!=='linux'},t=>{
+  const directory=base(t),store=open(clone(t,directory));
+  try {
+    const lines=[];t.mock.method(console,'log',(...parts)=>lines.push(parts));
+    store.beginCycle({batch:2});
+    const line=lines.find(parts=>parts[0]==='[generation-begin]');assert(line);
+    const report=JSON.parse(line[1]);
+    for(const step of ['prune','sources','amendments','finish'])assert.equal(typeof report.readMiB[step],'number',step);
+    // Resume state carries the totals, and a finished rotation clears it.
+    assert.equal(store.get('generationBegin'),null);
+  } finally {store.close();}
+});

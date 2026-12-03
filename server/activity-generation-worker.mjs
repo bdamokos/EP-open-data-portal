@@ -4,6 +4,7 @@ import {getHeapStatistics} from 'node:v8';
 import {existsSync} from 'node:fs';
 import path from 'node:path';
 import {ActivityStore} from './activity-index-store.mjs';
+import {flushThreadProfile} from './sqlite-observability.mjs';
 
 // Keep this entry module synchronous: top-level await makes V8 evaluate it as an
 // async module, and terminating a worker mid-evaluation can abort the process.
@@ -33,6 +34,7 @@ async function run() {
     // close() would release the caller's lease. Only this connection is closed;
     // the caller resumes ownership after the thread exits.
     store?.db.close();
+    flushThreadProfile();
   }
   parentPort.postMessage(message);parentPort.close();
 }

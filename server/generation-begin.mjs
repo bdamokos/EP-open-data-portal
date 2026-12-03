@@ -3,6 +3,7 @@ import {copyFastReadProgress,projectionTables} from './generation-copy.mjs';
 import {amendmentSnapshotSource} from './amendments-store.mjs';
 import {groupVoiceSource} from './group-voices-store.mjs';
 import {questionFileBackfillDue} from './activity-read-projections.mjs';
+import {threadReadBytes} from './sqlite-observability.mjs';
 
 // One transaction over a whole rotation spills its page cache again and again,
 // rewrites the WAL at COMMIT, and loses everything when the process stops. Readers
@@ -121,6 +122,7 @@ export function beginGenerationInBatches(store,{pause,batch,batchBytes=BATCH.byt
     pause?.(elapsed);
     return result;
   };
+  const pruneStart=resuming?null:threadReadBytes();
   if(!resuming)commit(()=>{
     // Dropping the rollback generation first frees pages the copy reuses, and it
     // must commit before those rows start to go.
@@ -132,8 +134,15 @@ export function beginGenerationInBatches(store,{pause,batch,batchBytes=BATCH.byt
     const count=g=>db.prepare(`SELECT COUNT(*) n FROM ${table} WHERE generation=?`).get(g).n;
     if(count(generation)!==count(active))throw Object.assign(new Error(`Generation copy of ${table} does not match its source.`),{restartBegin:true});
   };
+  // Bytes read per step (SQLite page reads, cache hits included), when the
+  // platform reports them. This thread runs only the rotation. Exact bytes are
+  // kept across batches and resumes; only the log rounds them.
+  const readBytes=(before,step,reads)=>{const after=threadReadBytes();return before===null||after===null?reads:{...reads,[step]:(reads?.[step]||0)+Math.max(0,after-before)};};
+  const readMiB=reads=>Object.fromEntries(Object.entries(reads).map(([step,bytes])=>[step,Math.round(bytes/104857.6)/10]));
+  // The rollback generation's prune commits before the first stage; the next commit saves its bytes.
+  if(pruneStart!==null)state.readBytes=readBytes(pruneStart,'initialPrune',state.readBytes);
   while(state.stage<stages.length) {
-    const stage=stages[state.stage],started=performance.now();
+    const stage=stages[state.stage],started=performance.now(),readStart=threadReadBytes();
     commit(()=>{
       const next={...state,batches:state.batches+1};
       const advance=()=>{next.stage++;delete next.cursor;if(batch===undefined)size=BATCH.initial;};
@@ -145,18 +154,19 @@ export function beginGenerationInBatches(store,{pause,batch,batchBytes=BATCH.byt
         else next.cursor=cursor;
       }
       next.steps={...state.steps,[stage.step]:(state.steps[stage.step]||0)+Math.round(performance.now()-started)};
+      next.readBytes=readBytes(readStart,stage.step,state.readBytes);
       state=next;
     });
   }
   if(memoryTemp)db.exec('PRAGMA temp_store=FILE');
   return store.generationTransaction(()=>{
-    const started=performance.now();
+    const started=performance.now(),readStart=threadReadBytes();
     // Row counts catch a source that changed unseen, across every copied table.
     for(const {table,prune} of stages)if(!prune)matchesSource(table);
     const cycle=finish(state,{log});
     copyFastReadProgress(db,'sources',generation,active);copyFastReadProgress(db,'outside',generation,active);copyFastReadProgress(db,'amendments',generation,active);
-    state.steps.finish=Math.round(performance.now()-started);
-    log('[generation-begin]',JSON.stringify({generation,active,steps:state.steps,batches:state.batches,resumes:state.resumes}));
+    state.steps.finish=Math.round(performance.now()-started);state.readBytes=readBytes(readStart,'finish',state.readBytes);
+    log('[generation-begin]',JSON.stringify({generation,active,steps:state.steps,...(state.readBytes?{readMiB:readMiB(state.readBytes)}:{}),batches:state.batches,resumes:state.resumes}));
     store.set(MARKER,null);
     return cycle;
   });
