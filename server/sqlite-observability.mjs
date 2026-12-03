@@ -71,6 +71,8 @@ export function environmentProfile() {
   }
   return threadProfile;
 }
+// A short-lived thread reports its partial window before it exits.
+export function flushThreadProfile() {threadProfile?.flush();}
 
 // Bound SQLite's own memory independently of the size of the retained corpus.
 // Negative cache_size is KiB, per connection; attached databases have their own.

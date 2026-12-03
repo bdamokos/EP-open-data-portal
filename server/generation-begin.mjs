@@ -133,9 +133,11 @@ export function beginGenerationInBatches(store,{pause,batch,batchBytes=BATCH.byt
     const count=g=>db.prepare(`SELECT COUNT(*) n FROM ${table} WHERE generation=?`).get(g).n;
     if(count(generation)!==count(active))throw Object.assign(new Error(`Generation copy of ${table} does not match its source.`),{restartBegin:true});
   };
-  // Bytes read per step (SQLite page reads, cache hits included), MiB, when the
-  // platform reports them. This thread runs only the rotation.
-  const readMiB=(before,step,reads)=>{const after=threadReadBytes();return before===null||after===null?reads:{...reads,[step]:Math.round(((reads?.[step]||0)+(after-before)/1048576)*10)/10};};
+  // Bytes read per step (SQLite page reads, cache hits included), when the
+  // platform reports them. This thread runs only the rotation. Exact bytes are
+  // kept across batches and resumes; only the log rounds them.
+  const readBytes=(before,step,reads)=>{const after=threadReadBytes();return before===null||after===null?reads:{...reads,[step]:(reads?.[step]||0)+Math.max(0,after-before)};};
+  const readMiB=reads=>Object.fromEntries(Object.entries(reads).map(([step,bytes])=>[step,Math.round(bytes/104857.6)/10]));
   while(state.stage<stages.length) {
     const stage=stages[state.stage],started=performance.now(),readStart=threadReadBytes();
     commit(()=>{
@@ -149,7 +151,7 @@ export function beginGenerationInBatches(store,{pause,batch,batchBytes=BATCH.byt
         else next.cursor=cursor;
       }
       next.steps={...state.steps,[stage.step]:(state.steps[stage.step]||0)+Math.round(performance.now()-started)};
-      next.readMiB=readMiB(readStart,stage.step,state.readMiB);
+      next.readBytes=readBytes(readStart,stage.step,state.readBytes);
       state=next;
     });
   }
@@ -160,8 +162,8 @@ export function beginGenerationInBatches(store,{pause,batch,batchBytes=BATCH.byt
     for(const {table,prune} of stages)if(!prune)matchesSource(table);
     const cycle=finish(state,{log});
     copyFastReadProgress(db,'sources',generation,active);copyFastReadProgress(db,'outside',generation,active);copyFastReadProgress(db,'amendments',generation,active);
-    state.steps.finish=Math.round(performance.now()-started);state.readMiB=readMiB(readStart,'finish',state.readMiB);
-    log('[generation-begin]',JSON.stringify({generation,active,steps:state.steps,...(state.readMiB?{readMiB:state.readMiB}:{}),batches:state.batches,resumes:state.resumes}));
+    state.steps.finish=Math.round(performance.now()-started);state.readBytes=readBytes(readStart,'finish',state.readBytes);
+    log('[generation-begin]',JSON.stringify({generation,active,steps:state.steps,...(state.readBytes?{readMiB:readMiB(state.readBytes)}:{}),batches:state.batches,resumes:state.resumes}));
     store.set(MARKER,null);
     return cycle;
   });

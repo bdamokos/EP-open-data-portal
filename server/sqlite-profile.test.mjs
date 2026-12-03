@@ -72,3 +72,22 @@ test('the thread read counter is available on Linux',{skip:process.platform!=='l
   const value=threadReadBytes();
   assert(Number.isInteger(value)&&value>=0);
 });
+
+test('a short-lived thread flushes its partial profile window on request',async()=>{
+  const {Worker}=await import('node:worker_threads');
+  const module=new URL('./sqlite-observability.mjs',import.meta.url).href;
+  const worker=new Worker(`
+    const {parentPort}=await import('node:worker_threads');
+    const {DatabaseSync}=await import('node:sqlite');
+    const {observeSqlite,flushThreadProfile}=await import(${JSON.stringify(module)});
+    const logs=[];console.warn=(...parts)=>logs.push(parts);
+    const db=observeSqlite(new DatabaseSync(':memory:'),'activity');
+    db.prepare('SELECT 1 AS one').get();
+    flushThreadProfile();db.close();
+    parentPort.postMessage(logs);`,{eval:true,env:{...process.env,SQLITE_PROFILE_MINUTES:'60'}});
+  const [logs]=await Promise.all([new Promise((resolve,reject)=>{worker.once('message',resolve);worker.once('error',reject);})]);
+  await worker.terminate();
+  const line=logs.find(parts=>parts[0]==='[sqlite-profile]');
+  assert(line,'the hour-long window was flushed before the thread ended');
+  assert(JSON.parse(line[1]).byTime.some(entry=>/^activity .*SELECT 1 AS one/.test(entry.statement)));
+});
