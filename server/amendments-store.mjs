@@ -320,7 +320,7 @@ export function recordSplitResults(store,result) {
 export function saveAmendmentRows(store,generation,target,rows,coverage,{observedDecisionIds=[],freshSplitParts=[],invalidatedTextListIds=[],textParserVersion=null,textParserVersions=null,currentListIds=null,listRelationshipsKnown=null}={}) {
   store.transaction(()=>{
     store.assertWriter();
-    const prior=store.db.prepare('SELECT id,date,outcome FROM amendments WHERE generation=? AND target=?').all(generation,target.id);
+    const prior=store.db.prepare(`SELECT id,date,outcome FROM ${amendmentStorage(store.db).table} WHERE generation=? AND target=?`).all(generation,target.id);
     const priorBody=store.db.prepare('SELECT body FROM amendments WHERE generation=? AND target=? AND id=?');
     const merged=new Map(rows.map(row=>[row.id,row]));
     const observed=new Set(observedDecisionIds);

@@ -27,6 +27,7 @@ const snapshot=store=>({
   rows:store.db.prepare('SELECT * FROM amendments ORDER BY generation,id').all(),
   projections:Object.fromEntries(projected.map(table=>[table,store.db.prepare(`SELECT * FROM ${table}`).all().map(row=>JSON.stringify(row)).sort()])),
   revision:store.get(revision),
+  status:store.status().amendments,
   page:amendmentsPage(store,{document:target}),
   filtered:amendmentsPage(store,{document:target,member:'42',procedure:'2026-0001'}),
   amendment:amendmentById(store,{document:target,id:id(1)}),
