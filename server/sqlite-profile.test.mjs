@@ -9,7 +9,7 @@ function counter(){const state={total:0,next:0};return {state,read:()=>{state.to
 test('a writer-thread profile ranks statements by bytes read and time, without bindings',()=>{
   const logs=[],{state,read}=counter();let tick=0;
   const profile=new SqliteProfile({intervalMs:0,log:(...parts)=>logs.push(parts),readBytes:read,now:()=>tick,thread:'writer'});
-  const db=observeSqlite(new DatabaseSync(':memory:'),'activity',{enabled:false,profile});
+  const db=observeSqlite(new DatabaseSync(':memory:'),'activity',{enabled:false,profile,now:()=>tick});
   db.exec('CREATE TABLE t(id INTEGER PRIMARY KEY, body TEXT)');
   const insert=db.prepare('INSERT INTO t(body) VALUES (?)');
   for(let i=0;i<3;i++)insert.run('binding-secret-'+i);
@@ -47,8 +47,8 @@ test('the profile bounds its labels and leaves slow logging to the main-thread s
   profile.flush();
   const report=JSON.parse(logs[0][1]);
   assert.equal(report.calls,500);assert.equal(report.byTime.length,10);
-  // Without a counter, reads stay zero.
-  assert.equal(report.readMiB,0);
+  // Without a counter, reads are unknown rather than zero.
+  assert.equal(report.readMiB,null);assert.equal(report.byTime[0].readMiB,null);
   db.close();
 });
 
@@ -71,6 +71,17 @@ test('slow loops report what their thread read meanwhile',()=>{
 test('the thread read counter is available on Linux',{skip:process.platform!=='linux'},()=>{
   const value=threadReadBytes();
   assert(Number.isInteger(value)&&value>=0);
+});
+
+test('reading the thread counter does not count as reads',{skip:process.platform!=='linux'},()=>{
+  const first=threadReadBytes();
+  for(let i=0;i<1000;i++)threadReadBytes();
+  // About 300 bytes a read would add some 300 KB if left in the counter.
+  assert(threadReadBytes()-first<4096);
+});
+
+test('the thread read counter is unknown off Linux',{skip:process.platform==='linux'},()=>{
+  assert.equal(threadReadBytes(),null);
 });
 
 test('a short-lived thread flushes its partial profile window on request',async()=>{

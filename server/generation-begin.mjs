@@ -122,6 +122,7 @@ export function beginGenerationInBatches(store,{pause,batch,batchBytes=BATCH.byt
     pause?.(elapsed);
     return result;
   };
+  const pruneStart=resuming?null:threadReadBytes();
   if(!resuming)commit(()=>{
     // Dropping the rollback generation first frees pages the copy reuses, and it
     // must commit before those rows start to go.
@@ -138,6 +139,8 @@ export function beginGenerationInBatches(store,{pause,batch,batchBytes=BATCH.byt
   // kept across batches and resumes; only the log rounds them.
   const readBytes=(before,step,reads)=>{const after=threadReadBytes();return before===null||after===null?reads:{...reads,[step]:(reads?.[step]||0)+Math.max(0,after-before)};};
   const readMiB=reads=>Object.fromEntries(Object.entries(reads).map(([step,bytes])=>[step,Math.round(bytes/104857.6)/10]));
+  // The rollback generation's prune commits before the first stage; the next commit saves its bytes.
+  if(pruneStart!==null)state.readBytes=readBytes(pruneStart,'initialPrune',state.readBytes);
   while(state.stage<stages.length) {
     const stage=stages[state.stage],started=performance.now(),readStart=threadReadBytes();
     commit(()=>{

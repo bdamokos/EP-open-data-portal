@@ -30,7 +30,7 @@ import {committeeAmendmentIndexVersion,prepareCommitteeAmendmentIndexes,amendmen
 import { amendmentReadVersion, amendmentReadIndexes, amendmentLinkIndexVersion, amendmentLinkIndexes, amendmentParserSourceRevisionKey, amendmentsSchema, amendmentsCopy, amendmentsPrune, amendmentFailureSummary, amendmentGeneration } from './amendments-store.mjs';
 import {AMENDMENT_EXTRACTION_VERSION} from './amendment-documents.mjs';
 import {outsideSchema,outsideCopy,outsideTasksCopy,outsidePrune} from './outside-store.mjs';
-import {observeSqlite} from './sqlite-observability.mjs';
+import {observeSqlite,threadReadBytes} from './sqlite-observability.mjs';
 import {refreshPolicyTables,refreshPolicySchema,updateDocumentRefresh,updateSittingRefresh,assertRefreshSnapshot,refreshSnapshotMatches,GAP_LIMIT} from './refresh-policy.mjs';
 import {generationPruneSchemaVersion,prepareGenerationPrune} from './generation-prune.mjs';
 import {copyProjectedGenerationRows,prepareGenerationCopy,generationCopySchemaVersion} from './generation-copy.mjs';
@@ -326,7 +326,8 @@ export class ActivityStore {
       // Commit the begin time with the rotation; capture it before the long copy.
       this.set('lastBeginAt',new Date(this.clock()).toISOString());
       // Per-step timings locate the cost of a rotation; total minus steps is commit.
-      const steps={},timed=(name,fn)=>{const t=performance.now();try{return fn();}finally{steps[name]=Math.round(performance.now()-t);}};
+      // Read bytes per step, where the platform reports them (see threadReadBytes).
+      const steps={},reads={},timed=(name,fn)=>{const t=performance.now(),before=threadReadBytes();try{return fn();}finally{steps[name]=Math.round(performance.now()-t);const after=threadReadBytes();if(before!==null&&after!==null)reads[name]=Math.round(Math.max(0,after-before)/104857.6)/10;}};
       if (active) {
         timed('prune',()=>this.pruneGenerations(active));
         this.set('previous',null);
@@ -337,7 +338,7 @@ export class ActivityStore {
         timed('outside',()=>outsideCopy(this.db,generation,active));
         timed('groupVoices',()=>groupVoicesCopy(this.db,generation,active));
         timed('amendments',()=>amendmentsCopy(this.db,generation,active));
-        console.log('[generation-begin]',JSON.stringify({generation,active,steps}));
+        console.log('[generation-begin]',JSON.stringify({generation,active,steps,...(Object.keys(reads).length?{readMiB:reads}:{})}));
       }
       return this.openCycle(generation,active,new Date(this.clock()).toISOString());
     });

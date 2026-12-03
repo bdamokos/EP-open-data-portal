@@ -5,19 +5,20 @@ import {integerFromEnvironment} from './config.mjs';
 
 // Bytes this thread has asked the kernel for (`rchar`), cache hits included.
 // SQLite reads its pages with pread, so the difference across a statement is
-// the pages that missed SQLite's own cache. Linux only; null elsewhere.
+// the pages that missed SQLite's own cache. Reading the counter adds its own
+// bytes to `rchar`; those are subtracted, so differences cover only the work
+// measured. Linux only; null elsewhere, and null for good after a failed read.
 const IO_FILE='/proc/thread-self/io';
-let readCost=null;
+let counterAvailable=process.platform==='linux',counterBytes=0;
 export function threadReadBytes() {
+  if(!counterAvailable)return null;
   try {
-    const value=Number(/^rchar:\s*(\d+)/m.exec(readFileSync(IO_FILE,'latin1'))?.[1]);
-    return Number.isFinite(value)?value:null;
-  } catch {return null;}
-}
-// Reading the counter adds its own bytes. Measure that once and subtract it.
-function readCounterCost() {
-  if(readCost===null){const first=threadReadBytes(),second=threadReadBytes();readCost=first===null||second===null?0:Math.max(0,second-first);}
-  return readCost;
+    const text=readFileSync(IO_FILE,'latin1'),value=Number(/^rchar:\s*(\d+)/m.exec(text)?.[1]);
+    // The value counts every earlier counter read, not this one.
+    const adjusted=value-counterBytes;counterBytes+=text.length;
+    if(Number.isFinite(value))return adjusted;
+  } catch {/* Unavailable below. */}
+  counterAvailable=false;return null;
 }
 const MIB=1024*1024,roundMiB=bytes=>Math.round(bytes/MIB*10)/10;
 
@@ -28,7 +29,6 @@ const PROFILE_LABELS=200,PROFILE_TOP=10;
 export class SqliteProfile {
   constructor({intervalMs,log=console.warn,readBytes=threadReadBytes,now=()=>performance.now(),thread=isMainThread?'main':'worker-'+threadId}={}) {
     this.intervalMs=intervalMs;this.log=log;this.readBytes=readBytes;this.now=now;this.thread=thread;
-    this.cost=readBytes===threadReadBytes?readCounterCost():0;
     this.depth=0;this.reset();
     if(intervalMs>0){this.timer=setInterval(()=>this.flush(),intervalMs);this.timer.unref?.();}
   }
@@ -39,22 +39,23 @@ export class SqliteProfile {
     this.depth++;
     const before=this.readBytes(),start=this.now();let value,rows=0;
     try {value=fn();rows=rowCount?rowCount(value):0;return value;}
-    finally {this.depth--;const after=this.readBytes();this.record(store,label,this.now()-start,before===null||after===null?null:Math.max(0,after-before-this.cost),rows);}
+    finally {this.depth--;const after=this.readBytes();this.record(store,label,this.now()-start,before===null||after===null?null:Math.max(0,after-before),rows);}
   }
   record(store,label,ms,bytes,rows=0) {
     let key=store+' '+label;
     if(!this.stats.has(key)&&this.stats.size>=PROFILE_LABELS)key=store+' (other)';
-    const entry=this.stats.get(key)||{calls:0,ms:0,bytes:0,rows:0};
+    const entry=this.stats.get(key)||{calls:0,ms:0,bytes:0,sampled:false,rows:0};
     entry.calls++;entry.ms+=ms;entry.rows+=rows;
-    if(bytes!==null)entry.bytes+=bytes;
+    if(bytes!==null){entry.bytes+=bytes;entry.sampled=true;}
     this.stats.set(key,entry);
   }
   flush() {
     const entries=[...this.stats];
     if(entries.length) {
-      const view=([statement,entry])=>({statement,calls:entry.calls,ms:Math.round(entry.ms),readMiB:roundMiB(entry.bytes),rows:entry.rows});
-      const total=entries.reduce((sum,[,entry])=>({ms:sum.ms+entry.ms,bytes:sum.bytes+entry.bytes,calls:sum.calls+entry.calls}),{ms:0,bytes:0,calls:0});
-      this.log('[sqlite-profile]',JSON.stringify({thread:this.thread,windowMs:Math.round(this.now()-this.started),calls:total.calls,ms:Math.round(total.ms),readMiB:roundMiB(total.bytes),
+      // Without counter samples, reads are unknown rather than zero.
+      const view=([statement,entry])=>({statement,calls:entry.calls,ms:Math.round(entry.ms),readMiB:entry.sampled?roundMiB(entry.bytes):null,rows:entry.rows});
+      const total=entries.reduce((sum,[,entry])=>({ms:sum.ms+entry.ms,bytes:sum.bytes+entry.bytes,sampled:sum.sampled||entry.sampled,calls:sum.calls+entry.calls}),{ms:0,bytes:0,sampled:false,calls:0});
+      this.log('[sqlite-profile]',JSON.stringify({thread:this.thread,windowMs:Math.round(this.now()-this.started),calls:total.calls,ms:Math.round(total.ms),readMiB:total.sampled?roundMiB(total.bytes):null,
         byRead:[...entries].sort((a,b)=>b[1].bytes-a[1].bytes).slice(0,PROFILE_TOP).map(view),
         byTime:[...entries].sort((a,b)=>b[1].ms-a[1].ms).slice(0,PROFILE_TOP).map(view)}));
     }
@@ -105,7 +106,7 @@ export function observeSqlite(db,store,{threshold=250,log=console.warn,now=()=>p
           const start=now(),before=counter();let next;
           if(outer)profile.depth++;
           try{next=iterator.next();}
-          finally{if(outer)profile.depth--;duration+=now()-start;const after=counter();bytes=before===null||after===null||bytes===null?null:bytes+Math.max(0,after-before-profile.cost);}
+          finally{if(outer)profile.depth--;duration+=now()-start;const after=counter();bytes=before===null||after===null||bytes===null?null:bytes+Math.max(0,after-before);}
           if(next.done)break;rows++;yield next.value;
         }
       }
