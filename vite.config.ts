@@ -1,12 +1,20 @@
-import { readdirSync,readFileSync } from "node:fs";
-import {createHash} from 'node:crypto';
+import { readdirSync, readFileSync } from "node:fs";
+import { createHash } from 'node:crypto';
+import path from "node:path";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
-import {fileURLToPath} from "node:url";
-import {API_VERSION, versionedApiUrl} from "./server/api-version.mjs";
+import { fileURLToPath } from "node:url";
+import { API_VERSION, versionedApiUrl } from "./server/api-version.mjs";
 
-import {browserNotices} from "./scripts/browser-notices.mjs";
+import { browserNotices, chunkBrowserNotices } from "./scripts/browser-notices.mjs";
+const rootDir = fileURLToPath(new URL("./", import.meta.url));
+const uiLocalesDir = path.join(rootDir, "src", "ui-locales");
+const uiExistingPath = path.join(uiLocalesDir, "existing.json");
+const uiPluralFormsPath = path.join(uiLocalesDir, "plural-forms.json");
+const nonEnglishLocalePattern = /^([a-z]{2})\.json$/;
 let thirdPartyNotices = "";
+let localeExistingData: Record<string, unknown> | null = null;
+let localePluralFormsData: Record<string, unknown> | null = null;
 const startupAssets = ['colour-scheme', 'interface-language', 'initial-shell'].map(name => {
   const source = readFileSync(new URL(`./public/assets/${name}.js`, import.meta.url), 'utf8');
   const hash = createHash('sha256').update(source).digest('hex').slice(0, 12);
@@ -18,10 +26,34 @@ export default defineConfig({
   plugins: [{
     name: "browser-dependency-notices",
     renderStart() {
-      thirdPartyNotices = browserNotices(this.getModuleIds(), fileURLToPath(new URL("./", import.meta.url))).trim();
+      thirdPartyNotices = browserNotices(this.getModuleIds(), rootDir).trim();
     },
     generateBundle() {
       this.emitFile({type: "asset", fileName: "THIRD_PARTY_JAVASCRIPT_LICENSES.txt", source: thirdPartyNotices + "\n"});
+    },
+  },{
+    name: "split-ui-locale-data",
+    buildStart() {
+      localeExistingData = null;
+      localePluralFormsData = null;
+    },
+    transform(code, id) {
+      const cleanId = id.split("?")[0];
+      if (path.dirname(cleanId) !== uiLocalesDir) return null;
+      const match = nonEnglishLocalePattern.exec(path.basename(cleanId));
+      if (!match || match[1] === "en") return null;
+      const language = match[1];
+      const existingData = localeExistingData ?? (localeExistingData = JSON.parse(readFileSync(uiExistingPath, "utf8")));
+      const pluralFormsData = localePluralFormsData ?? (localePluralFormsData = JSON.parse(readFileSync(uiPluralFormsPath, "utf8")));
+      this.addWatchFile(uiExistingPath);
+      this.addWatchFile(uiPluralFormsPath);
+      const jsonExpr = (value: unknown) => `JSON.parse(${JSON.stringify(JSON.stringify(value))})`;
+      const existingSlice = existingData[language];
+      const pluralSlice = pluralFormsData[language];
+      return {
+        code: `${code}\nexport const __uiExisting = ${existingSlice ? jsonExpr(existingSlice) : "{}"};\nexport const __uiPluralForms = ${pluralSlice ? jsonExpr(pluralSlice) : "{}"};\n`,
+        map: { mappings: "" },
+      };
     },
   },{
     name: 'api-contract-version',
@@ -84,8 +116,11 @@ export default defineConfig({
     manifest: true,
     rolldownOptions: {
       output: {
-        // postBanner preserves the full notices after minification and adjusts source maps.
-        postBanner: () => `/*!\n${thirdPartyNotices}\n*/`,
+        // postBanner preserves the per-chunk notices after minification and adjusts source maps.
+        postBanner(chunk) {
+          const notices = chunkBrowserNotices(chunk, rootDir).trim();
+          return notices ? `/*!\n${notices}\n*/` : "";
+        },
       },
     },
   },

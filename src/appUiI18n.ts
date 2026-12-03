@@ -1,11 +1,18 @@
 import {LazyViewError} from './lazyView';
-import {createAppUiI18n} from './uiCatalogues.mjs';
-import {normalizeUiLocale, type UiCatalogue, type UiI18n, type UiLanguage} from './uiI18n.mjs';
-export {uiMessageId} from './uiCatalogues.mjs';
+import {createUiCatalogueI18n} from './uiCataloguesCore.mjs';
+import {normalizeUiLocale, type PluralCategory, type UiCatalogue, type UiI18n, type UiLanguage} from './uiI18n.mjs';
+export {uiMessageId} from './uiCataloguesCore.mjs';
+
+type UiLocalePluralForms = Readonly<Record<string, Readonly<Partial<Record<PluralCategory, string>>>>>;
+type UiLocaleModule = {
+  default: UiCatalogue;
+  __uiExisting?: UiCatalogue;
+  __uiPluralForms?: UiLocalePluralForms;
+};
 
 // Language factories are immutable. Browsers fetch only the languages they use.
-const modules=import.meta.glob<UiCatalogue>(['./ui-locales/*.json','!./ui-locales/{en,aliases,existing,plural-forms,plural-pairs}.json'],{import:'default'});
-const factories=new Map<string,UiI18n>([['en',createAppUiI18n()]]);
+const modules=import.meta.glob<UiLocaleModule>(['./ui-locales/*.json','!./ui-locales/{en,aliases,existing,plural-forms,plural-pairs}.json']);
+const factories=new Map<string,UiI18n>([['en',createUiCatalogueI18n()]]);
 const pending=new Map<string,Promise<void>>();
 const failures=new Map<string,unknown>();
 const languageKey=(language?:string|null)=>normalizeUiLocale(language).split('-')[0] as UiLanguage;
@@ -16,8 +23,10 @@ export function loadUiLocale(language?:string|null):Promise<void> {
   if(cached)return cached;
   const loader=modules[`./ui-locales/${key}.json`];
   if(!loader)return Promise.resolve();
-  const request=loader().then(messages=>{
-    factories.set(key,createAppUiI18n({[key]:messages}));
+  const request=loader().then(module=>{
+    const existing=module.__uiExisting?{[key]:module.__uiExisting}:{};
+    const pluralForms=module.__uiPluralForms?{[key]:module.__uiPluralForms}:{};
+    factories.set(key,createUiCatalogueI18n({[key]:module.default},pluralForms,existing));
     pending.delete(key);failures.delete(key);
   }).catch(cause=>{const error=new LazyViewError(cause);pending.delete(key);failures.set(key,error);throw error;});
   pending.set(key,request);
@@ -34,10 +43,11 @@ export function uiForLocale(language='en'){return appUiI18n.forLocale(language);
 // SSR/test callers retain synchronous formatters. Browser locale requests
 // suspend inside mounted recovery boundaries and are shared with the shell.
 if(import.meta.env.SSR) {
+  const {createAppUiI18n}=await import('./uiCatalogues.mjs');
   const catalogues:Record<string,UiCatalogue>={};
   await Promise.all(Object.entries(modules).map(async([file,loader])=>{
     const language=file.match(/\/([a-z]{2})\.json$/)?.[1];
-    if(language)catalogues[language]=await loader();
+    if(language)catalogues[language]=(await loader()).default;
   }));
   const factory=createAppUiI18n(catalogues);
   for(const language of ['en',...Object.keys(catalogues)])factories.set(language,factory);
