@@ -273,7 +273,8 @@ export class ActivityStore {
     const qualified=this.db.isTransaction&&this.#generationLeaseOwner===this.owner;
     if (lease?.owner!==this.owner || !qualified&&lease.expires<=this.clock()) throw new Error('Activity-index writer lease was lost.');
   }
-  release() { this.invalidateMemberProfiles();this.db.prepare('DELETE FROM lease WHERE id=1 AND owner=?').run(this.owner); }
+  // A run keeps its warmed writer cache; an idle writer gives it back.
+  release() { this.invalidateMemberProfiles();this.db.prepare('DELETE FROM lease WHERE id=1 AND owner=?').run(this.owner);this.db.exec('PRAGMA shrink_memory'); }
   generationTransaction(fn) {
     return this.transaction(()=>{
       // The lease must be live after acquiring the write lock. That unbroken

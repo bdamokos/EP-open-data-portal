@@ -195,6 +195,15 @@ test('activity writers get the configured page cache and readers keep the bounde
   assert.throws(()=>new ActivityStore(directory,{preparedOnly:true}),/ACTIVITY_INDEX_WRITER_CACHE_MIB/);
 });
 
+test('an activity writer frees its page cache when it releases the lease',t=>{
+  const store=fixture(t,ActivityStore);
+  assert(store.acquire());
+  const statements=[];const exec=store.db.exec;
+  store.db.exec=sql=>{statements.push(sql);return exec.call(store.db,sql);};
+  store.release();
+  assert(statements.includes('PRAGMA shrink_memory'));
+});
+
 test('SQLite memory limits and slow logs exclude bindings and caller time between rows',()=>{
   const logs=[];let tick=0,step=0;
   const db=observeSqlite(new DatabaseSync(':memory:'),'test',{enabled:true,threshold:250,now:()=>{const value=tick;tick+=step;return value;},log:(...parts)=>logs.push(parts)});
