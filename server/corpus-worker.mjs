@@ -16,7 +16,7 @@ import { ODP_BASE, boundedUpstream } from './odp.mjs';
 import { apiFetch, speechWindows } from './activity-index-worker.mjs';
 import { array, tail } from './activity-index-model.mjs';
 import { languageCode } from './ep-links.mjs';
-import { allowedDownload, downloadDocx } from './document-text.mjs';
+import { allowedDownload, downloadDocx, savedDocxParagraphs } from './document-text.mjs';
 import { CorpusStore, CORPUS_LIMITS, corpusQuery } from './corpus-store.mjs';
 import { HttpError } from './http-utils.mjs';
 import { CorpusReader } from './corpus-reader.mjs';
@@ -107,7 +107,7 @@ export {questionFiles} from './question-files.mjs';
 
 export class CorpusWorker {
   constructor(store,{runUpstream=boundedUpstream,fetchRecord=apiFetch,download=downloadDocx,downloadPdf=downloadQuestionPdf,clock=Date.now,budget=300,maxDuration=60*60_000,diskLimit=2*1024**3,interval=0,languages='all',pageSize=25}={}) {
-    Object.assign(this,{store,runUpstream,fetchRecord,download,downloadPdf,clock,budget,maxDuration,diskLimit,interval,languages,pageSize});
+    Object.assign(this,{documentDirectory:process.env.ODP_CACHE_DIR,store,runUpstream,fetchRecord,download,downloadPdf,clock,budget,maxDuration,diskLimit,interval,languages,pageSize});
     this.running=false;this.stopped=false;this.controller=new AbortController();this.lastRequest=0;
     this.dispatches=0;this.fallbackRequests=0;
   }
@@ -203,7 +203,12 @@ export class CorpusWorker {
         if(task.done&&metadata.done&&now-(metadata.done_at||0)<cadence.metadata&&!verificationAdmitted&&now-(task.done_at||0)>=cadence.verification) {
           this.store.reopen(key,{...body,historicalRecheck:true},PRIORITY.speeches-2);verificationAdmitted=true;
         }
-      } else if(task.done&&now-(task.done_at||0)>=(range.end>=day(now-7*DAY)?DAY:RECHECK_EVERY))this.store.reopen(key,body,PRIORITY.speeches);
+      } else if(task.done) {
+        // Months touching the last week are rechecked daily over those seven days only; the whole month is read weekly.
+        const recent=range.end>=day(now-7*DAY),recentStart=day(now-7*DAY),fullAt=task.body?.recentWindow?task.body.fullAt||0:task.done_at||0;
+        if(!recent||now-fullAt>=RECHECK_EVERY){if(now-(task.done_at||0)>=(recent?DAY:RECHECK_EVERY))this.store.reopen(key,body,PRIORITY.speeches);}
+        else if(now-(task.done_at||0)>=DAY)this.store.reopen(key,{...body,start:recentStart>range.start?recentStart:range.start,recentWindow:true,fullAt},PRIORITY.speeches);
+      }
     }
     this.store.set('speechLanguages',this.languages);
     const index=this.store.indexState();
@@ -357,7 +362,8 @@ export class CorpusWorker {
       const signal=this.controller.signal;
       let result;
       try {
-        result=await this.runUpstream(admittedSignal=>this.download(body.url,{signal:admittedSignal,expectedByteSize:body.edition?.byteSize,rejectedHash:this.store.db.prepare('SELECT content_hash FROM source_failures WHERE key=?').get(task.key)?.content_hash}),{source:'documents',priority:'background',signal});
+        result=await savedDocxParagraphs(body.url,documentFileEdition(body.edition),{directory:this.documentDirectory});
+        if(!result)result=await this.runUpstream(admittedSignal=>this.download(body.url,{signal:admittedSignal,expectedByteSize:body.edition?.byteSize,rejectedHash:this.store.db.prepare('SELECT content_hash FROM source_failures WHERE key=?').get(task.key)?.content_hash}),{source:'documents',priority:'background',signal});
         if(!result.paragraphs?.some(text=>text.trim()))throw Object.assign(new Error('Official document contains no readable text.'),{code:'empty_document',sourceHash:result.sourceHash});
       } catch(error) {
         signal.throwIfAborted();

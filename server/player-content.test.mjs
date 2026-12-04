@@ -59,3 +59,10 @@ test('expired content mapping remains last good with truthful source date when o
     assert.deepEqual(JSON.parse(await readFile(path.join(directory,'content',id+'.json'),'utf8')),saved);
   } finally {await rm(directory,{recursive:true,force:true});}
 });
+
+test('a recording fetched a week after it ended is settled for thirty days',async()=>{
+  const {settledRecordingTtl}=await import('./player-content.mjs'),DAY=86400000,end='2026-10-07T12:00:00Z';
+  assert.equal(settledRecordingTtl('2026-10-08T12:00:00Z',end),DAY);
+  assert.equal(settledRecordingTtl('2026-10-14T12:00:00Z',end),30*DAY);
+  assert.equal(settledRecordingTtl('2026-10-14T12:00:00Z','invalid'),DAY);
+});

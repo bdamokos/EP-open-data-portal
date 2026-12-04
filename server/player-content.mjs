@@ -17,6 +17,8 @@ export const PLAYER_CODE_SOURCE = {
 export const PRIVATE_CHANNEL_CODES = ['qbf','qbd','qbb','qbc','qbe','qaf','qax','qat','qay','qaq','qav','qan','qai','qao','qak','qad','qaw','qba','qau','qap','qas','qam','qal','qah','qag','qae','qaz','qab','qaa','qaj','qar','qac'];
 const supported = new Set(['or','uk','bg','es','cs','da','de','et','el','en','fr','ga','hr','it','lv','lt','hu','mt','nl','pl','pt','ro','sk','sl','fi','sv']);
 const LIMIT = 2 * 1024 * 1024, DAY = 86400000;
+// A recording fetched a week after it ended is settled and is re-read monthly.
+export const settledRecordingTtl = (fetchedAt, end) => Date.parse(fetchedAt) - Date.parse(end) >= 7 * DAY ? 30 * DAY : DAY;
 const memory = new Map(), pending = new Map(), failures = new Map();
 const validId = id => /^\d{8}-[A-Z0-9-]{1,80}$/.test(id);
 
@@ -108,7 +110,7 @@ export async function playerContent(id, directory, { fetchContent = fetchPlayerC
   }
   requestSignal()?.throwIfAborted();
   if (cacheRecordValid(saved, id)) {
-    const stale = Date.now() - Date.parse(saved.fetchedAt) >= DAY;
+    const stale = Date.now() - Date.parse(saved.fetchedAt) >= settledRecordingTtl(saved.fetchedAt, saved.payload?.endDate ?? saved.payload?.content?.endDate);
     memory.set(key, saved);
     if (stale && (!failures.has(key) || failures.get(key).retryAt <= Date.now())) void refresh(id, directory, key, fetchContent, 'background').catch(() => {});
     return { ...saved, stale, refreshError: failures.get(key)?.message || null };

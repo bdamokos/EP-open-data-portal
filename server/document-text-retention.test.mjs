@@ -46,9 +46,11 @@ test('settled texts are never re-read, recent ones weekly, and a changed file li
   const at = days => new Date(Date.parse('2026-01-10') + days * DAY).toISOString();
   // Retrieved 60 days after publication: settled, however long ago.
   assert.equal(documentNeedsRefresh({fetchedAt: at(60), source}, item, source, Date.parse(at(900))), false);
-  // Retrieved soon after publication: re-read only after a week.
-  assert.equal(documentNeedsRefresh({fetchedAt: at(5), source}, item, source, Date.parse(at(11))), false);
-  assert.equal(documentNeedsRefresh({fetchedAt: at(5), source}, item, source, Date.parse(at(12))), true);
+  // Retrieved soon after publication: an unchanged size and issue time is trusted; without them the age rule re-reads after a week.
+  assert.equal(documentNeedsRefresh({fetchedAt: at(5), source}, item, source, Date.parse(at(12))), false);
+  assert.equal(documentNeedsRefresh({fetchedAt: at(5), source}, item, {byteSize: 1000, issued: null}, Date.parse(at(11))), false);
+  assert.equal(documentNeedsRefresh({fetchedAt: at(5), source}, item, {byteSize: 1000, issued: null}, Date.parse(at(12))), true);
+  assert.equal(documentNeedsRefresh({fetchedAt: at(5), source: {byteSize: 1000}}, item, source, Date.parse(at(12))), true);
   // A different size or issue time is a re-publication, even for a settled text.
   assert.equal(documentNeedsRefresh({fetchedAt: at(90), source}, item, {...source, byteSize: 1001}, Date.parse(at(91))), true);
   assert.equal(documentNeedsRefresh({fetchedAt: at(90), source}, item, {...source, issued: '2026-03-01T10:00:00+01:00'}, Date.parse(at(91))), true);
@@ -125,4 +127,15 @@ test('legacy formatting remains readable until the worker upgrades it',async t=>
  await documentText(work(url),'en',{directory,download,clock,collector:true});
  const reader=await documentText(work(url),'en',{directory,download,clock});assert.equal(reader.formatStatus,'not-extracted');assert.equal(calls,1);
  const upgraded=await documentText(work(url),'en',{directory,download,clock,collector:true});assert.equal(upgraded.formatStatus,'extracted');assert.equal(calls,2);
+});
+
+test('text the collector retained for the exact edition is reused without a download',async t=>{
+  const {savedDocxParagraphs}=await import('./document-text.mjs');
+  const directory=await fixture(t),url='https://data.europarl.europa.eu/distribution/fixture/shared-edition.docx',item=work(url);
+  await documentText(item,'en',{directory,download:async()=>({paragraphs:['Shared text'],formattingVersion:DOCX_FORMATTING_VERSION}),clock:()=>Date.parse('2026-06-01'),collector:true});
+  const edition={byteSize:1000,issued:'2026-01-10T10:00:00+01:00'};
+  assert.deepEqual((await savedDocxParagraphs(url,edition,{directory})).paragraphs,['Shared text']);
+  assert.equal(await savedDocxParagraphs(url,{...edition,byteSize:1001},{directory}),null);
+  assert.equal(await savedDocxParagraphs(url,{byteSize:1000,issued:null},{directory}),null);
+  assert.equal(await savedDocxParagraphs(url+'x',edition,{directory}),null);
 });

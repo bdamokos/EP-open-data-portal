@@ -71,9 +71,21 @@ function fileDescriptor(work,url){
 }
 export function documentNeedsRefresh(saved,work,descriptor,now){
   if(['byteSize','issued'].some(k=>descriptor[k]!=null&&saved.source?.[k]!=null&&descriptor[k]!==saved.source[k]))return true;
+  // Distributions send no validators: a listing that matches the saved size and issue time is the change signal.
+  if(['byteSize','issued'].every(k=>descriptor[k]!=null&&saved.source?.[k]!=null&&descriptor[k]===saved.source[k]))return false;
   const published=Date.parse(work.document_date||descriptor.issued||''),fetched=Date.parse(saved.fetchedAt);
   if(Number.isFinite(published)&&fetched-published>=SETTLED_AFTER_MS)return false;
   return now-fetched>=RECENT_REFRESH_MS;
+}
+// Text the body collector already retained for this exact edition; lets other readers skip the download.
+export async function savedDocxParagraphs(url,edition,{directory=process.env.ODP_CACHE_DIR}={}) {
+  if(!directory||!allowedDownload(url)||['byteSize','issued'].some(k=>edition?.[k]==null))return null;
+  try{
+    const record=JSON.parse(await readFile(path.join(directory,'document-text-v1',createHash('sha256').update(url).digest('hex')+'.json'),'utf8'));
+    if(record.schemaVersion!==1||record.extractionVersion!==EXTRACTION_VERSION||record.sourceUrl!==url||(record.sourceFormat&&record.sourceFormat!=='DOCX'))return null;
+    if(['byteSize','issued'].some(k=>record.source?.[k]!==edition[k])||!Array.isArray(record.paragraphs)||!record.paragraphs.every(p=>typeof p==='string'))return null;
+    return record.paragraphs.some(p=>p.trim())?{paragraphs:record.paragraphs,sourceHash:record.sourceHash}:null;
+  }catch{return null;}
 }
 const DOCX_PARTS=['word/document.xml','word/styles.xml','word/numbering.xml','word/settings.xml','word/_rels/document.xml.rels','word/footnotes.xml','word/_rels/footnotes.xml.rels','word/endnotes.xml','word/_rels/endnotes.xml.rels'];
 // Read only standard text, style, numbering, note and relationship parts. No archive paths are written to disk.

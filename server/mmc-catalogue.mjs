@@ -92,7 +92,8 @@ export function createCatalogueReader({fetchImpl=fetch,clock=Date.now}={}) {
     }
     return state;
   }
-  const ttl=snapshot=>snapshot.records.some(row=>row.status==='RECORDED')?6*HOUR:HOUR;
+  // Recordings of a day fetched a week after it ended are settled: monthly rereads.
+  const ttl=snapshot=>!snapshot.records.some(row=>row.status==='RECORDED')?HOUR:Date.parse(snapshot.fetchedAt)-Date.parse(snapshot.dateTo+'T23:59:59Z')>=7*24*HOUR?30*24*HOUR:6*HOUR;
   const view=state=>({...state.saved,stale:state.legacy===true||clock()-Date.parse(state.saved.fetchedAt)>=ttl(state.saved),refreshInProgress:Boolean(state.pending),refreshError:state.failure?.message??null});
   function refresh(date,directory,state) {
     if(state.pending)return waitForRequest(state.pending);

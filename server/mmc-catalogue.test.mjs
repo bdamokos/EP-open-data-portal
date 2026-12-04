@@ -176,3 +176,9 @@ test('speech lookup invokes automatic discovery and separates blocked search fro
   assert.equal((await speechMedia(speech.id,'en','en',{...dependencies,loadCatalogue:async()=>{throw Error('403');}})).status,'catalogue-unavailable');
   assert.throws(()=>validateCatalogue({...snapshot(),records:[{...snapshot().records[0],end:'2026-10-07 06:00'}]}));
 });
+
+test('a recorded day fetched a week after it ended is reread monthly',async()=>{
+  let calls=0,time=now;const reader=createCatalogueReader({clock:()=>time,fetchImpl:async()=>{calls++;return Response.json(payload());}});
+  await reader(date);time=now+30*24*3600_000-1;assert.equal((await reader(date)).stale,false);
+  time=now+30*24*3600_000;assert.equal((await reader(date)).stale,true);
+});

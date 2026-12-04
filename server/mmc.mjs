@@ -5,7 +5,7 @@ import path from 'node:path';
 import { boundedUpstream, upstreamResponseError, odp, speechSummary } from './odp.mjs';
 import { activityIndex } from './activity-index-worker.mjs';
 import { HttpError } from './http-utils.mjs';
-import { playerContent, playerAudioMapping } from './player-content.mjs';
+import { playerContent, playerAudioMapping, settledRecordingTtl } from './player-content.mjs';
 import {requestSignal,sharedRequest,waitForRequest,isLocalRequestFailure} from './request-budget.mjs';
 import {userAgent} from './user-agent.mjs';
 import {retainedSpeechMetadata} from './corpus-speeches.mjs';
@@ -91,7 +91,7 @@ export async function recordingDetail(id, directory) {
   requestSignal()?.throwIfAborted();
   if (saved && saved.url === MMC_BASE + '/media/' + id && officialEmbed(saved.payload?.resultJSON?.content, id) && Number.isFinite(Date.parse(saved.fetchedAt))) {
     memory.set(id, saved);
-    const stale = Date.now() - Date.parse(saved.fetchedAt) >= DAY;
+    const stale = Date.now() - Date.parse(saved.fetchedAt) >= settledRecordingTtl(saved.fetchedAt, saved.payload?.resultJSON?.content?.meetingEndDate);
     if (stale && (!failures.has(id) || failures.get(id).retryAt<=Date.now())) void freshDetail(id, directory).catch(() => {});
     return { ...saved, stale, refreshError: failures.get(id)?.message || null };
   }

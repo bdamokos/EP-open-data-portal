@@ -90,7 +90,7 @@ export async function limitedCellarBody(response,maximum) {
 }
 export class CellarDocuments {
   constructor({sources=getSharedOfficialContextSources(),fetchSource=sources.fetchSource,clock=Date.now,directory=process.env.ODP_CACHE_DIR&&path.join(process.env.ODP_CACHE_DIR,'commission-proposals-v1'),freshMs=CELLAR_LIMITS.freshMs}={}) {
-    Object.assign(this,{sources,fetchSource,clock,directory,freshMs});this.memory=new Map();this.pending=new Map();this.failures=new Map();this.bytes=0;
+    Object.assign(this,{sources,fetchSource,clock,directory,freshMs});this.memory=new Map();this.pending=new Map();this.failures=new Map();this.treeValidators=new Map();this.bytes=0;
     this.structuredQueue=new UpstreamQueue({maximum:1});
     this.disk=directory?new CacheDiskBudget(directory,{clock,maxBytes:CELLAR_LIMITS.diskBytes,maxEntries:4096,pattern:/^[a-f0-9]{64}\.(?:json|blob)$/}):null;
   }
@@ -170,14 +170,23 @@ export class CellarDocuments {
       if(!Array.isArray(record.data?.results?.bindings)||record.data.results.bindings.length>65||record.data.results.bindings.some(row=>!row||row.work?.type!=='uri'||!CELLAR_WORK_PATTERN.test(row.work.value)||['celex','version'].some(key=>row[key]&&(row[key].type!=='literal'||typeof row[key].value!=='string'))))throw failure('cellar_candidates','Invalid proposal candidate metadata.');
     }});
   }
+  // A refresh sends the last response's validators; a 304 keeps the validated tree and renews its observation time.
+  async revalidatedTree(url,validate) {
+    const known=this.treeValidators.get(url);
+    const result=await this.request(url,{accept:CELLAR_RDF_ACCEPT,...(known?{validators:{etag:known.etag,lastModified:known.lastModified}}:{})});
+    const fetchedAt=new Date(this.clock()).toISOString();
+    if(result.status===304&&known)return {url,resolvedSourceUrl:known.resolvedSourceUrl,fetchedAt,xml:known.xml};
+    if(result.status!==200)throw failure('cellar_metadata','The proposal metadata is unavailable.');
+    const xml=result.buffer.toString('utf8');validate(xml);
+    this.treeValidators.delete(url);
+    if(result.etag||result.lastModified){this.treeValidators.set(url,{etag:result.etag,lastModified:result.lastModified,resolvedSourceUrl:result.url,xml});while(this.treeValidators.size>4)this.treeValidators.delete(this.treeValidators.keys().next().value);}
+    return {url,resolvedSourceUrl:result.url,fetchedAt,xml};
+  }
   async metadata(celex) {
     if(/^[03]/.test(celex))existingLawCelex(celex);else if(celex?.includes('AG'))councilCelex(celex);else proposalCelex(celex);
     const encoded=encodeURIComponent(celex).replaceAll('(','%28').replaceAll(')','%29'),url=`https://publications.europa.eu/resource/celex/${encoded}`;
     return this.retainMetadata(await waitForRequest(this.sources.cache.get(['proposal-tree-v1',celex],async()=>{
-      const result=await this.request(url,{accept:CELLAR_RDF_ACCEPT});
-      if(result.status!==200)throw failure('cellar_metadata','The proposal metadata is unavailable.');
-      const xml=result.buffer.toString('utf8');validateTree(xml,celex);
-      return {url,resolvedSourceUrl:result.url,fetchedAt:new Date(this.clock()).toISOString(),xml};
+      return this.revalidatedTree(url,xml=>validateTree(xml,celex));
     },{freshMs:backfillContext()?Infinity:CELLAR_LIMITS.metadataFreshMs,validate:record=>{if(record.url!==url||!Number.isFinite(Date.parse(record.fetchedAt)))throw failure('cellar_metadata','Invalid saved proposal metadata.');validateTree(record.xml,celex);}})));
   }
   async metadataByWork(workId,{celex,editionCelex=celex}={}) {
@@ -187,10 +196,7 @@ export class CellarDocuments {
     const url=cellarTransportUrl(workId+'/rdf/tree/full',{redirect:true});
     const validate=xml=>{if(!cellarGraph(xml).values(workId,'resource_legal_id_celex').includes(editionCelex))throw failure('cellar_metadata','The metadata tree does not identify the requested work.');};
     return this.retainMetadata(await waitForRequest(this.sources.cache.get(['proposal-work-tree-v1',workId,editionCelex],async()=>{
-      const result=await this.request(url,{accept:CELLAR_RDF_ACCEPT});
-      if(result.status!==200)throw failure('cellar_metadata','The proposal metadata is unavailable.');
-      const xml=result.buffer.toString('utf8');validate(xml);
-      return {url,resolvedSourceUrl:result.url,fetchedAt:new Date(this.clock()).toISOString(),xml};
+      return this.revalidatedTree(url,validate);
     },{freshMs:backfillContext()?Infinity:CELLAR_LIMITS.metadataFreshMs,validate:record=>{
       if(record.url!==url||!Number.isFinite(Date.parse(record.fetchedAt)))throw failure('cellar_metadata','Invalid saved proposal metadata.');
       validate(record.xml);
