@@ -141,9 +141,17 @@ export function parseProgressDocuments(data,query) {
 }
 export class ProcedureProgress {
   constructor(sources){this.sources=sources;this.lastGood=new Map();}
-  rememberGood(page,entry) {
+  async rememberGood(page,entry) {
+    const previous=this.lastGood.get(page);
     this.lastGood.delete(page);this.lastGood.set(page,entry);
     while(this.lastGood.size>64)this.lastGood.delete(this.lastGood.keys().next().value);
+    // The durable copy survives restarts and eviction when a reader without
+    // progress checks later replaces the shared page with a degraded one.
+    if(previous?.fetchedAt!==entry.fetchedAt)await this.sources.rememberObservation?.(page,'procedure-progress',entry).catch(()=>{});
+  }
+  async recallGood(page) {
+    const saved=this.lastGood.get(page)||await this.sources.recallObservation?.(page,'procedure-progress').catch(()=>null);
+    return saved&&saved.oeil&&saved.url&&saved.fetchedAt?saved:null;
   }
   async query(query,{priority='interactive'}={}) {
     const url=new URL(endpoint);url.searchParams.set('query',progressSparql(query));url.searchParams.set('format','application/sparql-results+json');
@@ -166,13 +174,13 @@ export class ProcedureProgress {
       // so the same HTML page is fetched once, while retaining the last validated progress
       // observation if a non-progress reader later caches a structurally degraded copy.
       const record=await this.sources.get(page,{freshMs:PROGRESS_LIMITS.freshMs,includeRetryAt:true,validate,priority}),oeil=validate(record),oeilSource=progressSource(record,'European Parliament Legislative Observatory');
-      this.rememberGood(page,{oeil,url:record.url,fetchedAt:record.fetchedAt});
+      await this.rememberGood(page,{oeil,url:record.url,fetchedAt:record.fetchedAt});
       return buildOeilResult(oeil,oeilSource);
     }catch(error){
       // Cancellation belongs to the caller; a failed fallback remains a gap,
       // with the verified Cellar observation and its retrieval date intact.
       if(error?.name==='AbortError'||error?.name==='TimeoutError'||error?.code==='request_cancelled')throw error;
-      const saved=this.lastGood.get(page);
+      const saved=await this.recallGood(page);
       if(saved)return buildOeilResult(saved.oeil,{name:'European Parliament Legislative Observatory',url:saved.url,fetchedAt:saved.fetchedAt,stale:true,refreshInProgress:false,refreshError:error.message,retryAt:error.retryAt||null});
       return {...result,fallback:{status:'unavailable',url:page,language,error:error.message,retryAt:error.retryAt||null}};
     }

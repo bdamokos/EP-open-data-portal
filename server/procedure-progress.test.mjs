@@ -178,6 +178,28 @@ test('summary-initiated shared-URL refreshes cannot replace the validated progre
   const retained=await service.query(rsp);
   assert.deepEqual(retained.events,initial.events);assert.deepEqual(retained.status,initial.status);assert.equal(retained.source.fetchedAt,initial.source.fetchedAt);assert(retained.source.refreshError);
 });
+test('a degraded page saved through ProcedureContext does not erase the progress timeline after a restart',async()=>{
+  const {mkdtempSync,rmSync}=await import('node:fs'),{tmpdir}=await import('node:os'),{join}=await import('node:path');
+  const directory=mkdtempSync(join(process.env.TMPDIR||tmpdir(),'progress-durable-'));
+  try {
+    let now=Date.parse('2026-10-27T12:10:00Z'),html=oeilHtml,oeilFails=false;
+    const open=()=>new OfficialContextSources({directory,writable:true,clock:()=>now,run:operation=>operation(),fetchSource:async url=>{
+      if(url.includes('/sparql'))return Response.json(data([]));
+      if(oeilFails)return new Response('',{status:404});
+      return new Response(html,{headers:{'content-type':'text/html'}});
+    }});
+    const catalog={known:async()=>new Map([['2026-2937',{reference:rsp.reference,concepts:[]}]])};
+    const first=open(),saved=await new ProcedureProgress(first).query(rsp);
+    assert.equal(saved.basis,'oeil');
+    now+=6*60*60_000+1;html=oeilHtml.replace('<p class="text-danger">Procedure completed</p>','').replaceAll('Key events','Other documents');
+    const context=new ProcedureContext(first,catalog);await context.query(rsp);await Promise.allSettled([...first.cache.pending.values()]);
+    oeilFails=true;
+    const restarted=await new ProcedureProgress(open()).query(rsp);
+    assert.equal(restarted.basis,'oeil');assert.equal(restarted.fallback,undefined);
+    assert.deepEqual(restarted.events,saved.events);assert.deepEqual(restarted.status,saved.status);
+    assert.equal(restarted.source.fetchedAt,saved.source.fetchedAt);assert.equal(restarted.source.stale,true);assert(restarted.source.refreshError);
+  } finally {rmSync(directory,{recursive:true,force:true});}
+});
 test('cached source failures retain their full retry deadline and suppress early refresh',async t=>{
   // Advance the cache clock and the shared origin admission clock together.
   t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()+2000});

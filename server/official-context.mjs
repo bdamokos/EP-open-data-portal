@@ -55,6 +55,11 @@ export class OfficialContextSources {
     }
     try{signal?.throwIfAborted();return await waitForRequest(operation(),signal);}finally{release();}
   }
+  // A reader that validates more than the shared page does can keep its own
+  // last-good observation beside the page without a second upstream fetch.
+  observationKey(input,scope){return this.cache.key(['official-context-v1',officialSourceUrl(input).href,'observation',scope]);}
+  async recallObservation(input,scope) {return (await this.cache.stored(this.observationKey(input,scope)))?.value||null;}
+  async rememberObservation(input,scope,value) {await this.cache.save(this.observationKey(input,scope),value);}
   async get(input,{freshMs=this.cache.freshMs,validate,cacheScope,includeRetryAt=false,priority=backfillContext()?'background':'interactive',waitForFresh=false,dailyLimit=true}={}) {
     checkBackfillCapacity();if(backfillContext()){freshMs=Infinity;dailyLimit=false;}
     requestSignal()?.throwIfAborted();
