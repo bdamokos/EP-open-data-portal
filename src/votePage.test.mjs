@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {encodeSeats} from '../server/hemicycle.mjs';
 import assert from 'node:assert/strict';
 import {act,createElement} from 'react';
 import {Window} from 'happy-dom';
@@ -21,7 +22,8 @@ async function mount(t,handler,{id=decisionId,url,members=[],country=null,onCoun
  return {container,calls};
 }
 const plan={chamber:'str',seats:[{seat:1,x:0,y:100,r:5,member:197481,group:'PPE'},{seat:2,x:10,y:100,r:5,member:197591,group:'S&D'},{seat:6,x:12,y:100,r:5,member:2,group:'S&D'},{seat:3,x:20,y:100,r:5,member:124846,group:'Renew'},{seat:4,x:30,y:100,r:5,member:256852,group:'NI'},{seat:5,x:31,y:100,r:5,member:1,group:'PPE'}]};
-const serve=(data,extra={})=>async target=>target.pathname.includes('decision-votes')?Response.json(data):target.pathname.includes('hemicycle')?(extra.plan===null?new Response('{}',{status:404}):Response.json(extra.plan||plan)):new Response('{}',{status:404});
+const wire=value=>({...value,...encodeSeats(value.seats)});
+const serve=(data,extra={})=>async target=>target.pathname.includes('decision-votes')?Response.json(data):target.pathname.includes('hemicycle')?(extra.plan===null?new Response('{}',{status:404}):Response.json(wire(extra.plan||plan))):new Response('{}',{status:404});
 test('a roll-call vote page shows the sentence, table and way line with real table semantics',async t=>{
  const f=voteFixture();f.raw.referenceText={en:'Article 1'};
  const data=await f.read(),h=await mount(t,serve(data));

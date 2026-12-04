@@ -26,3 +26,12 @@ export function nearestSeat(seats,x,y,reach) {
   }
   return best;
 }
+
+// Inverse of the server's seat encoding (see encodeSeats in server/hemicycle.mjs).
+export function decodeSeats({seatRadius,seatRadii,groups,seats}) {
+  return seats.map((row,index)=>{
+    const [seat,x,y,third,name,firstName,group,country]=row,r=seatRadius??seatRadii[index];
+    if(typeof third==='number')return {seat,x,y,r,member:third,name,firstName,group:groups[group],country};
+    return third?{seat,x,y,r,institution:third}:{seat,x,y,r};
+  });
+}

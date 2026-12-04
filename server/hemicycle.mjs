@@ -4,7 +4,7 @@ import {HttpError} from './http-utils.mjs';
 import {sharedRequest} from './request-budget.mjs';
 import {browserCompatibleUserAgent} from './user-agent.mjs';
 
-export const HEMICYCLE_VERSION='hemicycle-v1';
+export const HEMICYCLE_VERSION='hemicycle-v2';
 export const HEMICYCLE_PAGE='https://www.europarl.europa.eu/plenary/en/hemicycle.html';
 export const HEMICYCLE_CHAMBERS=['str','bru'];
 const HOUR=3600000,CHECK_EVERY=6*HOUR,RETRY_AFTER=HOUR,LIVE_TTL=HOUR,LIVE_RETRY=5*60000,SOURCE_TIMEOUT=30000,MAX_BYTES=1024*1024,MAX_ELEMENT=512,MAX_CHANGES=20;
@@ -230,11 +230,20 @@ export const clearHemicycleCache=()=>live.clear();
 // Unversioned or authorised reads are never shared.
 export const hemicycleCachePolicy=({versioned,authorised})=>versioned&&!authorised?{cacheControl:'public, max-age=0',cdnCacheControl:'public, max-age=21600, stale-if-error=0'}:{cacheControl:'no-store',cdnCacheControl:'no-store'};
 
+// Transport form of the seats: one shared radius, group names listed once, and each seat a
+// tuple [seat,x,y] (no one assigned), [seat,x,y,'council'|'commission'] or
+// [seat,x,y,member,name,firstName,groupIndex,country]. src/hemicycleModel.mjs decodes it.
+export function encodeSeats(seats) {
+  const groups=[...new Set(seats.filter(seat=>seat.member).map(seat=>seat.group))];
+  const radii=new Set(seats.map(seat=>seat.r)),uniform=radii.size===1;
+  const rows=seats.map(({seat,x,y,member,name,firstName,group,country,institution})=>member?[seat,x,y,member,name,firstName,groups.indexOf(group),country]:institution?[seat,x,y,institution]:[seat,x,y]);
+  return {seatRadius:uniform?[...radii][0]:null,seatRadii:uniform?null:seats.map(seat=>seat.r),groups,seats:rows};
+}
 export async function hemicycleResponse(chamber,{store=null,clock=Date.now,fetchPlan=fetchHemicyclePlan}={}) {
   if(!validChamber(chamber))throw new HttpError(404,'not_found','Choose a chamber.');
   // One snapshot, so a concurrent check cannot pair a plan with a newer plan's changes.
   const read=()=>({stored:latestRevision(store,chamber),changes:recentChanges(store,chamber)});
   const {stored,changes}=store?.readSnapshot?store.readSnapshot(read):read();
   const plan=stored||await livePlan(chamber,{clock,fetchPlan});
-  return {version:HEMICYCLE_VERSION,chamber,sourcePageUrl:HEMICYCLE_PAGE,sourceDate:plan.sourceDate,width:plan.width,height:plan.height,seats:plan.seats,changes};
+  return {version:HEMICYCLE_VERSION,chamber,sourcePageUrl:HEMICYCLE_PAGE,sourceDate:plan.sourceDate,width:plan.width,height:plan.height,...encodeSeats(plan.seats),changes};
 }

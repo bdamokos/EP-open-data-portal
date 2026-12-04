@@ -16,7 +16,7 @@ export function summarizeVotes(entries,comparisons,people) {
     const data=comparisons[entry.decisionId];
     if(data?.integrity!=='complete')continue;
     for(const group of data.majorities||[]){const count=groups.get(group.id)||{id:group.id,agreed:0,total:0};add(count,entry.choice,group.position);groups.set(group.id,count);}
-    for(const voter of data.voters||[]){if(voter.status==='recorded'&&members.has(voter.personId))add(members.get(voter.personId),entry.choice,voter.position);}
+    for(const position of ['for','against','abstaining'])for(const personId of data.voters?.[position]||[]){if(members.has(personId))add(members.get(personId),entry.choice,position);}
   }
   const order=(a,b)=>b.agreed/b.total-a.agreed/a.total||b.total-a.total||a.id.localeCompare(b.id);
   return {result,groups:[...groups.values()].filter(g=>g.total).sort(order),members:[...members.values()].filter(p=>p.total)};
