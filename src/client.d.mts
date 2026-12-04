@@ -13,3 +13,4 @@ export function createDataClient(
   get<T>(route: string, options?: { force?: boolean; priority?: 'auto' | 'low'; signal?: AbortSignal }): Promise<T>;
   prefetch(routes: string[]): () => void;
 };
+export function sharedReadMaxAge(data:unknown,route:string):number;

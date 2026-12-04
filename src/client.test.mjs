@@ -250,3 +250,19 @@ test('a route-specific freshness window keeps slow-changing reads and still hono
   await client.get('directory', { force: true });
   assert.equal(calls.at(-1), 'directory');
 });
+
+test('shared reads stay saved for five minutes only when whole', async () => {
+  const {sharedReadMaxAge}=await import('./client.mjs');
+  const source=extra=>({stale:false,refreshInProgress:false,refreshError:null,...extra});
+  const calendar=(status,extra,sourceExtra)=>({coverage:{status,years:[{sources:[source(sourceExtra)],...extra}]}});
+  assert.equal(sharedReadMaxAge(calendar('complete'),'vote-periods'),300_000);
+  assert.equal(sharedReadMaxAge(calendar('partial'),'vote-periods'),30_000);
+  assert.equal(sharedReadMaxAge(calendar('complete',{error:{code:'upstream_busy'}}),'vote-periods'),30_000);
+  assert.equal(sharedReadMaxAge(calendar('complete',{},{stale:true}),'vote-periods'),30_000);
+  assert.equal(sharedReadMaxAge(calendar('complete',{},{refreshInProgress:true}),'vote-periods'),30_000);
+  assert.equal(sharedReadMaxAge({weeks:[]},'vote-periods'),30_000);
+  assert.equal(sharedReadMaxAge(null,'vote-periods'),30_000);
+  assert.equal(sharedReadMaxAge({},'directory'),300_000);
+  assert.equal(sharedReadMaxAge({committeeDetails:{error:'x'}},'directory'),30_000);
+  assert.equal(sharedReadMaxAge({},'other'),30_000);
+});

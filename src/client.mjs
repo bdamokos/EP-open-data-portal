@@ -228,3 +228,18 @@ export function createDataClient(load, { maxEntries = 60, maxAge = 30_000, maxAg
     }
   } };
 }
+
+const LONG_MAX_AGE = 300_000;
+const DEFAULT_MAX_AGE = 30_000;
+const sourceGap = source => Boolean(source?.stale || source?.refreshInProgress || source?.refreshError);
+// Directory and vote-period reads stay saved for five minutes only when they are
+// whole: partial, unavailable or stale calendars and committee-detail errors
+// keep the short default so a recovered server is picked up on the next visit.
+export function sharedReadMaxAge(data, route) {
+  if (!/^(directory|vote-periods)$/.test(route) || !data || typeof data !== 'object') return DEFAULT_MAX_AGE;
+  if (route === 'directory') return data.committeeDetails?.error ? DEFAULT_MAX_AGE : LONG_MAX_AGE;
+  const coverage = data.coverage;
+  if (coverage?.status !== 'complete' || coverage.retryable === true || data.stale || data.error) return DEFAULT_MAX_AGE;
+  if (Array.isArray(coverage.years) && coverage.years.some(year => year?.error || year?.sources?.some(sourceGap))) return DEFAULT_MAX_AGE;
+  return LONG_MAX_AGE;
+}
