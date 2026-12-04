@@ -112,3 +112,15 @@ test('a negotiated304 cannot borrow saved bytes from a different representation'
   const old=await docs.docx(item);phase=1;now+=20;
   const stale=await docs.docx(item);assert.equal(stale.source.stale,true);assert.equal(stale.source.refreshError,'cellar_validator');assert.equal(stale.source.accept,CELLAR_DOCX_MIME);assert.deepEqual(stale.buffer,old.buffer);
 });
+
+test('a metadata tree refresh sends the last validators and keeps the validated tree on 304',async()=>{
+  const seen=[];let now=Date.UTC(2026,9,1);
+  const docs=documents(async(url,{headers})=>{seen.push(headers);
+    return headers['If-None-Match']?new Response(null,{status:304,headers:{etag:headers['If-None-Match']}}):new Response(rdf,{headers:{'content-type':'application/rdf+xml',etag:'"tree-1"','last-modified':'Wed, 01 Oct 2025 00:00:00 GMT'}});},{clock:()=>now});
+  const treeUrl='https://publications.europa.eu/resource/celex/52024PC0531';let validated=0;
+  const first=await docs.revalidatedTree(treeUrl,()=>{validated++;});
+  assert.equal(seen[0]['If-None-Match'],undefined);
+  now+=7*86400_000;const again=await docs.revalidatedTree(treeUrl,()=>{validated++;});
+  assert.equal(seen[1]['If-None-Match'],'"tree-1"');assert.equal(seen[1]['If-Modified-Since'],'Wed, 01 Oct 2025 00:00:00 GMT');
+  assert.equal(again.xml,first.xml);assert.equal(validated,1);assert.notEqual(again.fetchedAt,first.fetchedAt);
+});

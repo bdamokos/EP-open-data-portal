@@ -63,7 +63,9 @@ const validCollectionRecord=(record,job,now)=>{
 const rejectedRecord=record=>Object.assign(new Error('Collection source has invalid metadata.'),{code:'source_parser_rejection',sourceHash:sourceObservationHash(record)});
 export function sittingSnapshotNextCheck(id,now,{complete=true,attempts=0,retryAfter=0,confirmed=true}={}) {
   const correcting=brusselsDay(now)<sittingConfirmationDay(id);
-  const interval=complete?(correcting||!confirmed?SIX_HOURS:30*DAY):Math.max(correcting?SIX_HOURS:0,missingSourceDelay(attempts));
+  // Past its confirmation day a complete snapshot is settled; a changed declaration reopens it.
+  if(complete&&!correcting&&confirmed)return Number.MAX_SAFE_INTEGER;
+  const interval=complete?SIX_HOURS:Math.max(correcting?SIX_HOURS:0,missingSourceDelay(attempts));
   // A pre-boundary observation always gets a post-correction confirmation.
   return Math.max(now+Math.max(interval,retryAfter*1000),0);
 }

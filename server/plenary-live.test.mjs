@@ -202,3 +202,28 @@ test('retained sitting dates need a complete calendar and exact sitting identiti
   assert.equal(retainedSittingDates(2026,reader({coverage:{state:'partial'},nodes:[sittingNode('2026-10-19')]})),null);
   assert.deepEqual([...retainedSittingDates(2026,reader({coverage:{state:'complete'},nodes:[sittingNode('2026-10-19'),{...sittingNode('2026-10-20'),activity_id:'MTG-PL-2026-10-21'}]}))],['2026-10-19']);
 });
+
+test('the day grid is reused for five minutes between half-minute checks',async()=>{
+  const press={...programme,id:'6aff0a40930bce3f2c865efb',channelId:'60771dc55de36aa6eb4759c6',titles:[{language:'EN',content:'<p>EP Press Conference </p><p>Budget</p>'}]};
+  const grid=[{date:'20261020',channel:{id:EBS_PLUS_CHANNEL},programs:[{...programme,transmissions:[{status:'PUBLISHED',media:{status:'PUBLISHED',locked:null,institutions:[{id:'2618'}]}}]}]}];
+  let clock=now;const reads=[];
+  const service=new PlenaryLive({clock:()=>clock,read:async url=>{reads.push(url);return url.includes('getSpeaker')?feed:url===ebsPlusGridUrl(day)?grid:press;},readAgenda:async()=>({payload:{data:[]}}),sittingDates:()=>new Set([day])});
+  const first=await service.snapshot();assert.equal(first.status,'live');
+  for(const step of [30_000,60_000,240_000])clock=now+step,await service.snapshot();
+  assert.equal(reads.filter(url=>url===ebsPlusGridUrl(day)).length,1);
+  clock=now+301_000;const later=await service.snapshot();
+  assert.equal(reads.filter(url=>url===ebsPlusGridUrl(day)).length,2);assert(later.sources.some(source=>source.url===ebsPlusGridUrl(day)&&source.available));
+});
+
+test('live JSON reads send saved validators and keep the body on 304',async t=>{
+  const {resetLiveValidators}=await import('./plenary-live.mjs');resetLiveValidators();
+  const original=globalThis.fetch,seen=[];t.after(()=>{globalThis.fetch=original;resetLiveValidators();});
+  globalThis.fetch=async(url,{headers})=>{seen.push(headers);
+    return headers['If-None-Match']?new Response(null,{status:304}):new Response(JSON.stringify([{channel:{id:EBS_PLUS_CHANNEL},programs:[]}]),{status:200,headers:{'content-type':'application/json',ETag:'"g1"','Last-Modified':'Tue, 20 Oct 2026 07:00:00 GMT'}});};
+  let clock=now;const reads=[];
+  // The default reader is used; the programme read answers an empty channel list so the grid read follows.
+  const service=new PlenaryLive({clock:()=>clock,readAgenda:async()=>({payload:{data:[]}}),sittingDates:()=>new Set([day])});
+  const first=await service.snapshot();clock=now+31_000;const second=await service.snapshot();
+  assert(seen.some(headers=>headers['If-None-Match']==='"g1"'&&headers['If-Modified-Since']==='Tue, 20 Oct 2026 07:00:00 GMT'));
+  assert.equal(first.status,second.status);void reads;
+});

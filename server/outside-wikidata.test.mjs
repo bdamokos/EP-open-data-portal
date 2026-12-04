@@ -31,8 +31,18 @@ test('unknown jurisdiction is retained as unknown without corrupting an exact-hu
  const [c]=outsideCandidateEvidence(discovery,[...facts,position]);assert.equal(c.positions[0].hasJurisdiction,true);assert.deepEqual(c.positions[0].jurisdictions,[]);assert(c.human);
  assert.throws(()=>outsideCandidateEvidence(discovery,[...facts,{...position,international:undefined}]),/Invalid office evidence/);
 });
+test('a recent speaker is re-read weekly',async t=>{
+ const store=await fixture(t);add(store,'1','Guest speaker','2026-10-20');await collectOutsideWikidata(worker(store),{request:fakeSource().request});
+ assert.equal(store.source(1,'wikidata:person:1').work.nextRead,now+7*DAY);
+});
 test('collector caches per person for seven days and counts each admitted request against its run budget',async t=>{
- const store=await fixture(t);add(store);const fake=fakeSource(),w=worker(store);assert(outsideWikidataDue(store,now));await collectOutsideWikidata(w,{request:fake.request});const saved=store.source(1,'wikidata:person:1').work;assert.equal(saved.status,'available');assert.equal(saved.nextRead,now+7*DAY);assert.equal(saved.candidates[0].qid,'Q1');assert.equal(w.requests,3);assert(!outsideWikidataDue(store,now));assert(outsideWikidataDue(store,now+7*DAY));assert(store.get('storyProjectionDirty'));
+ const store=await fixture(t);add(store);const fake=fakeSource(),w=worker(store);assert(outsideWikidataDue(store,now));await collectOutsideWikidata(w,{request:fake.request});const saved=store.source(1,'wikidata:person:1').work;assert.equal(saved.status,'available');assert.equal(saved.nextRead,now+90*DAY,'a speaker last heard from months ago settles');assert.equal(saved.candidates[0].qid,'Q1');assert.equal(w.requests,3);assert(!outsideWikidataDue(store,now));assert(!outsideWikidataDue(store,now+7*DAY));assert(outsideWikidataDue(store,now+90*DAY));assert(store.get('storyProjectionDirty'));
+});
+test('an older contribution added after a settled read reopens it',async t=>{
+ const store=await fixture(t);add(store);await collectOutsideWikidata(worker(store),{request:fakeSource().request});
+ assert(!outsideWikidataDue(store,now+DAY));
+ add(store,'1','Guest speaker','2025-03-10');
+ assert(outsideWikidataDue(store,now+DAY),'the new appearance changes the read inputs');
 });
 test('option A and institutional/international speakers consume no Wikidata requests',async t=>{
  const store=await fixture(t);add(store,'1','President of Ukraine');add(store,'2','Special Adviser to the President of the European Commission');add(store,'3','President-in-Office of the Council');add(store,'4','President of the UN General Assembly');const w=worker(store);for(let i=0;i<4;i++)await collectOutsideWikidata(w,{request:()=>assert.fail('excluded or option-A speaker queried')});assert.equal(w.requests,0);assert(!outsideWikidataDue(store,now));

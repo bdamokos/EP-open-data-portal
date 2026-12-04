@@ -36,14 +36,14 @@ function addQuestions(index,count=120) {
   }
 }
 
-function stores() {
+function stores(clock=instant) {
   const dir=temp(),index=new ActivityStore(path.join(dir,'index'),{clock:instant});
   index.acquire();
   index.putSource(1,'/parliamentary-questions/E-10-2026-000001','document',question,fetchedAt);
   index.db.exec(`INSERT INTO meta VALUES ('active','1');
     INSERT INTO items VALUES (1,'/speeches/MTG-PL-2026-07-08-OTH-1','MTG-PL-2026-07-08-OTH-1','42','plenary-contributions','2026-07-08','{}');
     INSERT INTO items VALUES (1,'/parliamentary-questions/E-10-2026-000001','E-10-2026-000001-ASW','43','written-questions','2026-06-01','{}');`);
-  const corpus=new CorpusStore(path.join(dir,'corpus'),{indexFile:index.filename,clock:instant});
+  const corpus=new CorpusStore(path.join(dir,'corpus'),{indexFile:index.filename,clock});
   assert.equal(corpus.acquire(),true);
   return {dir,index,corpus,cleanup(){corpus.close();index.close();rmSync(dir,{recursive:true,force:true});}};
 }
@@ -896,4 +896,31 @@ test('edition listing omits XML, skips unchanged IDs, and queues new, changed an
   assert.ok(!s.corpus.task('speech:'+ids[0]));
   for(const id of ids.slice(1))assert.equal(s.corpus.task('speech:'+id).body.editionRecheck,true);
  }finally{s.cleanup();}
+});
+
+test('daily speech rechecks read the last seven days; the whole month is read weekly',async()=>{
+  const s=stores(),DAY=86400_000;let clock=instant();const windows=[];
+  const fetchRecord=async(endpoint,params)=>{if(params['sitting-date'].startsWith('2026-10'))windows.push(params['sitting-date']);return {payload:{data:[]},fetchedAt};};
+  const worker=new CorpusWorker(s.corpus,{runUpstream:unthrottledUpstream,fetchRecord,clock:()=>clock,interval:0,languages:'primary',budget:500,diskLimit:1024**3});
+  try {
+    await worker.run();
+    assert.deepEqual(windows,['2026-10-01'],'the first read covers the month');
+    for(const days of [1,2,3]){clock=instant()+days*DAY;windows.length=0;assert.equal(s.corpus.acquire(),true);await worker.discover();s.corpus.release();await worker.run();
+      assert.deepEqual(windows,['2026-10-'+String(16+days-7).padStart(2,'0')],'daily window starts seven days back');}
+    clock=instant()+8*DAY;windows.length=0;assert.equal(s.corpus.acquire(),true);await worker.discover();s.corpus.release();await worker.run();
+    assert.deepEqual(windows,['2026-10-01'],'a week after the last full read the month is read again');
+  } finally {s.cleanup();}
+});
+
+test('the weekly full read keeps its deadline after the month leaves the daily window',async()=>{
+  let clock=instant();const s=stores(()=>clock),DAY=86400_000,windows=[];
+  const fetchRecord=async(endpoint,params)=>{if(params['sitting-date'].startsWith('2026-10'))windows.push(params['sitting-date']);return {payload:{data:[]},fetchedAt};};
+  const worker=new CorpusWorker(s.corpus,{runUpstream:unthrottledUpstream,fetchRecord,clock:()=>clock,interval:0,languages:'primary',budget:500,diskLimit:1024**3});
+  const pass=async days=>{clock=instant()+days*DAY;windows.length=0;assert.equal(s.corpus.acquire(),true);await worker.discover();s.corpus.release();await worker.run();return [...windows];};
+  try {
+    await worker.run();
+    assert.deepEqual(await pass(16),['2026-10-01'],'full read on 1 November');
+    for(const days of [17,18,19,20,21,22]){const w=await pass(days);assert.equal(w.length,1,'daily partial reads through 7 November');}
+    assert.deepEqual(await pass(23),['2026-10-01'],'8 November is a week after the full read, not after the last partial read');
+  } finally {s.cleanup();}
 });

@@ -17,7 +17,7 @@ export const brusselsDay=time=>new Intl.DateTimeFormat('en-CA',{timeZone:'Europe
 const stamp=time=>new Date(time).toISOString();
 const list=value=>Array.isArray(value)?value:value==null?[]:[value];
 const tail=value=>String(value||'').split('/').at(-1);
-const CHECK_MS=30_000,GRID_DEADLINE_MS=11_000;
+const CHECK_MS=30_000,GRID_DEADLINE_MS=11_000,GRID_TTL_MS=5*60_000;
 
 // Sitting dates from a complete retained calendar, or null without one.
 // Every day counts as a sitting day until the calendar says otherwise.
@@ -135,10 +135,14 @@ export const liveSourceAgent=url=>new URL(url).hostname==='www.europarl.europa.e
 // EbS+ is not the Parliament website: it gets its own queue, so website
 // warm-up reads after a cold start cannot hold back the broadcast status.
 export const liveSource=url=>new URL(url).hostname==='www.europarl.europa.eu'?'website':'ebs';
+// Validators of the last good answer per URL: an unchanged source answers 304 without a body.
+const validators=new Map(),VALIDATOR_LIMIT=64;
+export const resetLiveValidators=()=>validators.clear();
 async function readJson(url,signal) {
-  const source=liveSource(url);
+  const source=liveSource(url),known=validators.get(url);
   return boundedUpstream(async()=>{
-    const response=await fetch(url,{headers:{Accept:'application/json','User-Agent':liveSourceAgent(url)},redirect:'error',signal:AbortSignal.any([signal,AbortSignal.timeout(8000)])});
+    const response=await fetch(url,{headers:{Accept:'application/json','User-Agent':liveSourceAgent(url),...(known?.etag?{'If-None-Match':known.etag}:{}),...(known?.lastModified?{'If-Modified-Since':known.lastModified}:{})},redirect:'error',signal:AbortSignal.any([signal,AbortSignal.timeout(8000)])});
+    if(response.status===304&&known){await response.body?.cancel();return structuredClone(known.value);}
     const limited=upstreamResponseError(response,{source});
     if(limited){await response.body?.cancel();throw limited;}
     if(!response.ok||!/^application\/(?:[\w.+-]*\+)?json\b/i.test(response.headers.get('content-type')||'')){await response.body?.cancel();throw new Error('Live source unavailable.');}
@@ -146,8 +150,11 @@ async function readJson(url,signal) {
     try {for(;;){const {done,value}=await reader.read();if(done)break;bytes+=value.byteLength;if(bytes>512*1024)throw new Error('Live source exceeds its size limit.');chunks.push(value);}}
     finally {await reader.cancel().catch(()=>{});}
     // EbS+ answers an empty body when it lists no current programme.
-    if(!bytes)return {};
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const value=bytes?JSON.parse(Buffer.concat(chunks).toString('utf8')):{};
+    const etag=response.headers.get('etag'),lastModified=response.headers.get('last-modified');
+    if(bytes&&(etag||lastModified)){validators.delete(url);if(validators.size>=VALIDATOR_LIMIT)validators.delete(validators.keys().next().value);validators.set(url,{etag,lastModified,value});}
+    else validators.delete(url);
+    return value;
   },{source,signal});
 }
 
@@ -179,8 +186,12 @@ export class PlenaryLive {
         const broadcastRead=async()=>{
           const programme=await collect(EBS_PLUS_URL,()=>this.read(EBS_PLUS_URL,signal));
           if(!programme||programme.channelId===EBS_PLUS_CHANNEL)return {programme,grid:null,gridRead:false};
+          // The day's schedule changes rarely: reuse a good read for five minutes.
+          const cached=this.gridCache;
+          if(cached?.day===day&&started-cached.at<GRID_TTL_MS&&started>=cached.at){sources.push({url:ebsPlusGridUrl(day),fetchedAt:stamp(cached.at),available:true});return {programme,grid:cached.grid,gridRead:true};}
           // The live read may take up to 8 s of the 12 s budget; a slow grid must not cost the debate and agenda reads.
           const grid=await collect(ebsPlusGridUrl(day),()=>this.read(ebsPlusGridUrl(day),AbortSignal.any([signal,AbortSignal.timeout(Math.max(0,started+GRID_DEADLINE_MS-this.clock()))])));
+          if(grid)this.gridCache={day,at:this.clock(),grid};
           return {programme,grid,gridRead:true};
         };
         const [feed,{programme,grid,gridRead},rows]=await Promise.all([

@@ -73,7 +73,7 @@ test('correction-window refresh, post-window confirmation and monthly old-sittin
   h.advance(6*60*60_000-1);assert.equal(h.collector.due(),false);
   h.advance(1);assert(h.collector.due());await drain(h);assert(h.fixture.calls.length>before);
   const boundary=Date.parse(sittingConfirmationDay(SNAPSHOT_SITTING)+'T12:00:00Z');
-  assert.equal(sittingSnapshotNextCheck(SNAPSHOT_SITTING,boundary),boundary+30*DAY);
+  assert.equal(sittingSnapshotNextCheck(SNAPSHOT_SITTING,boundary),Number.MAX_SAFE_INTEGER);
   assert.equal(sittingSnapshotNextCheck(SNAPSHOT_SITTING,boundary-3*DAY),boundary-3*DAY+6*60*60_000);
   assert.equal(sittingSnapshotNextCheck(SNAPSHOT_SITTING,boundary,{confirmed:false}),boundary+6*60*60_000);
   assert.equal(sittingSourcesConfirmed(SNAPSHOT_SITTING,[{fetchedAt:new Date(boundary-2*DAY).toISOString()}]),false);
