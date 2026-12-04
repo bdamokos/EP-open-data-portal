@@ -23,7 +23,7 @@ import {filterCountry,matchesCountry} from './countries.mjs';
 import {delegationsDiffering} from './voteGroupMetrics.mjs';
 import {differingVoterIds,planGroupOrder,tableGroupOrder} from './voteSeatsModel.mjs';
 import {panelVoters} from './voterPanelModel.mjs';
-import {groupCounts,type HemicycleSeat} from './hemicycleModel.mjs';
+import {decodeSeats,groupCounts} from './hemicycleModel.mjs';
 import {validateVotePeriods,type VotePeriodsResponse} from './plenaryPeriods.mjs';
 import {votePositionKeys,type VotePosition} from './votePositions';
 import type {DecisionItemVote,DecisionVotesResponse} from './DecisionVotesTypes';
@@ -38,7 +38,7 @@ const DossierStatus=lazy(()=>import('./DossierStatus').then(module=>({default:mo
 const chamberFor=(location:string|null|undefined)=>location==='Brussels'?'bru':'str';
 const column={for:'f',against:'a',abstaining:'x'} as const;
 type Row={id:string;name:string|null;country:string|null;group:string;position:VotePosition};
-type HemicyclePlan={chamber:string;seats:HemicycleSeat[]};
+type HemicyclePlan={chamber:string;seatRadius:number|null;seatRadii:number[]|null;groups:string[];seats:(number|string|null)[][]};
 
 function usePositionWords() {
   const ui=useUiI18n();
@@ -132,7 +132,7 @@ export function VotePage({decisionId,language,onMember,country,onCountry,member=
   const chamber=chamberFor(sitting?.location);
   const planState=useData<HemicyclePlan>(named&&(calendar.data||calendar.error)?`hemicycle/${chamber}`:null,{unavailable:'error.unavailable'});
   const plan=planState.data?.chamber===chamber?planState.data:null;
-  const seats=useMemo(()=>plan?plan.seats.filter(seat=>seat.member):[],[plan]);
+  const seats=useMemo(()=>plan?decodeSeats(plan).filter(seat=>seat.member):[],[plan]);
   const voteCounts=useMemo(()=>[...groupCountsOf(rows)].map(([code,counts])=>[code,counts.total] as [string,number]),[rows]);
   const tableOrder=useMemo(()=>tableGroupOrder(voteCounts,groupCounts(seats)),[voteCounts,seats]);
   const seatOrder=useMemo(()=>planGroupOrder(seats),[seats]);

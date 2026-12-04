@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {HemicycleCollector,clearHemicycleCache,hemicycleCachePolicy,diffPlans,fetchHemicyclePlan,hemicycleResponse,normalizePlan,parseGeometry,prepareHemicycle} from './hemicycle.mjs';
+import {decodeSeats} from '../src/hemicycleModel.mjs';
 import {dispatchCollector} from './collector-dispatch.mjs';
 import {backoffUpstream} from './odp.mjs';
 
@@ -85,13 +86,13 @@ test('the collector records revisions only on change, checks six-hourly and retr
   const moved=Array.from({length:400},(_,i)=>person(i+100,i===0?600:i+10));
   next=()=>({plan:plan(moved),validators:{plan:'d',geometry:'b'}});await collector.step(worker());
   const read=await hemicycleResponse('str',{store:s.store});
-  assert.equal(read.changes.length,1);assert.deepEqual(read.changes[0].moved.map(item=>[item.member,item.from,item.seat]),[[100,10,600]]);assert.equal(read.seats.find(seat=>seat.seat===600).member,100);
+  assert.equal(read.changes.length,1);assert.deepEqual(read.changes[0].moved.map(item=>[item.member,item.from,item.seat]),[[100,10,600]]);assert.equal(decodeSeats(read).find(seat=>seat.seat===600).member,100);
 
   // A corrected name is stored but is not listed as a change.
   await collector.step(worker());s.advance(6*3600000);
   next=()=>({plan:plan(moved.map(seat=>seat.persId===101?{...seat,name:'Corrected'}:seat)),validators:{plan:'e',geometry:'b'}});await collector.step(worker());
   const corrected=await hemicycleResponse('str',{store:s.store});
-  assert.equal(corrected.seats.find(seat=>seat.member===101).name,'Corrected');assert.equal(corrected.changes.length,1);
+  assert.equal(decodeSeats(corrected).find(seat=>seat.member===101).name,'Corrected');assert.equal(corrected.changes.length,1);
 });
 test('an aborted check leaves the source due without recording an error',async t=>{
   const s=memoryStore(t),run=worker(),collector=new HemicycleCollector(s.store,{clock:s.now,fetchPlan:async()=>{run.controller.abort();throw new Error('aborted');}});
@@ -107,7 +108,7 @@ test('without the index a plan is read live, cached and retained through a failu
   clearHemicycleCache();t.after(clearHemicycleCache);
   let now=0,reads=0,fail=false;const clock=()=>now,fetchPlan=async()=>{reads++;if(fail)throw new Error('down');return {plan:plan()};};
   const first=await hemicycleResponse('str',{clock,fetchPlan});
-  assert.equal(first.changes,null);assert.equal(first.seats.length,700);assert.equal(first.seats[0].seat,1);
+  assert.equal(first.changes,null);assert.equal(first.seatRadius,7);assert.equal(first.seatRadii,null);assert.deepEqual(first.seats[0],[1,0.5,0.5,'council']);assert.equal(first.seats.length,700);assert.equal(decodeSeats(first)[0].seat,1);
   assert.equal(first.sourcePageUrl,'https://www.europarl.europa.eu/plenary/en/hemicycle.html');
   await hemicycleResponse('str',{clock,fetchPlan});assert.equal(reads,1);
   now=2*3600000;fail=true;assert.equal((await hemicycleResponse('str',{clock,fetchPlan})).seats.length,700);assert.equal(reads,2);

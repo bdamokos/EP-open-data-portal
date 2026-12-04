@@ -1,4 +1,5 @@
 import {topicFixture} from './test-support/topicFixtures.mjs';
+import {encodeSeats} from '../server/hemicycle.mjs';
 import {viewReady} from './test-support/viewReady.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -68,7 +69,7 @@ test('hemicycle follows the selected MEP through the shared saved store',async t
     {seat:2,x:30,y:10,r:5,member:28229,firstName:'Manfred',name:'Weber',group:'PPE',country:'DE'},
     {seat:3,x:50,y:10,r:5,institution:'council'},
   ];
-  const h=await harness(t,'?view=hemicycle&hc-member=257043&hc-q=1',url=>url.pathname.includes('/hemicycle/')?{chamber:'str',sourcePageUrl:'https://www.europarl.europa.eu/',sourceDate:null,width:100,height:100,seats,changes:null}:fixture(url));
+  const h=await harness(t,'?view=hemicycle&hc-member=257043&hc-q=1',url=>url.pathname.includes('/hemicycle/')?{chamber:'str',sourcePageUrl:'https://www.europarl.europa.eu/',sourceDate:null,width:100,height:100,...encodeSeats(seats),changes:null}:fixture(url));
   const {Hemicycle}=await h.load('/src/Hemicycle.tsx');
   const {savedStore}=await h.load('/src/SavedControls.tsx');
   await h.render(createElement(Hemicycle,{onBack:()=>{}}));

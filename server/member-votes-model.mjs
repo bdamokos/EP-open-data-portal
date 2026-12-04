@@ -150,7 +150,7 @@ function rowLanguages(values,language) {
   return selected;
 }
 // Titles also support the held multilingual agenda format and protocol fallback.
-function rowTitles(values,language) {
+export function rowTitles(values,language) {
   const selected=rowLanguages(values,language);
   const fallback=languagePreference(Object.keys(values).filter(key=>key!=='mul'&&values[key]?.trim()),language)[0];
   for(const key of [fallback,...(Object.hasOwn(values,'mul')?['mul','fr']:[])])
@@ -163,6 +163,19 @@ export function memberVotePeriodRow(vote,language='en') {
     titles:rowTitles(vote.titles,language),referenceTexts:rowLanguages(vote.referenceTexts,language),
     namedVoters:{available:vote.namedVoters.available},resultRelationship:{binding:vote.resultRelationship.binding},
     context:{amendmentIds:vote.context.amendmentIds},parts:vote.parts.map(({number,requestScopeByLanguage})=>({number,requestScopeByLanguage:rowLanguages(requestScopeByLanguage,language)}))};
+}
+// A page row keeps its full evidence but only the requested language and English; the
+// sitting-level source lists travel once in the response, not on every row.
+export function memberVotePageRow(vote,language='en') {
+  const {sources,...rest}=vote;
+  const component=part=>({...part,contentByLanguage:inLanguage(part.contentByLanguage,language)});
+  return {...rest,titles:rowTitles(vote.titles,language),referenceTexts:rowLanguages(vote.referenceTexts,language),
+    parts:vote.parts.map(part=>({...component(part),requestScopeByLanguage:inLanguage(part.requestScopeByLanguage,language),contextComponents:part.contextComponents.map(component)})),
+    rollCallRequesters:vote.rollCallRequesters.map(requester=>({...requester,scopeByLanguage:inLanguage(requester.scopeByLanguage,language),organizationLabels:inLanguage(requester.organizationLabels,language)}))};
+}
+export function memberVotePageSubject(subject,language='en') {
+  const {sources,...rest}=subject;
+  return {...rest,titles:rowTitles(subject.titles,language)};
 }
 export function memberVotePeriodSubject(subject,language='en') {
   const {id,uri,title,titleLanguage,documentIds,agendaItemIds,counts,wholeTextDecisions}=subject;

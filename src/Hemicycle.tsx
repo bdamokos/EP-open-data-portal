@@ -10,12 +10,12 @@ import {countryName} from './interfaceLabels.mjs';
 import {groupColor,groupLabel} from './groupLabels';
 import {InsightPortrait} from './InsightPortrait';
 import {SaveButton} from './SavedControls';
-import {groupCounts,nearestSeat,seatMatches,type HemicycleSeat} from './hemicycleModel.mjs';
+import {decodeSeats,groupCounts,nearestSeat,seatMatches,type HemicycleSeat} from './hemicycleModel.mjs';
 import './Hemicycle.css';
 
 type ChangedMember={member:number;name:string;firstName:string;group:string;seat?:number;from?:number|string};
 type HemicycleChange={observedAt:string;sourceDate:string|null;joined:ChangedMember[];left:ChangedMember[];moved:ChangedMember[];regrouped:ChangedMember[]};
-type HemicyclePlan={chamber:string;sourcePageUrl:string;sourceDate:string|null;width:number;height:number;seats:HemicycleSeat[];changes:HemicycleChange[]|null};
+type HemicyclePlan={chamber:string;sourcePageUrl:string;sourceDate:string|null;width:number;height:number;seatRadius:number|null;seatRadii:number[]|null;groups:string[];seats:(number|string|null)[][];changes:HemicycleChange[]|null};
 
 const chambers=['str','bru'] as const;
 const formatDate=(value:string,language:string)=>new Intl.DateTimeFormat(language,{day:'numeric',month:'long',year:'numeric',timeZone:'Europe/Brussels'}).format(new Date(value));
@@ -47,7 +47,7 @@ export function Hemicycle(props:InsightProps) {
   const [picked,setPicked]=useState<number|null>(null);
   const state=useData<HemicyclePlan>(`hemicycle/${chamber}`,{unavailable:'error.seating'});
   const plan=state.data?.chamber===chamber?state.data:null;
-  const seats=useMemo(()=>plan?.seats||[],[plan]);
+  const seats=useMemo<HemicycleSeat[]>(()=>plan?decodeSeats(plan):[],[plan]);
   const counts=useMemo(()=>groupCounts(seats),[seats]);
   const filter=useMemo(()=>({query,group,country}),[query,group,country]);
   const filtering=Boolean(query.trim()||group||country);

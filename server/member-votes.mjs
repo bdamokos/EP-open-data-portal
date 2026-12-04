@@ -7,13 +7,13 @@ import {HttpError} from './http-utils.mjs';
 import {odp,odpLanguage} from './odp.mjs';
 import {CURRENT_TERM_START,brusselsDay} from './analysis-period.mjs';
 import {requestSignal,runWithRequestSignal,sharedRequest,waitForRequest,isLocalRequestFailure} from './request-budget.mjs';
-import {projectMemberSitting,memberVoteAlignment,memberVotePeriodRow,memberVotePeriodSubject} from './member-votes-model.mjs';
+import {projectMemberSitting,memberVoteAlignment,memberVotePeriodRow,memberVotePeriodSubject,memberVotePageRow,memberVotePageSubject} from './member-votes-model.mjs';
 import {mergeSourceNodes,sourceNodeKey,decisionSourceConflicts} from './vote-evidence.mjs';
 import {collectVoteChairs} from './vote-chairs.mjs';
 import {sittingSnapshots,SITTING_CALENDAR_VERSION} from './sitting-snapshot-store.mjs';
 import {sittingConfirmationDay} from './refresh-policy.mjs';
 
-export const MEMBER_VOTES_VERSION=15;
+export const MEMBER_VOTES_VERSION=16;
 // Saved sitting days stay readable across additive response changes.
 export const MEMBER_VOTE_SNAPSHOT_VERSION=11;
 export const VOTE_SNAPSHOT_VERSION=1;
@@ -271,7 +271,7 @@ export class MemberVotes extends VoteSourceReader {
     const subjects=projected.flatMap(day=>day.subjects).map(subject=>({...subject,wholeTextDecisions:subject.wholeTextDecisions.filter(decision=>decision.ballotStatus!=='not-conducted'),counts:{observed:items.filter(item=>item.subjectId===subject.id).length,filtered:filtered.filter(item=>item.subjectId===subject.id).length,page:page.filter(item=>item.subjectId===subject.id).length}}));
     const requestIds=new Set(selected?.parts.map(part=>part.requestId)||[]);
     const siblings=selected?page.filter(item=>item.id!==selected.id&&item.subjectId===selected.subjectId&&item.parts.some(part=>requestIds.has(part.requestId))):[];
-    return {response:{version:MEMBER_VOTES_VERSION,member:{id,uri:'https://data.europarl.europa.eu/person/'+id,mandateStatus:'not-assessed',historicalGroupStatus:'not-collected'},period,snapshotId:snapshot.id,positions,alignment,alignmentCounts,subjects:periodView?subjects.map(subject=>memberVotePeriodSubject(subject,query.language)):subjects,pagination:{...(periodView?{mode:'period'}:{}),offset,limit:query.limit,returned:page.length,observedTotal:items.length,...(omitted.size?{omittedWhileChairingTotal:omitted.size}:{}),recordedTotal:coverage.status==='unavailable'?null:items.filter(item=>item.actualPosition.status==='recorded').length,filteredTotal:filtered.length,nextOffset:offset+page.length<filtered.length?offset+page.length:null},items:periodView?page.map(item=>memberVotePeriodRow(item,query.language)):page,selected:{status:query.decision?(selected?'found':omitted.has(query.decision)?'chairing':coverage.status==='unavailable'?'unavailable':'not-found-in-scanned-data'):'not-requested',item:selected,...(periodView?{siblings}:{})},coverage,attribution:'European Parliament Open Data API v2, CC BY 4.0'}};
+    return {response:{version:MEMBER_VOTES_VERSION,member:{id,uri:'https://data.europarl.europa.eu/person/'+id,mandateStatus:'not-assessed',historicalGroupStatus:'not-collected'},period,snapshotId:snapshot.id,positions,alignment,alignmentCounts,subjects:periodView?subjects.map(subject=>memberVotePeriodSubject(subject,query.language)):subjects.map(subject=>memberVotePageSubject(subject,query.language)),...(periodView?{}:{sittingSources:Object.fromEntries(snapshot.days.map(day=>[day.sittingId,{decisions:day.sources?.decisions||[],results:day.sources?.results||[],agenda:day.sources?.agenda||[]}]))}),pagination:{...(periodView?{mode:'period'}:{}),offset,limit:query.limit,returned:page.length,observedTotal:items.length,...(omitted.size?{omittedWhileChairingTotal:omitted.size}:{}),recordedTotal:coverage.status==='unavailable'?null:items.filter(item=>item.actualPosition.status==='recorded').length,filteredTotal:filtered.length,nextOffset:offset+page.length<filtered.length?offset+page.length:null},items:page.map(item=>periodView?memberVotePeriodRow(item,query.language):memberVotePageRow(item,query.language)),selected:{status:query.decision?(selected?'found':omitted.has(query.decision)?'chairing':coverage.status==='unavailable'?'unavailable':'not-found-in-scanned-data'):'not-requested',item:selected,...(periodView?{siblings}:{})},coverage,attribution:'European Parliament Open Data API v2, CC BY 4.0'}};
     };
     // The verified catalogue freshness is not an immutable projection input.
     // Keep it outside the cache envelope's calendar-refresh policy.

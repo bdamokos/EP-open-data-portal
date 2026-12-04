@@ -3,3 +3,4 @@ export type HemicycleFilter={query?:string;group?:string|null;country?:string|nu
 export function seatMatches(seat:HemicycleSeat,filter?:HemicycleFilter,matchesCountry?:(selected:string|null|undefined,country:string|null|undefined)=>boolean):boolean;
 export function groupCounts(seats:HemicycleSeat[]):{group:string;count:number}[];
 export function nearestSeat(seats:HemicycleSeat[],x:number,y:number,reach:number):HemicycleSeat|null;
+export function decodeSeats(plan:{seatRadius:number|null;seatRadii:number[]|null;groups:string[];seats:(number|string|null)[][]}):HemicycleSeat[];
