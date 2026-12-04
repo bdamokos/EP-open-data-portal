@@ -1,6 +1,7 @@
 import {Fragment,useEffect,useMemo,useRef,useState} from 'react';
 import type {ReactNode} from 'react';
 import {MemberAffiliation} from './components/MemberAffiliation';
+import {PortraitSizeContext} from './portraitFormat';
 import {SaveButton} from './SavedControls';
 import {useUiI18n,UiMessage} from './UiI18nReact';
 import {groupColor,groupLabel,groupLabelLanguage} from './groupLabels';
@@ -69,7 +70,7 @@ export function MemberList({members,committees,parties,language,narrow,sort,onSo
         const code=member.groupCode&&member.groupCode!=='unavailable'?member.groupCode:null;
         const party=showParty?memberParty(member,parties):null;
         return <tr key={member.id} data-member-id={member.id} lang="">
-          <td className="member-list__photo">{portrait(member)}</td>
+          <td className="member-list__photo"><PortraitSizeContext.Provider value="thumb">{portrait(member)}</PortraitSizeContext.Provider></td>
           <th scope="row">{open(member)}</th>
           <td>{code&&<span className="member-list__group" lang={groupLabelLanguage(code,ui)}><i aria-hidden="true" style={{background:groupColor(code)}}/>{groupLabel(code,ui)}</span>}</td>
           <td>{/^[A-Z]{2}$/.test(member.countryCode||'')&&<span lang={language}>{countryName(language,member.countryCode!,ui)}</span>}</td>

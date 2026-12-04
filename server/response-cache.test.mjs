@@ -89,7 +89,7 @@ test('only established positive speech and document reads use a day; unanswered 
 });
 
 test('operational, stateful, unknown and non-read routes fail closed', () => {
-  for (const path of ['/healthz', '/api/healthz', '/api/activity-index/status', '/api/corpus/status', '/api/amendments/failures', '/api/speech-statistics/43?page=0', '/api/insights/speech-cloud?page=0', '/api/insights/topic-trends?page=0', '/api/new-resource', '/api/profile/43/extra', '/portal/api/session']) assert.equal(policy(path).cdnCacheControl, 'no-store', path);
+  for (const path of ['/healthz', '/api/healthz', '/api/activity-index/status', '/api/corpus/status', '/api/amendments/failures', '/api/insights/new-view', '/api/topics/unknown', '/api/new-resource', '/api/profile/43/extra', '/portal/api/session']) assert.equal(policy(path).cdnCacheControl, 'no-store', path);
   for (const method of ['POST', 'OPTIONS', 'PUT']) assert.equal(policy('/api/corpus/search', {}, {method}).cacheControl, 'no-store');
   assert.equal(policy('/api/profile/43', {}, {headers: {authorization: 'test'}}).cacheControl, 'no-store');
 });
@@ -110,7 +110,7 @@ test('flat transport preserves the finite cache allowlist and excludes retired n
       assert.deepEqual(policy(prefix + suffix, payload), {cacheControl: 'no-store', cdnCacheControl: 'no-store'}, prefix + suffix);
     }
   }
-  for (const suffix of ['motion-amendments/B-10-2026-0001', 'member-votes/43', 'member-attendance/43', 'speech-transcript/MTG-PL-2026-09-01-INT-1']) {
+  for (const suffix of ['motion-amendments/B-10-2026-0001', 'member-attendance/43']) {
     assert.deepEqual(policy('/api/' + suffix), {cacheControl: 'no-store', cdnCacheControl: 'no-store'}, suffix);
   }
 });
@@ -276,4 +276,23 @@ test('profiles and unanswered questions keep six hours without stale copies; aut
 test('date-bound views keep their lifetime without stale copies', () => {
   for (const path of ['/api/insights/participation?sitting=MTG-PL-2026-11-12', '/api/insights/legislation?procedure=2025/0001(COD)', '/api/insights/questions', '/api/insights/procedure-context', '/api/outside/directory', '/api/outside/42', '/api/profile/43', '/api/amendments', '/api/corpus/search?q=water', '/api/reference-summary', '/api/amendment-neighbours', '/api/references', '/api/source-record?url=x', '/api/speech-context/MTG-PL-2026-10-07-INT-1'])
     assert.equal(policy(path, {detail: {}, upcoming: true}).cdnCacheControl, 'public, max-age=21600, stale-if-error=0', path);
+});
+
+test('derived and vote reads are cached briefly; incomplete or unavailable answers and credentials are not', () => {
+  const short = {'upcoming-votes': 300, 'ballot-comparisons': 300, 'insights/week-story': 300, 'insights/week-results': 300, 'insights/week-item': 300};
+  const medium = ['voting-lists', 'document-context/B-10-2026-0001', 'speech-transcript/MTG-PL-2026-09-01-INT-1', 'speech-statistics/43', 'decision-votes/MTG-PL-2026-09-01-DEC-1',
+    'member-votes/43', 'member-vote-record/43', 'topics/overview', 'topics/detail', 'topics/search', 'insights/record-topics', 'insights/speech-cloud', 'insights/topic-trends', 'insights/dossier-timeline'];
+  for (const [suffix, expected] of Object.entries(short)) assert.equal(seconds(policy('/api/' + suffix, {})), expected, suffix);
+  for (const suffix of medium) {
+    const value = policy('/api/' + suffix, {rows: []});
+    assert.equal(seconds(value), 900, suffix);
+    assert.match(value.cacheControl, /^public, max-age=(0|60)$/, suffix);
+    assert.doesNotMatch(value.cdnCacheControl, /stale-while-revalidate/, suffix);
+    assert.deepEqual(policy('/api/' + suffix, {rows: []}, {headers: {authorization: 'x'}}), {cacheControl: 'no-store', cdnCacheControl: 'no-store'}, suffix);
+    assert.equal(policy('/api/' + suffix, {available: false}).cdnCacheControl, 'no-store', suffix);
+    assert.equal(policy('/api/' + suffix, {stale: true}).cdnCacheControl, 'no-store', suffix);
+    assert.equal(policy('/api/' + suffix, {status: 'unavailable'}).cdnCacheControl, 'no-store', suffix);
+    assert.equal(policy('/api/' + suffix, {coverage: {errors: ['x']}}).cdnCacheControl, 'no-store', suffix);
+    assert.equal(policy('/api/' + suffix, {rows: []}, {method: 'POST'}).cdnCacheControl, 'no-store', suffix);
+  }
 });

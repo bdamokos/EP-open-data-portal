@@ -3,8 +3,8 @@ import {upcomingVotes,upcomingVotesQuery,ballotComparisons} from './upcoming-vot
 import {readTopics,warmTopicOverviews} from './topics-reader.mjs';
 import {errorLog,clientErrorEvent,serverErrorEvent} from './error-log.mjs';
 import {documentImage} from './document-image-store.mjs';
-import {PORTRAIT_VERSION} from './portrait-version.mjs';
-import {portraitRenditions} from './portrait-renditions.mjs';
+import {PORTRAIT_VERSION,LEGACY_PORTRAIT_VERSIONS} from './portrait-version.mjs';
+import {portraitRenditions,PORTRAIT_SIZES,PORTRAIT_FORMATS} from './portrait-renditions.mjs';
 import {followingDossiers} from './follow-dossiers.mjs';
 import {followingResponse} from './insights-following.mjs';
 import {savedPostQuery,savedStates} from './insights-saved.mjs';
@@ -149,6 +149,9 @@ async function jsonRequestBody(request,{limit=CORPUS_LIMITS.requestBytes,subject
 let diagnosticWindow=0,diagnosticCount=0;
 const apiEndpoints=new Set(['hemicycle','voting-lists','upcoming-votes','ballot-comparisons','client-errors','healthz','directory','profile','portrait','speeches','activities','document','document-context','amendment-neighbours','provisional-agreement','document-pages','document-image','commission-followups','speech','speech-transcript','activity-index','latest-activities','insights','topics','outside','references','reference-summary','amendments','motion-comparison','motion-amendments','member-votes','decision-votes','member-attendance','member-vote-explanations','member-vote-record','vote-periods','source-record','corpus','speech-statistics','speech-media','speech-context','plenary-live']);
 
+// Weak comparison of an If-None-Match list, as 304 revalidation requires.
+const matchesEtag=(header,tag)=>typeof header==='string'&&header.split(',').some(value=>{value=value.trim();return value==='*'||value.replace(/^W\//,'')===tag;});
+
 async function handleApi(request,response,url,apiPrefix){
  if(!allowCrossOriginRead(request,response))assertSameOrigin(request);
  if(url.pathname===apiPrefix+'/client-errors') {
@@ -169,7 +172,7 @@ async function handleApi(request,response,url,apiPrefix){
  const segments=routeSegments(url.pathname,apiPrefix);
  // Keep current API-versioned URLs working for clients from before the split.
  const portraitRoute=segments.length===2&&segments[0]==='portrait';
- const currentVersion=versions[0]===String(API_VERSION)||portraitRoute&&[String(PORTRAIT_VERSION),'1'].includes(versions[0]);
+ const currentVersion=versions[0]===String(API_VERSION)||portraitRoute&&[PORTRAIT_VERSION,...LEGACY_PORTRAIT_VERSIONS].map(String).includes(versions[0]);
  url.searchParams.delete('v');
  if(versions.length && !currentVersion){
    sendJson(request,response,409,{error:{code:'api_version_mismatch',message:'A new version of the explorer is available.',apiVersion:API_VERSION}});
@@ -183,12 +186,15 @@ async function handleApi(request,response,url,apiPrefix){
  requireMethod(request,allowsPost?['GET','HEAD','POST']:['GET','HEAD']);
  if(!endpoint||endpoint==='healthz'&&segments.length===1){requireQuery(url.searchParams,[]);sendJson(request,response,200,{ok:true,service:'parliament-explorer',apiVersion:API_VERSION,...(!endpoint?{endpoints:[...apiEndpoints]}:{}),time:new Date().toISOString()});return;}
  if(endpoint==='plenary-live'&&segments.length===1){requireQuery(url.searchParams,[]);const live=await plenaryLive.snapshot();sendJson(request,response,200,live,currentVersion&&!request.headers.authorization?plenaryLiveCachePolicy(live):undefined);return;}
-    const queryKeys={directory:['lang','retry'],profile:['lang'],portrait:['lang'],speeches:['lang','offset','catalogue','revision'],activities:['lang'],document:['lang','member'],speech:['lang'],'speech-transcript':['lang'],'source-record':['lang','url'],'motion-comparison':['lang','joint','stage']};
+    const queryKeys={directory:['lang','retry'],profile:['lang'],portrait:['lang','size','f'],speeches:['lang','offset','catalogue','revision'],activities:['lang'],document:['lang','member'],speech:['lang'],'speech-transcript':['lang'],'source-record':['lang','url'],'motion-comparison':['lang','joint','stage']};
     if(Object.hasOwn(queryKeys,segments[0]))requireQuery(url.searchParams,queryKeys[segments[0]]);
     const language = odpLanguage(url.searchParams.get("lang") || "en");
     if (segments.length === 2 && segments[0] === "portrait") {
       const original = await odpPortrait(positiveId(segments[1]));
-      const image = versions[0] === String(PORTRAIT_VERSION) ? await portraitRenditions.get(original) : original;
+      const size = url.searchParams.get('size') ?? 'card', format = url.searchParams.get('f') ?? 'webp';
+      if (!Object.hasOwn(PORTRAIT_SIZES, size) || !Object.hasOwn(PORTRAIT_FORMATS, format)) throw new HttpError(400, 'invalid_portrait_option', 'size must be card or thumb and f must be webp or avif.');
+      // Unversioned, API-versioned and version 1 requests keep the original bytes.
+      const image = ['2', String(PORTRAIT_VERSION)].includes(versions[0]) ? await portraitRenditions.get(original, {size, format}) : original;
       setCommonSecurityHeaders(response);
       const policy = request.headers.authorization ? {cacheControl: 'no-store', cdnCacheControl: 'no-store'} : portraitCachePolicy(image);
       const etag = `"${createHash('sha256').update(image.body).digest('base64url')}"`;
@@ -213,17 +219,22 @@ async function handleApi(request,response,url,apiPrefix){
       const image=await documentImage(segments[1],segments[2]);
       setCommonSecurityHeaders(response);response.setHeader('Content-Type',image.mime);
       const imagePolicy=documentImageCachePolicy(request);response.setHeader('Cache-Control',imagePolicy.cacheControl);response.setHeader('CDN-Cache-Control',imagePolicy.cdnCacheControl);
-      response.setHeader('Content-Length',image.body.length);response.setHeader('ETag','"'+segments[2]+'"');
+      const imageTag='"'+segments[2]+(image.rendition?'-'+image.rendition:'')+'"';
+      response.setHeader('ETag',imageTag);
       response.setHeader('X-Document-SHA256',segments[1]);response.setHeader('X-Image-SHA256',segments[2]);
+      if(matchesEtag(request.headers['if-none-match'],imageTag)){response.statusCode=304;response.removeHeader('Content-Type');response.end();return;}
+      response.setHeader('Content-Length',image.body.length);
       response.end(request.method==='HEAD'?undefined:image.body);return;
     }
     if(segments[0]==='document-pages'&&segments.length===2){
       requireQuery(url.searchParams,['lang']);
       const pdf=await documentPages.query(segments[1],language);
       setCommonSecurityHeaders(response);response.setHeader('Content-Type','application/pdf');
-      response.setHeader('Content-Disposition','inline');response.setHeader('Cache-Control','private, no-store');response.setHeader('CDN-Cache-Control','no-store');
-      response.setHeader('Content-Length',pdf.body.length);response.setHeader('ETag','"'+pdf.sha256+'"');
+      response.setHeader('Content-Disposition','inline');response.setHeader('Cache-Control','private, no-cache');response.setHeader('CDN-Cache-Control','no-store');
+      response.setHeader('ETag','"'+pdf.sha256+'"');
       response.setHeader('X-Document-SHA256',pdf.sha256);response.setHeader('X-Document-Source',pdf.sourceUrl);response.setHeader('X-Document-Retrieved-At',pdf.fetchedAt);response.setHeader('Content-Language',pdf.language);
+      if(matchesEtag(request.headers['if-none-match'],'"'+pdf.sha256+'"')){response.statusCode=304;response.removeHeader('Content-Type');response.removeHeader('Content-Disposition');response.end();return;}
+      response.setHeader('Content-Length',pdf.body.length);
       response.end(request.method==='HEAD'?undefined:pdf.body);return;
     }
     let result;
