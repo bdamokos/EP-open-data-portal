@@ -28,7 +28,7 @@ import {SaveButton} from './SavedControls';
 import {interfaceTerm} from './terms.mjs';
 import {QuestionStatus} from './QuestionStatus';
 import {MotionStatuses,MotionOutcome} from './MotionOutcome';
-import {Suspense,useEffect,useId,useLayoutEffect,useMemo,useRef,useState} from "react";
+import {Suspense,useEffect,useId,useLayoutEffect,useMemo,useRef,useState,type MutableRefObject} from "react";
 import {DocumentNotes,ReferenceScope,ReferenceText,readerTexts} from "./References";
 import {DocumentParagraphs,clipLinks,usableFormatting,type FormatMark} from "./DocumentFormatting";
 import {interfaceCopy} from "./interfaceCopy";
@@ -316,7 +316,8 @@ function revealSpeech(target: HTMLElement) {
   const top=scroller.scrollTop+target.getBoundingClientRect().top-scroller.getBoundingClientRect().top-scroller.clientTop-margin;
   scroller.scrollTo({top});
 }
-function Speeches({ id, lang, initialSpeech, onOpen }: { id:number;lang:string;initialSpeech:string|null;onOpen:(id:string|null)=>void }) {
+export type SpeechOrigin={key:string;owner:Element|null};
+function Speeches({ id, lang, initialSpeech, onOpen, origin }: { id:number;lang:string;initialSpeech:string|null;onOpen:(id:string|null)=>void;origin?:MutableRefObject<SpeechOrigin|null> }) {
   const ui = useUiI18n();
   const c=interfaceCopy(lang);
   const calendar=useData<VotePeriodsResponse>('vote-periods',{unavailable:'error.records'});
@@ -344,14 +345,16 @@ function Speeches({ id, lang, initialSpeech, onOpen }: { id:number;lang:string;i
   useEffect(()=>{if(revealFilter.current){revealFilter.current=false;filterHeading.current?.focus({preventScroll:true});if(filterHeading.current)revealSpeech(filterHeading.current);}},[category,categoryOffset]);
   const focusedSpeech=useRef<string|null>(null);
   const resultsHeading=useRef<HTMLHeadingElement>(null);
-  const speechOrigin=useRef<{key:string;owner:Element|null}|null>(null);
+  // App captures the origin before the lazy boundary; a standalone mount tracks its own.
+  const ownOrigin=useRef<SpeechOrigin|null>(null),speechOrigin=origin??ownOrigin;
   useLayoutEffect(()=>{
+    if(origin)return;
     const intent=initialSpeech ? ({key:id+':'+initialSpeech,owner:document.activeElement}) : null;
     speechOrigin.current=intent;
     const cancel=(event:FocusEvent)=>{if(event.target!==speechOrigin.current?.owner)speechOrigin.current=null;};
     document.addEventListener('focusin',cancel);
     return()=>{document.removeEventListener('focusin',cancel);speechOrigin.current=null;};
-  },[id,initialSpeech]);
+  },[id,initialSpeech,origin]);
   const state=useData<JoinedActivityPage>(`latest-activities/${id}?lang=${lang}&limit=10&offset=${offset}&category=plenary-contributions`,{unavailable:'error.contributions'});
   const pinned=useData<JoinedActivityPage>(((initialSpeech && state.data) && (!state.data.items.some(item=>item.sourceId===initialSpeech))) ? (`latest-activities/${id}?lang=${lang}&limit=10&category=plenary-contributions&source-id=${encodeURIComponent(initialSpeech)}`) : null,{unavailable:'error.contributions'});
   useEffect(()=>{setOffset(0);setSpeechLanguage(null);},[id,lang]);
@@ -386,9 +389,9 @@ function Speeches({ id, lang, initialSpeech, onOpen }: { id:number;lang:string;i
     </>}
   </section>;
 }
-export function MemberBody({tab,member,lang,memberName,speechLink,onSpeechLink,onActivity,activityLink,activityCategory,onActivityCategory,activityOffset,onActivityOffset,motions,profile,committees,roleName,onOrganization}:{tab:string;member:number;lang:string;memberName:string;speechLink:string|null;onSpeechLink:(id:string|null)=>void;activityLink:string|null;onActivity:(id:string|null,options?:{replace?:boolean})=>void;activityCategory:string;onActivityCategory:(category:string)=>void;activityOffset:number;onActivityOffset:(offset:number)=>void;motions:{query:URLSearchParams;onJourneyChange:MemberMotionReaderProps['onJourneyChange'];hasSavedScroll:boolean};profile:{data:MemberProfile|null;loading:boolean;error:string|null;retry:()=>void};committees:Directory['committees'];roleName:(value:string)=>string;onOrganization:(id:string,name:string)=>void}) {
+export function MemberBody({tab,member,lang,memberName,speechLink,speechOrigin,onSpeechLink,onActivity,activityLink,activityCategory,onActivityCategory,activityOffset,onActivityOffset,motions,profile,committees,roleName,onOrganization}:{tab:string;member:number;lang:string;memberName:string;speechLink:string|null;speechOrigin?:MutableRefObject<SpeechOrigin|null>;onSpeechLink:(id:string|null)=>void;activityLink:string|null;onActivity:(id:string|null,options?:{replace?:boolean})=>void;activityCategory:string;onActivityCategory:(category:string)=>void;activityOffset:number;onActivityOffset:(offset:number)=>void;motions:{query:URLSearchParams;onJourneyChange:MemberMotionReaderProps['onJourneyChange'];hasSavedScroll:boolean};profile:{data:MemberProfile|null;loading:boolean;error:string|null;retry:()=>void};committees:Directory['committees'];roleName:(value:string)=>string;onOrganization:(id:string,name:string)=>void}) {
   const ui=useUiI18n(),c=interfaceCopy(lang);
-  if(tab==='speeches')return <Speeches key={member} id={member} lang={lang} initialSpeech={speechLink} onOpen={onSpeechLink}/>;
+  if(tab==='speeches')return <Speeches key={member} id={member} lang={lang} initialSpeech={speechLink} onOpen={onSpeechLink} origin={speechOrigin}/>;
   if(tab==='activities')return <Activities id={member} lang={lang} memberName={memberName} initialActivity={activityLink} onOpen={onActivity} category={activityCategory} onCategory={onActivityCategory} offset={activityOffset} onOffset={onActivityOffset} motionQuery={motions.query} onMotionChange={motions.onJourneyChange} preserveScroll={motions.hasSavedScroll||dossierJourneyRestoring()} />;
   return <>
                   {profile.loading && <p role="status" lang={ui.language}><UiMessage id="app.loading_profile"/></p>}

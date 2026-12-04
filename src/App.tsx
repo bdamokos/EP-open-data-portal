@@ -108,6 +108,16 @@ export default function App() {
   const [view, setView] = useState<'legislation'|'questions'|'geopolitics'|'outside'|'amendments'|'groups'|'hemicycle'|'saved'|null>(
     publicExplorerView(initial.get('view')),
   );
+  // The focus owner at the moment a speech link opens; it must outlive the lazy
+  // MemberBody download, and any other focus choice cancels it.
+  const speechOrigin=useRef<{key:string;owner:Element|null}|null>(null);
+  useLayoutEffect(()=>{
+    if(view||!member||!speechLink){speechOrigin.current=null;return;}
+    speechOrigin.current={key:member+':'+speechLink,owner:document.activeElement};
+    const cancel=(event:FocusEvent)=>{if(event.target!==speechOrigin.current?.owner)speechOrigin.current=null;};
+    document.addEventListener('focusin',cancel);
+    return()=>{document.removeEventListener('focusin',cancel);speechOrigin.current=null;};
+  },[view,member,speechLink]);
   const [tab, setTab] = useState(
     publicMemberModule(initial.get('module')),
   );
@@ -476,7 +486,7 @@ export default function App() {
                         <DocumentContextReader request={request} language={lang} selectedDocumentId={votes.journey.adoptedId} onSelectedDocumentIdChange={votes.onSelectedDocumentIdChange}/>
                       </Suspense>}/>
                   </Suspense>}
-                </> : ((publicAmendmentsEnabled && (tab === "amendments")) ? <Amendments key={member} member={member} language={lang} onMember={openInsightMember} heading={ui.t("app.amendments_tabled")}/> : <Suspense fallback={null}><MemberBody tab={tab} member={member} lang={lang} memberName={memberName} speechLink={speechLink} onSpeechLink={setSpeechLink} activityLink={activityLink} onActivity={changeActivity} activityCategory={activityCategory} onActivityCategory={changeActivityCategory} activityOffset={activityOffset} onActivityOffset={changeActivityOffset} motions={motions} profile={profile} committees={directory?.committees||[]} roleName={roleName} onOrganization={openOrganization}/></Suspense>))}
+                </> : ((publicAmendmentsEnabled && (tab === "amendments")) ? <Amendments key={member} member={member} language={lang} onMember={openInsightMember} heading={ui.t("app.amendments_tabled")}/> : <Suspense fallback={null}><MemberBody tab={tab} member={member} lang={lang} memberName={memberName} speechLink={speechLink} speechOrigin={speechOrigin} onSpeechLink={setSpeechLink} activityLink={activityLink} onActivity={changeActivity} activityCategory={activityCategory} onActivityCategory={changeActivityCategory} activityOffset={activityOffset} onActivityOffset={changeActivityOffset} motions={motions} profile={profile} committees={directory?.committees||[]} roleName={roleName} onOrganization={openOrganization}/></Suspense>))}
             </div>
           </section> : null)}
           <section className="explorer-wall" hidden={!wallVisible}>

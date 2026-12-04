@@ -12,7 +12,7 @@ import {Window} from 'happy-dom';
 const navigationServerKey=Symbol('navigation fixtures');
 async function navigationLoader(options) {
   return freshLoader({...options,plugins:[{name:'delay-view-fixture',transform(code,id){
-    const file=['Saved.tsx','Legislation.tsx','GroupVoices.tsx'].find(file=>id.endsWith('/'+file));
+    const file=['Saved.tsx','Legislation.tsx','GroupVoices.tsx','MemberDetail.tsx','TextSearch.tsx'].find(file=>id.endsWith('/'+file));
     if(file)return 'if(globalThis.__navigationDelayedFile==='+JSON.stringify(file)+')await globalThis.__navigationViewGate;\n'+code;
   }}]},{sharedServerKey:navigationServerKey});
 }
@@ -27,7 +27,7 @@ async function harness(t,query='',delay=false,delayedModule=false,brokenGroup=fa
   const window=new Window({url:'http://localhost/'+query}),pending=[],unexpected=[],portraitRequests=[];
   if(unavailableMemberships)delete window.IntersectionObserver;
   let releaseModule;const moduleGate=new Promise(resolve=>{releaseModule=resolve;});
-  const delayedFile=delayedModule==='saved'?'Saved.tsx':delayedModule==='legislation'?'Legislation.tsx':'GroupVoices.tsx';
+  const delayedFile=delayedModule==='saved'?'Saved.tsx':delayedModule==='legislation'?'Legislation.tsx':delayedModule==='member'?'MemberDetail.tsx':delayedModule==='search'?'TextSearch.tsx':'GroupVoices.tsx';
   const globals={__navigationDelayedFile:delayedModule?delayedFile:null,__navigationViewGate:moduleGate,window,document:window.document,location:window.location,history:window.history,Event:window.Event,DOMParser:window.DOMParser,HTMLElement:window.HTMLElement,HTMLButtonElement:window.HTMLButtonElement,ResizeObserver:window.ResizeObserver,IntersectionObserver:window.IntersectionObserver,getComputedStyle:window.getComputedStyle.bind(window),innerWidth:1280,IS_REACT_ACT_ENVIRONMENT:true};
   const originals=new Map(Object.keys(globals).map(key=>[key,Object.getOwnPropertyDescriptor(globalThis,key)]));
   for(const [key,value] of Object.entries(globals))Object.defineProperty(globalThis,key,{value,configurable:true,writable:true});
@@ -66,11 +66,11 @@ async function harness(t,query='',delay=false,delayedModule=false,brokenGroup=fa
   });
   const loaderOptions={configFile:false,server:{middlewareMode:true,hmr:false,ws:false,watch:null},optimizeDeps:{noDiscovery:true},oxc:{jsx:{runtime:'automatic'}}};
   loadModule=await navigationLoader(loaderOptions);
-  const {default:App}=(await loadModule('/src/MemberDetail.tsx'),await loadModule('/src/App.tsx'));
+  const {default:App}=(delayedModule==='member'||delayedModule==='search'||await loadModule('/src/MemberDetail.tsx'),await loadModule('/src/App.tsx'));
   const {createRoot}=await import('react-dom/client');
   const container=document.createElement('div');document.body.append(container);installRetryClock(t);root=createRoot(container,{onCaughtError:()=>{}});
   await act(async()=>root.render(createElement(App)));
-  if(!delayedModule||!query.includes('view='+(delayedModule==='legislation'?'legislation':'groups')))await viewReady(container);
+  if(!delayedModule||delayedModule==='search'||!query.includes('view='+(delayedModule==='legislation'?'legislation':'groups')))await viewReady(container);
   const button=text=>[...container.querySelectorAll('button')].find(node=>node.textContent===text);
   const click=async node=>{assert(node,'Missing control');node.focus();await act(async()=>node.click());if(!delayedModule)await viewReady(container);};
   const finish=(data,status=200)=>act(async()=>{assert(pending.length,'Missing pending page');pending.shift().resolve(Response.json(data,{status}));});
@@ -226,6 +226,31 @@ test('delayed exact-speech handoff respects a subsequent focus choice and initia
     if(moved==='returned'){document.body.tabIndex=-1;document.body.focus();}
     await h.finish(page());
     assert.equal(document.activeElement,moved==='returned'?document.body:moved?language:h.container.querySelector('.explorer-speech-toggle'));
+  });
+});
+
+test('a delayed MemberBody import cannot return focus to a speech after a subsequent focus choice',async t=>{
+  for(const moved of [false,true])await t.test(moved?'user moved focus during the download':'no focus choice',async t=>{
+    const h=await harness(t,'?member=257043&module=speeches&speech='+speechId,true,'member');
+    await act(async()=>{});
+    const language=h.container.querySelector('[aria-label="Interface language"]');assert(language,'Missing control');if(moved)language.focus();
+    await h.releaseView();
+    await h.finish(page());
+    assert.equal(document.activeElement,moved?language:h.container.querySelector('.explorer-speech-toggle'));
+  });
+});
+
+test('a delayed search import cannot take focus back from a subsequent focus choice',async t=>{
+  for(const moved of [false,true])await t.test(moved?'user moved focus during the download':'no focus choice',async t=>{
+    const h=await harness(t,'',false,'search');
+    const launcher=h.container.querySelector('.explorer-text-search-global .explorer-search-icon');assert(launcher,'Missing search launcher');
+    launcher.focus();await act(async()=>launcher.click());
+    const language=h.container.querySelector('[aria-label="Interface language"]');if(moved)language.focus();
+    await h.releaseView();
+    await act(async()=>{await new Promise(resolve=>window.setTimeout(resolve,50));});
+    const input=h.container.querySelector('.explorer-text-search-global input[type="search"],.explorer-text-search-global input');
+    assert(input,'Search never opened');
+    assert.equal(document.activeElement,moved?language:input);
   });
 });
 
