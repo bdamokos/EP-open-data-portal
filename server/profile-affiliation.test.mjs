@@ -57,7 +57,8 @@ test('profile codes use exact current roster IDs, retain provenance, and reconci
     assert.equal(p.sources[1].stale,false);
     assert.equal(p.hasEmail,true);
     const m=out.directory.members.find(m=>m.id===p.id);
-    assert.deepEqual([m.countryCode,m.groupCode,m.hasEmail],[...expected[i],true]);
+    assert.deepEqual([m.countryCode,m.groupCode],expected[i]);
+    assert.equal(m.hasEmail,undefined);
   }
   assert.equal(out.calls.filter(url=>url.includes('/meps/show-current')).length,1,'reuse the shared roster source');
 });

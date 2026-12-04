@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createCoverageStore,COVERAGE_KEY,coverageReason} from './followCoverage.mjs';
 import {matchesCommittee} from './memberFilters.mjs';
-const member=(id,groupCode='S&D',extra={})=>({id,firstName:'Member',lastName:String(id),countryCode:'MT',groupCode,memberships:[],...extra});
+const member=(id,groupCode='S&D',extra={})=>({id,firstName:'Member',lastName:String(id),countryCode:'MT',groupCode,committees:[],...extra});
 const directory=(members,complete=true)=>({members,committees:[{id:'AGRI',code:'AGRI'}],index:{complete,error:null}});
 const follows=(...ids)=>ids.map(id=>({kind:'mep',id:String(id)}));
 const harness=()=>{const data=new Map(),storage={getItem:key=>data.get(key),setItem:(key,value)=>data.set(key,value)};return {store:createCoverageStore(storage,()=>{},()=>Date.parse('2026-10-01')),storage,data};};
@@ -19,13 +19,13 @@ test('known group switch gets Now in; unknown to known never suggests',()=>{
  assert.ok(store.snapshot().coverages.find(c=>c.dimension==='group').members.includes('3'));
 });
 test('committee uses actual predicate; incomplete observations cannot enroll or create candidates',()=>{
- const chair={id:'AGRI',role:'CHAIR',current:true,start:'2026-10-03'};
- assert.ok(matchesCommittee(member(1,'S&D',{memberships:[chair]}),'AGRI','member'));
- assert.ok(!matchesCommittee(member(1,'S&D',{memberships:[chair]}),'AGRI','substitute'));
- const {store}=harness();store.observe(directory([member(1,'S&D',{memberships:[chair]})],false),follows(1));assert.ok(!store.snapshot().coverages.some(c=>c.dimension==='committee'));
- store.observe(directory([member(1,'S&D',{memberships:[chair]}),member(2,'EPP',{countryCode:'FR'})],true),follows(1));
- store.observe(directory([member(1,'S&D',{memberships:[chair]}),member(2,'EPP',{countryCode:'FR',memberships:[chair]})],false),follows(1));assert.equal(store.suggestions().length,0);
- store.observe(directory([member(1,'S&D',{memberships:[chair]}),member(2,'EPP',{countryCode:'FR',memberships:[chair]})]),follows(1));assert.match(store.suggestions()[0].reasons[0].reason,/Became chair on AGRI/);
+ const chair=['AGRI','CHAIR','2026-10-03'];
+ assert.ok(matchesCommittee(member(1,'S&D',{committees:[chair]}),'AGRI','member'));
+ assert.ok(!matchesCommittee(member(1,'S&D',{committees:[chair]}),'AGRI','substitute'));
+ const {store}=harness();store.observe(directory([member(1,'S&D',{committees:[chair]})],false),follows(1));assert.ok(!store.snapshot().coverages.some(c=>c.dimension==='committee'));
+ store.observe(directory([member(1,'S&D',{committees:[chair]}),member(2,'EPP',{countryCode:'FR'})],true),follows(1));
+ store.observe(directory([member(1,'S&D',{committees:[chair]}),member(2,'EPP',{countryCode:'FR',committees:[chair]})],false),follows(1));assert.equal(store.suggestions().length,0);
+ store.observe(directory([member(1,'S&D',{committees:[chair]}),member(2,'EPP',{countryCode:'FR',committees:[chair]})]),follows(1));assert.match(store.suggestions()[0].reasons[0].reason,/Became chair on AGRI/);
 });
 test('follow adds pending member; explicit unfollow anywhere drops all affected coverages',()=>{
  const {store}=harness();store.observe(directory([member(1)]),follows(1));store.observe(directory([member(1),member(2)]),follows(1));
@@ -63,7 +63,7 @@ test('v1 migration preserves coverage state and consolidates differing baselines
 });
 test('observation storage scales by dimensions rather than coverages',()=>{
  const {store,storage}=harness();
- const members=Array.from({length:720},(_,i)=>member(i+1,'G'+i%9,{countryCode:['MT','FR','DE'][i%3],memberships:[{id:'C'+i%25,role:'MEMBER',current:true}]}));
+ const members=Array.from({length:720},(_,i)=>member(i+1,'G'+i%9,{countryCode:['MT','FR','DE'][i%3],committees:[['C'+i%25,'MEMBER']]}));
  store.observe(directory(members),follows(...members.map(m=>m.id)));
  const saved=JSON.parse(storage.getItem(COVERAGE_KEY));
  assert.equal(saved.coverages.length,37);
@@ -73,9 +73,9 @@ test('observation storage scales by dimensions rather than coverages',()=>{
  assert.ok(storage.getItem(COVERAGE_KEY).length<100000);
 });
 test('directory-only updates publish a new snapshot without writes, restoring suggestions and refreshing names and dates',()=>{
- const {store,storage}=harness(),chair={id:'AGRI',role:'CHAIR',current:true,start:'2026-10-03'};
- const first=directory([member(1,'S&D',{memberships:[chair]}),member(2,'EPP',{countryCode:'FR'})]);
- const next=directory([first.members[0],member(2,'EPP',{countryCode:'FR',memberships:[chair]})]);
+ const {store,storage}=harness(),chair=['AGRI','CHAIR','2026-10-03'];
+ const first=directory([member(1,'S&D',{committees:[chair]}),member(2,'EPP',{countryCode:'FR'})]);
+ const next=directory([first.members[0],member(2,'EPP',{countryCode:'FR',committees:[chair]})]);
  store.observe(first,follows(1));store.observe(next,follows(1));
  let writes=0,notifications=0;
  const reloaded=createCoverageStore({getItem:key=>storage.getItem(key),setItem(){writes++;}},()=>notifications++);
@@ -85,7 +85,7 @@ test('directory-only updates publish a new snapshot without writes, restoring su
  assert.notEqual(reloaded.snapshot(),previous);assert.equal(notifications,1);assert.equal(writes,0);
  assert.equal(reloaded.suggestions()[0].member.id,2);
  previous=reloaded.snapshot();
- const changed=directory([next.members[0],{...next.members[1],firstName:'Updated',memberships:[{...chair,start:'2026-10-04'}]}]);
+ const changed=directory([next.members[0],{...next.members[1],firstName:'Updated',committees:[['AGRI','CHAIR','2026-10-04']]}]);
  reloaded.observe(changed,follows(1));
  assert.notEqual(reloaded.snapshot(),previous);assert.equal(notifications,2);assert.equal(writes,0);
  assert.equal(reloaded.suggestions()[0].member.firstName,'Updated');
@@ -250,17 +250,17 @@ test('explicit unfollow from full coverage never resurfaces as near-complete aft
  const restored=createCoverageStore(storage);restored.observe(d,follows(1,2,3));assert.deepEqual(restored.suggestions(),[]);
 });
 test('one near-complete MEP combines country, group and committee reasons using the Members predicate',()=>{
- const {store}=harness(),members=[1,2,3,4].map(id=>member(id,'S&D',{countryCode:'HU',memberships:[{id:'AGRI',role:id===4?'CHAIR':'MEMBER',current:true}]}));
+ const {store}=harness(),members=[1,2,3,4].map(id=>member(id,'S&D',{countryCode:'HU',committees:[['AGRI',id===4?'CHAIR':'MEMBER']]}));
  // The Members predicate includes substitutes as well as chairs.
- members.push(member(5,'EPP',{countryCode:'FR',memberships:[{id:'AGRI',role:'MEMBER_SUBSTITUTE',current:true}]}));
+ members.push(member(5,'EPP',{countryCode:'FR',committees:[['AGRI','MEMBER_SUBSTITUTE']]}));
  store.observe(directory(members),follows(1,2,3,5));
  assert.equal(store.suggestions().length,1);assert.equal(store.suggestions()[0].member.id,4);
  assert.deepEqual(store.suggestions()[0].reasons.map(r=>r.context),['You follow all other MEPs from Hungary.','You follow all other MEPs in the S&D group.','You follow all other MEPs on the AGRI committee.']);
  store.dismiss(4);assert.deepEqual(store.suggestions(),[]);
 });
 test('near-complete committee requires a complete, successful membership index on every observation',()=>{
- const members=[1,2,3,4].map(id=>member(id,null,{countryCode:null,memberships:[{id:'AGRI',role:'MEMBER',current:true}]}));
- for(const d of [directory(members,false),{...directory(members),index:{complete:true,error:'failed'}},directory([...members,member(5,null,{countryCode:null,memberships:null})])]){
+ const members=[1,2,3,4].map(id=>member(id,null,{countryCode:null,committees:[['AGRI','MEMBER']]}));
+ for(const d of [directory(members,false),{...directory(members),index:{complete:true,error:'failed'}},directory([...members,member(5,null,{countryCode:null,committees:null})])]){
   const {store}=harness();store.observe(d,follows(1,2,3));assert.deepEqual(store.suggestions(),[]);
  }
  const {store}=harness();store.observe(directory(members),follows(1,2,3));assert.equal(store.suggestions().length,1);
