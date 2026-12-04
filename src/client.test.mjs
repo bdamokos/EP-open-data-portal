@@ -238,3 +238,15 @@ test('validated response reuse retains age, refresh route, bounds and access inv
   const old=await expired.get('from');expired.expireMatching(()=>true);expired.reuse('from','to',old);
   assert.notEqual(await expired.get('to'),old,'reuse cannot renew an expired entry');
 });
+
+test('a route-specific freshness window keeps slow-changing reads and still honours force', async t => {
+  let now = 1_000_000; const calls = [];
+  t.mock.method(Date, 'now', () => now);
+  const client = createDataClient(async route => { calls.push(route); return { route }; }, { maxAgeFor: (_data, route) => route === 'directory' ? 300_000 : 30_000 });
+  await client.get('directory'); await client.get('latest/1');
+  now += 60_000;
+  await client.get('directory'); await client.get('latest/1');
+  assert.deepEqual(calls, ['directory', 'latest/1', 'latest/1']);
+  await client.get('directory', { force: true });
+  assert.equal(calls.at(-1), 'directory');
+});

@@ -1,4 +1,4 @@
-import iso2 from '../server/topic-country-iso2.json' with {type:'json'};
+import iso2 from './topicCountryIso2.mjs';
 
 // Server labels already include the authority overlay. Only missing local labels
 // reach CLDR; exact held authority identifiers provide ISO region codes.

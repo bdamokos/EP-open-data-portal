@@ -81,6 +81,7 @@ const timers=[],originalTimeout=globalThis.setTimeout;
   assert.equal(popup.location.href,'https://audiovisual.ec.europa.eu/embed/ebsplus?language=EN');
   assert.equal(container.querySelector('.plenary-live-player'),null,'The popup takes over playback from the inline player');
   payload.agenda={state:'votes',sittingId:'MTG-PL-2026-10-20',items:[{id:'MTG-PL-2026-10-20-OJ-ITM-V-1',titles:{en:'A vote'},kind:'PLENARY_VOTE'},{id:'MTG-PL-2026-10-20-OJ-ITM-V-2',titles:{en:'Another vote'},kind:'PLENARY_VOTE'}]};
+  now+=30_000;
   await act(async()=>document.dispatchEvent(new window.Event('visibilitychange')));
   const votes=container.querySelector('.plenary-live-banner small a');
   assert(votes,'Voting time links to the sitting agenda');
@@ -107,6 +108,11 @@ test('a quiet-day wait ends by the wall clock, even when a suspended machine hol
   assert.equal(reads,1);
   now+=3600_000;await act(async()=>tick());
   assert.equal(reads,1,'no read before the next check');
+  Object.defineProperty(document,'hidden',{value:true,configurable:true});
+  await act(async()=>document.dispatchEvent(new window.Event('visibilitychange')));
+  Object.defineProperty(document,'hidden',{value:false,configurable:true});
+  await act(async()=>document.dispatchEvent(new window.Event('visibilitychange')));
+  assert.equal(reads,1,'returning to the tab before the next check does not read again');
   // The machine slept: the four-hour timer has not fired, but the clock has moved past it.
   now=Date.parse(nextCheckAt)+10_000;await act(async()=>tick());
   assert.equal(reads,2,'the next tick after the check time reads again');

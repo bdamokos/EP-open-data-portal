@@ -48,17 +48,24 @@ export function PlenaryLiveProvider({children}:{children:ReactNode}) {
   useEffect(()=>{openedRef.current=opened;},[opened]);
   useEffect(()=>{if(!opened&&restoreFocus.current){restoreFocus.current=false;if(opener.current?.isConnected)opener.current.focus();else launcher.current?.focus();}},[opened]);
   useEffect(()=>{
-    let active=true,timer:ReturnType<typeof setTimeout>|undefined,controller:AbortController|undefined,due=Infinity;
+    let active=true,timer:ReturnType<typeof setTimeout>|undefined,controller:AbortController|undefined,due=Infinity,validUntil=0;
     async function refresh(){
       clearTimeout(timer);due=Infinity;if(!active||document.hidden&&!openedRef.current)return;
       controller?.abort();controller=new AbortController();
       let wait=CHECK_MS;
-      try{const value=await api<LiveState>('plenary-live',controller.signal, undefined, ui);if(active){setData(value);setNow(Date.now());wait=nextLiveCheck(value);}}
+      try{const value=await api<LiveState>('plenary-live',controller.signal, undefined, ui);if(active){setData(value);setNow(Date.now());wait=nextLiveCheck(value);validUntil=Date.parse(value.validUntil);}}
       catch{/* A failed read never renews the last successful snapshot. */}
       finally{if(active){timer=setTimeout(refresh,wait);due=Date.now()+wait;}}
     }
     // An open player keeps checking in the background: audio continues there.
-    const visible=()=>{if(!document.hidden)void refresh();else if(!openedRef.current){clearTimeout(timer);controller?.abort();}};
+    // Returning to the tab keeps the server's schedule while its last answer
+    // is still valid: tab switches neither refetch nor reset the wait.
+    const visible=()=>{
+      if(document.hidden){if(!openedRef.current){clearTimeout(timer);controller?.abort();}return;}
+      const at=Date.now();
+      if(at<due&&at<validUntil){clearTimeout(timer);timer=setTimeout(refresh,due-at);return;}
+      void refresh();
+    };
     void refresh();document.addEventListener('visibilitychange',visible);
     // A suspended machine can hold a long timer past its time; the wall clock decides.
     const tick=setInterval(()=>{const at=Date.now();setNow(at);if(at>due+5_000)void refresh();},1000);
