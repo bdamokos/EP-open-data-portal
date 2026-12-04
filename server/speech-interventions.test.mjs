@@ -411,3 +411,14 @@ test('a first-page 204 withholds member counts without inventing zero speeches',
   for(const value of Object.values(result.counts))assert.equal(value,null);
   assert.equal(result.nextPage,null);
 });
+
+test('member statistics pages list only the items and sources they added',async()=>{
+  const rows=Array.from({length:51},(_,i)=>{const a=clone(byNumber(173));a.activity_id='MTG-PL-2026-10-06-OTH-'+(100000+i);a.id='eli/dl/event/'+a.activity_id;return a;});
+  const service=new SpeechInterventions({request:async(endpoint,params)=>{const data=rows.slice(params.offset,params.offset+params.limit);return {...response(data),payload:{...response(data).payload,meta:{total:51}}};}});
+  const first=await service.member('256971'),last=await service.member('256971',1);
+  assert.deepEqual([first.items.length,last.items.length],[50,1]);
+  assert.deepEqual([first.sources.length,last.sources.length],[1,1]);
+  assert.equal(last.coverage.available,51);
+  assert.equal(last.counts.blueQuestions,51);
+  assert.equal((await service.member('256971',0)).items.length,50,'a repeated page lists the same items');
+});

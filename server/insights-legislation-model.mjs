@@ -11,6 +11,7 @@ import {decisionSubjectId,deriveVoteEvidence,eventUri} from './vote-evidence.mjs
 import {explicitVoteScope,isWholeProposalVote} from './vote-scope.mjs';
 import {procedureClassification} from './procedure-types.mjs';
 
+export const AGENDA_RELATIONSHIP='meeting.was_scheduled_in → MEETING_PART.consists_of → agenda item; item.based_on_a_realization_of → document; item.inverse_was_scheduled_in → procedure';
 export const refs = value => array(value).map(canonical).filter(Boolean);
 const committeeLabels=JSON.parse(readFileSync(new URL('./insights-committee-labels.json',import.meta.url),'utf8')).committees;
 export function committeeEvent(event,procedureId,record,language) {
@@ -40,7 +41,7 @@ export function agendaTopics(meeting,foreseen) {
     documentIds:[...new Set(refs(n.based_on_a_realization_of).map(documentId).filter(Boolean))],procedureIds:[...new Set(refs(n.inverse_was_scheduled_in).map(procedureId).filter(Boolean))],
     deadlines:array(n.was_purpose_of).map(value=>typeof value==='object'?value:foreseen.payload.data.find(node=>canonical(node.id)===canonical(value))).filter(value=>array(value?.type).some(type=>['Deadline','eli-dl:Deadline'].includes(tail(type)))).map(value=>({id:value.activity_id||tail(value.id),end:value.activity_end_date||null,type:value.had_activity_type||null,labels:value.activity_label||{}})),
     agendaCreatorIds:agendaCreatorIds(n.structuredContent),agendaDocumentIds:refs(n.documented_by_a_realization_of).map(documentId).filter(Boolean),
-    evidence:{apiUrl:foreseen.url,fetchedAt:sourceDate(foreseen),relationship:'meeting.was_scheduled_in → MEETING_PART.consists_of → agenda item; item.based_on_a_realization_of → document; item.inverse_was_scheduled_in → procedure',containerId:children.get(canonical(n.id)).activity_id}
+    evidence:{apiUrl:foreseen.url,fetchedAt:sourceDate(foreseen),relationship:AGENDA_RELATIONSHIP,containerId:children.get(canonical(n.id)).activity_id}
   })).sort((a,b)=>a.order-b.order||a.id.localeCompare(b.id));
 }
 export function classifyProcedure(work) {

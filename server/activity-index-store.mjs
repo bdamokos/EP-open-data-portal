@@ -24,7 +24,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
-import { CATEGORIES, CATEGORY_GROUPS, CATEGORY_GAPS, localize, documentFiles, documentRows, tail, MOTION_CLASSIFICATION_VERSION } from './activity-index-model.mjs';
+import { CATEGORIES, CATEGORY_GROUPS, CATEGORY_GAPS, localize, titleSubset, documentFiles, documentRows, tail, MOTION_CLASSIFICATION_VERSION } from './activity-index-model.mjs';
 import { isMotion, motionOutcome, motionReference, motionSourceKey } from './motion-outcomes.mjs';
 import {committeeAmendmentIndexVersion,prepareCommitteeAmendmentIndexes,amendmentParserCursorIndexVersion,prepareAmendmentParserCursorIndex,amendmentContributorIdentityIndexVersion,prepareAmendmentContributorIdentityIndex} from './amendments-store.mjs';
 import { amendmentReadVersion, amendmentReadIndexes, amendmentLinkIndexVersion, amendmentLinkIndexes, amendmentParserSourceRevisionKey, amendmentsSchema, amendmentsCopy, amendmentsPrune, amendmentFailureSummary, amendmentGeneration } from './amendments-store.mjs';
@@ -682,7 +682,7 @@ export class ActivityStore {
       }
       if(row.recordKind==='answer'&&row.relatedQuestionId) {
         const titles=Object.assign({},...(question?.is_realized_by||[]).map(expression=>expression.title||{}),question?.title_dcterms||{});
-        if(Object.keys(titles).length)return {...localize({...row,titles},language),relatedQuestionTitles:titles,relatedQuestionTitle:sourceTitle(titles[languagePreference(Object.keys(titles).filter(code=>titles[code]?.trim()),language)[0]])};
+        if(Object.keys(titles).length){const questionLanguage=languagePreference(Object.keys(titles).filter(code=>titles[code]?.trim()),language)[0];return {...localize({...row,titles},language),relatedQuestionTitles:titleSubset(titles,language,questionLanguage),relatedQuestionTitle:sourceTitle(titles[questionLanguage])};}
       }
       return localize(row,language);
     };
