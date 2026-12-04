@@ -349,6 +349,18 @@ test('member statistics deduplicate exact records, count historical designations
   const missingService=new SpeechInterventions({request:async()=>({...response(rows),payload:{...response(rows).payload,meta:{total:rows.length+1}}})});
   assert.equal((await missingService.member(member)).coverage.complete,false);
 });
+test('a second client walk over a fully loaded member follows its own pages',async()=>{
+  const rows=Array.from({length:51},(_,i)=>{const a=clone(byNumber(173));a.activity_id='MTG-PL-2026-10-06-OTH-'+(100000+i);a.id='eli/dl/event/'+a.activity_id;return a;});
+  let requests=0;
+  const service=new SpeechInterventions({request:async(endpoint,params)=>{requests++;const data=rows.slice(params.offset,params.offset+50);return {...response(data),payload:{...response(data).payload,meta:{total:51}}};}});
+  for(let walk=0;walk<2;walk++) {
+    const first=await service.member('256971',0);
+    assert.equal(first.items.length,50);assert.equal(first.nextPage,1);
+    const last=await service.member('256971',first.nextPage);
+    assert.equal(last.items.length,1);assert.equal(last.nextPage,null);
+  }
+  assert.equal(requests,2);
+});
 test('member statistics page boundaries, overlaps and total changes never report a complete count',async()=>{
   const rows=Array.from({length:51},(_,i)=>{const a=clone(byNumber(173));a.activity_id='MTG-PL-2026-10-06-OTH-'+(100000+i);a.id='eli/dl/event/'+a.activity_id;return a;});
   let requests=0;

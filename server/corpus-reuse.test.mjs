@@ -436,7 +436,7 @@ test('availability updates refresh labels without restarting speech counts or wo
   const stats=new SpeechInterventions({clock:now,identities:null,readCorpusPage});
   const query=speechCloudQuery(new URLSearchParams('member=42&days=term'),{now:now()});
   const revision=store.speechPage({member:'42',language:'en'}).revision;
-  let previousCloud,previousStats;
+  let previousCloud,previousStats,accumulatedStats=[];
   for(let page=0;page<3;page++) {
     // Both stores receive background progress; no selected speech changes.
     store.enqueue('background-'+page,'speeches',{start:'2026-09-01',end:'2026-09-30'},50);
@@ -451,7 +451,8 @@ test('availability updates refresh labels without restarting speech counts or wo
     assert.deepEqual(words.availability,store.speechPage({member:'42',language:'en',to:query.end}).coverage.availability.text);
     assert.deepEqual(counted.availability,store.speechPage({member:'42',metadataOnly:true,kinds:['PLENARY_DEBATE_SPEECH','PLENARY_DEBATE_WRITTEN_STATEMENT']}).coverage.availability.metadataSources);
     if(previousCloud)assert.deepEqual(words.speeches.slice(0,previousCloud.speeches.length),previousCloud.speeches);
-    if(previousStats)assert.deepEqual(counted.items.slice(0,previousStats.items.length),previousStats.items);
+    assert.equal(counted.items.length,expected-page*50);
+    accumulatedStats.push(...structuredClone(counted.items));assert.equal(accumulatedStats.length,expected);
     previousCloud=structuredClone(words);previousStats=structuredClone(counted);
   }
   assert.equal(previousCloud.coverage.complete,false,'retained coverage stays partial');
