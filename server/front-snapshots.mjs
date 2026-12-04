@@ -243,7 +243,7 @@ export class FrontSnapshots {
 // The stored reply: the API's own headers, a no-store lifetime so no cache keeps a
 // copy past its bound, and a diagnostic marker the client ignores. A matching
 // If-None-Match is answered with 304 exactly as the API does.
-export function sendSnapshot(request,response,hit,{requestId}={}) {
+export async function sendSnapshot(request,response,hit,{requestId}={}) {
   for(const [name,value] of hit.headers)response.appendHeader(name,value);
   response.setHeader('Cache-Control','no-store');
   response.setHeader('CDN-Cache-Control','no-store');
@@ -257,7 +257,9 @@ export function sendSnapshot(request,response,hit,{requestId}={}) {
       response.setHeader('ETag',candidateEtag);
       response.statusCode=304;response.removeHeader('Content-Type');response.end();return;
     }
-    const compressed=compressDynamic(hit.body,encoding);
+    let compressed=null;
+    try {compressed=await compressDynamic(hit.body,encoding);} catch {compressed=null;}
+    if(response.destroyed||response.writableEnded)return;
     if(compressed&&compressed.byteLength<hit.body.length) {
       wireBody=compressed;wireEncoding=encoding;etag=candidateEtag;
     }

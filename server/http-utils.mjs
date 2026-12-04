@@ -90,30 +90,35 @@ export function sendJson(request, response, status, payload, options = {}) {
   response.setHeader("Vary", "Origin, Accept-Encoding");
   if(Number.isFinite(response.explorerStartedAt))response.setHeader('Server-Timing',`app;dur=${Math.max(0,performance.now()-response.explorerStartedAt).toFixed(1)}`);
 
-  let wireBody = body;
-  let wireEncoding = null;
-  let etag = baseEtag;
-
-  if (encoding) {
-    const candidateEtag = encodingEtag(baseEtag, encoding);
-    if (conditional && matchesIfNoneMatch(ifNoneMatch, candidateEtag)) {
-      response.setHeader("ETag", candidateEtag);
+  const finish = (wireBody, wireEncoding, etag) => {
+    if (response.destroyed || response.writableEnded) return;
+    response.setHeader("ETag", etag);
+    if (conditional && matchesIfNoneMatch(ifNoneMatch, etag)) {
       response.statusCode = 304;
       response.removeHeader("Content-Type");
       response.removeHeader("Content-Length");
       response.end();
       return;
     }
-    const compressed = compressDynamic(body, encoding);
-    if (compressed && compressed.byteLength < body.byteLength) {
-      wireBody = compressed;
-      wireEncoding = encoding;
-      etag = candidateEtag;
+    if (wireEncoding) {
+      response.setHeader("Content-Encoding", wireEncoding);
     }
+    response.setHeader("Content-Length", wireBody.byteLength);
+    if (request.method === "HEAD") {
+      response.end();
+    } else {
+      response.end(wireBody);
+    }
+  };
+
+  if (!encoding) {
+    finish(body, null, baseEtag);
+    return;
   }
 
-  response.setHeader("ETag", etag);
-  if (conditional && matchesIfNoneMatch(ifNoneMatch, etag)) {
+  const candidateEtag = encodingEtag(baseEtag, encoding);
+  if (conditional && matchesIfNoneMatch(ifNoneMatch, candidateEtag)) {
+    response.setHeader("ETag", candidateEtag);
     response.statusCode = 304;
     response.removeHeader("Content-Type");
     response.removeHeader("Content-Length");
@@ -121,15 +126,20 @@ export function sendJson(request, response, status, payload, options = {}) {
     return;
   }
 
-  if (wireEncoding) {
-    response.setHeader("Content-Encoding", wireEncoding);
-  }
-  response.setHeader("Content-Length", wireBody.byteLength);
-  if (request.method === "HEAD") {
-    response.end();
-  } else {
-    response.end(wireBody);
-  }
+  // Compression runs on the threadpool. Callers do not await the result, so the
+  // returned promise never rejects: a failed compression falls back to identity.
+  return compressDynamic(body, encoding).then(
+    (compressed) => compressed && compressed.byteLength < body.byteLength
+      ? [compressed, encoding, candidateEtag]
+      : [body, null, baseEtag],
+    () => [body, null, baseEtag],
+  ).then((args) => {
+    try {
+      finish(...args);
+    } catch {
+      response.destroy();
+    }
+  });
 }
 
 export function sendError(request, response, error) {

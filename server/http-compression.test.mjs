@@ -462,3 +462,43 @@ test("FrontSnapshots captures compressed API responses, replays per Accept-Encod
   assert.equal(api304.status, 304);
   assert.equal(snapshots.entries.get(`/api/directory?v=${version}`).meta.storedAt, clockNow);
 });
+
+test("large response compression does not block concurrent requests", loopback, async (t) => {
+  let seed = 1;
+  const noisy = Array.from({ length: 400000 }, () => {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    return seed.toString(36) + seed.toString(16);
+  });
+  const server = http.createServer((request, response) => {
+    if (request.url === "/big") {
+      sendJson(request, response, 200, { items: noisy }, { responseLimitBytes: 64 * 1024 * 1024 });
+    } else {
+      sendJson(request, response, 200, { ok: true });
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const port = server.address().port;
+
+  const big = rawRequest(port, "/big", { headers: { "Accept-Encoding": "br" } });
+  const startedAt = performance.now();
+  let smallDoneAt = 0;
+  const small = rawRequest(port, "/small").then((result) => {
+    smallDoneAt = performance.now();
+    return result;
+  });
+  const [bigResponse, smallResponse] = await Promise.all([big, small]);
+  const bigDoneAt = performance.now();
+  assert.equal(bigResponse.status, 200);
+  assert.equal(bigResponse.headers["content-encoding"], "br");
+  assert.equal(smallResponse.status, 200);
+  assert.ok(decodeBody(bigResponse.body, "br").byteLength > 4 * 1024 * 1024);
+  assert.ok(
+    smallDoneAt < bigDoneAt,
+    `small request finished at ${(smallDoneAt - startedAt).toFixed(0)} ms, after the large one at ${(bigDoneAt - startedAt).toFixed(0)} ms`,
+  );
+});

@@ -227,6 +227,7 @@ export async function sendResolvedFile(request, response, file, options = {}) {
         return;
       }
       const compressed = await staticCompressionCache.getOrCompress(file, encoding, { extension });
+      if (response.destroyed || response.writableEnded) return;
       if (compressed) {
         response.setHeader("ETag", candidateEtag);
         response.setHeader("Content-Encoding", encoding);

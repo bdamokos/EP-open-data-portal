@@ -1,4 +1,5 @@
 import { readFile, stat } from "node:fs/promises";
+import { promisify } from "node:util";
 import zlib from "node:zlib";
 
 export const MIN_COMPRESS_BYTES = 512;
@@ -116,15 +117,20 @@ export function negotiateEncoding(acceptEncodingHeader, supported = SUPPORTED_EN
   return bestEncoding;
 }
 
-function zstdCompress(buffer, level) {
+const brotliCompressAsync = promisify(zlib.brotliCompress);
+const gzipAsync = promisify(zlib.gzip);
+const zstdCompressAsync = zstdSupported ? promisify(zlib.zstdCompress) : null;
+
+// Compression runs on libuv's threadpool so large bodies never stall the event loop.
+async function zstdCompress(buffer, level) {
   if (!zstdSupported) return null;
   const levelKey = zlib.constants?.ZSTD_c_compressionLevel;
   const options = levelKey !== undefined ? { params: { [levelKey]: level } } : undefined;
-  return zlib.zstdCompressSync(buffer, options);
+  return zstdCompressAsync(buffer, options);
 }
 
 function brotliCompress(buffer, quality, mode) {
-  return zlib.brotliCompressSync(buffer, {
+  return brotliCompressAsync(buffer, {
     params: {
       [zlib.constants.BROTLI_PARAM_QUALITY]: quality,
       [zlib.constants.BROTLI_PARAM_MODE]: mode,
@@ -134,9 +140,10 @@ function brotliCompress(buffer, quality, mode) {
 }
 
 /**
- * Fast compression for dynamic /api/* JSON responses.
+ * Fast compression for dynamic /api/* JSON responses (resolves to `null` for
+ * an unsupported encoding).
  */
-export function compressDynamic(buffer, encoding) {
+export async function compressDynamic(buffer, encoding) {
   if (encoding === "zstd") {
     return zstdCompress(buffer, 3);
   }
@@ -144,7 +151,7 @@ export function compressDynamic(buffer, encoding) {
     return brotliCompress(buffer, 5, zlib.constants.BROTLI_MODE_TEXT);
   }
   if (encoding === "gzip") {
-    return zlib.gzipSync(buffer, { level: 6 });
+    return gzipAsync(buffer, { level: 6 });
   }
   return null;
 }
@@ -152,7 +159,7 @@ export function compressDynamic(buffer, encoding) {
 /**
  * Higher-ratio compression for static files (cached in memory).
  */
-export function compressStatic(buffer, encoding, { extension = "" } = {}) {
+export async function compressStatic(buffer, encoding, { extension = "" } = {}) {
   if (encoding === "zstd") {
     return zstdCompress(buffer, 9);
   }
@@ -163,7 +170,7 @@ export function compressStatic(buffer, encoding, { extension = "" } = {}) {
     return brotliCompress(buffer, 9, mode);
   }
   if (encoding === "gzip") {
-    return zlib.gzipSync(buffer, { level: 9 });
+    return gzipAsync(buffer, { level: 9 });
   }
   return null;
 }
@@ -351,7 +358,7 @@ export class StaticCompressionCache {
         return sidecar;
       }
       const raw = await readFile(file.path);
-      const compressed = compressStatic(raw, encoding, { extension });
+      const compressed = await compressStatic(raw, encoding, { extension });
       if (compressed && compressed.byteLength < raw.byteLength) {
         this.#set(key, { buffer: compressed, size: compressed.byteLength });
         return compressed;
