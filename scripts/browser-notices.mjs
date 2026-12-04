@@ -66,7 +66,7 @@ export function browserNotices(moduleIds, root, options = {}) {
 }
 
 export function chunkBrowserNotices(chunk, root) {
-  const moduleIds = chunk.moduleIds ?? Object.keys(chunk.modules ?? {});
+  const moduleIds = chunk.moduleIds ? [...chunk.moduleIds] : Object.keys(chunk.modules ?? {});
   const includeViteRuntime = Boolean(
     chunk.isEntry || moduleIds.some(id => id.includes('vite/preload-helper') || id.includes('vite/modulepreload-polyfill')),
   );

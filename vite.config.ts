@@ -7,14 +7,10 @@ import { fileURLToPath } from "node:url";
 import { API_VERSION, versionedApiUrl } from "./server/api-version.mjs";
 
 import { browserNotices, chunkBrowserNotices } from "./scripts/browser-notices.mjs";
+import { splitUiLocaleDataPlugin } from "./scripts/split-ui-locale-data.mjs";
 const rootDir = fileURLToPath(new URL("./", import.meta.url));
 const uiLocalesDir = path.join(rootDir, "src", "ui-locales");
-const uiExistingPath = path.join(uiLocalesDir, "existing.json");
-const uiPluralFormsPath = path.join(uiLocalesDir, "plural-forms.json");
-const nonEnglishLocalePattern = /^([a-z]{2})\.json$/;
 let thirdPartyNotices = "";
-let localeExistingData: Record<string, unknown> | null = null;
-let localePluralFormsData: Record<string, unknown> | null = null;
 const startupAssets = ['colour-scheme', 'interface-language', 'initial-shell'].map(name => {
   const source = readFileSync(new URL(`./public/assets/${name}.js`, import.meta.url), 'utf8');
   const hash = createHash('sha256').update(source).digest('hex').slice(0, 12);
@@ -31,31 +27,7 @@ export default defineConfig({
     generateBundle() {
       this.emitFile({type: "asset", fileName: "THIRD_PARTY_JAVASCRIPT_LICENSES.txt", source: thirdPartyNotices + "\n"});
     },
-  },{
-    name: "split-ui-locale-data",
-    buildStart() {
-      localeExistingData = null;
-      localePluralFormsData = null;
-    },
-    transform(code, id) {
-      const cleanId = id.split("?")[0];
-      if (path.dirname(cleanId) !== uiLocalesDir) return null;
-      const match = nonEnglishLocalePattern.exec(path.basename(cleanId));
-      if (!match || match[1] === "en") return null;
-      const language = match[1];
-      const existingData = localeExistingData ?? (localeExistingData = JSON.parse(readFileSync(uiExistingPath, "utf8")));
-      const pluralFormsData = localePluralFormsData ?? (localePluralFormsData = JSON.parse(readFileSync(uiPluralFormsPath, "utf8")));
-      this.addWatchFile(uiExistingPath);
-      this.addWatchFile(uiPluralFormsPath);
-      const jsonExpr = (value: unknown) => `JSON.parse(${JSON.stringify(JSON.stringify(value))})`;
-      const existingSlice = existingData[language];
-      const pluralSlice = pluralFormsData[language];
-      return {
-        code: `${code}\nexport const __uiExisting = ${existingSlice ? jsonExpr(existingSlice) : "{}"};\nexport const __uiPluralForms = ${pluralSlice ? jsonExpr(pluralSlice) : "{}"};\n`,
-        map: { mappings: "" },
-      };
-    },
-  },{
+  }, splitUiLocaleDataPlugin(uiLocalesDir), {
     name: 'api-contract-version',
     enforce: 'pre',
     load(id) {

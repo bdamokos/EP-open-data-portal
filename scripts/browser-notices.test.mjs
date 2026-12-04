@@ -52,7 +52,7 @@ test('per-chunk notices omit banners for pure-app chunks and scope Vite and PDF 
     assert.match(entryChunk, /Vite modulepreload polyfill/);
     assert(!entryChunk.includes('pdfjs-dist/'));
 
-    const preloadChunk = chunkBrowserNotices({isEntry: false, moduleIds: ['\0vite/preload-helper.js']}, root);
+    const preloadChunk = chunkBrowserNotices({isEntry: false, moduleIds: new Set(['\0vite/preload-helper.js'])}, root);
     assert.match(preloadChunk, /Vite modulepreload polyfill/);
     assert(!preloadChunk.includes('pdfjs-dist/'));
 
