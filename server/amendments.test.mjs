@@ -2304,3 +2304,28 @@ test('a fileless published list can read only its exact report comparison block 
   for(const item of pending){assert.equal(item.sourceFreshness.status,'pending');assert.equal(item.wordingRetained,true);}
   assert.equal(listDetailJobs(store,generation).filter(job=>!job.done).length,0);
 });
+
+test('downloadVotingXml sends Accept-Encoding, decodes gzip and br, and enforces 20 MiB on decompressed output',async t=>{
+  const https=(await import('node:https')).default,{Readable}=await import('node:stream'),{EventEmitter}=await import('node:events');
+  const {brotliCompressSync,gzipSync}=await import('node:zlib');
+  const {amendmentDownloads}=await import('./amendments-worker.mjs');
+  const xmlUrl='https://data.europarl.europa.eu/distribution/example/rcv.xml';
+  const sample='<PV.RollCallVoteResults Sitting.Date="2026-10-07"/>';
+  for(const [encoding,compress] of [['gzip',gzipSync],['br',brotliCompressSync]]){
+    let headers;
+    const response=Readable.from([compress(Buffer.from(sample,'utf8'))]);
+    response.statusCode=200;response.headers={'content-type':'application/xml','content-encoding':encoding};
+    t.mock.method(https,'get',(_url,options,resolve)=>{headers=options.headers;queueMicrotask(()=>resolve(response));return new EventEmitter();});
+    const decoded=await amendmentDownloads.downloadVotingXml(xmlUrl);
+    assert.equal(headers['Accept-Encoding'],'br, gzip, deflate');
+    assert.equal(decoded,sample);
+    t.mock.restoreAll();
+  }
+  const bomb=gzipSync(Buffer.alloc(20*1024*1024+1024,65));
+  assert(bomb.length<200_000,'compressed zip-bomb is small on the wire');
+  const response=Readable.from([bomb]);
+  response.statusCode=200;response.headers={'content-type':'application/xml','content-encoding':'gzip'};
+  t.mock.method(https,'get',(_url,_options,resolve)=>{queueMicrotask(()=>resolve(response));return new EventEmitter();});
+  await assert.rejects(amendmentDownloads.downloadVotingXml(xmlUrl),/exceeds 20 MiB/);
+  t.mock.restoreAll();
+});

@@ -1,4 +1,5 @@
 import https from 'node:https';
+import {createBrotliDecompress,createGunzip,createInflate} from 'node:zlib';
 import {createHash} from 'node:crypto';
 import {XMLParser,XMLValidator} from 'fast-xml-parser';
 import {boundedUpstream,upstreamResponseError} from './odp.mjs';
@@ -8,36 +9,90 @@ import {sourceEvidence} from './vote-source-reader.mjs';
 import {userAgent} from './user-agent.mjs';
 
 const MAX_BYTES=2*1024*1024;
+const MINUTES_CACHE_TTL_MS=15*60_000;
 const relative=value=>String(value?.id||value||'').replace(/^https?:\/\/data\.europarl\.europa\.eu\//,'');
 const normalized=value=>value.normalize('NFC').replace(/\s+/gu,' ').trim().toLocaleUpperCase('und');
 const parser=new XMLParser({preserveOrder:true,ignoreAttributes:false,parseTagValue:false,trimValues:false});
 const text=nodes=>(nodes||[]).map(node=>Object.entries(node).filter(([key])=>key!==':@').map(([key,value])=>key==='#text'?String(value):Array.isArray(value)?text(value):'').join('')).join('');
 const walk=function*(nodes){for(const node of nodes||[])for(const [key,value] of Object.entries(node))if(key!==':@'&&key!=='#text'){yield {tag:key,children:value,attributes:node[':@']||{}};if(Array.isArray(value))yield* walk(value);}};
 
+// Bounded in-memory cache for unchanged Minutes XML editions (no disk writes).
+export function createMinutesXmlCache({maxEntries=16,maxBytes=12*1024*1024,ttlMs=MINUTES_CACHE_TTL_MS}={}) {
+  const entries=new Map();
+  let totalBytes=0;
+  return {
+    get(key,now) {
+      const entry=entries.get(key);
+      if(!entry)return null;
+      if(now-entry.at>=ttlMs){entries.delete(key);totalBytes-=entry.bytes;return null;}
+      entries.delete(key);entries.set(key,entry);
+      return entry;
+    },
+    set(key,xml,fetchedAt,now) {
+      const bytes=Buffer.byteLength(xml);
+      if(bytes>maxBytes)return;
+      const previous=entries.get(key);
+      if(previous){entries.delete(key);totalBytes-=previous.bytes;}
+      entries.set(key,{xml,fetchedAt,at:now,bytes});totalBytes+=bytes;
+      while(entries.size>maxEntries||totalBytes>maxBytes){
+        const oldest=entries.keys().next().value;
+        totalBytes-=entries.get(oldest).bytes;
+        entries.delete(oldest);
+      }
+    },
+    clear(){entries.clear();totalBytes=0;},
+    get size(){return entries.size;},
+  };
+}
+const defaultMinutesCache=createMinutesXmlCache();
+
 function distribution(payload,date){
   const id='PV-10-'+date,rows=payload?.data;
   if(!Array.isArray(rows)||rows.length!==1||relative(rows[0].id)!=='eli/dl/doc/'+id||rows[0].document_date!==date)return null;
-  const files=(rows[0].is_realized_by||[]).filter(e=>relative(e.id)==='eli/dl/doc/'+id+'/en').flatMap(e=>e.is_embodied_by||[]).filter(m=>relative(m.id)==='eli/dl/doc/'+id+'/en/xml').map(m=>m.is_exemplified_by);
-  if(files.length!==1||typeof files[0]!=='string')return null;
+  const manifests=(rows[0].is_realized_by||[]).filter(e=>relative(e.id)==='eli/dl/doc/'+id+'/en').flatMap(e=>e.is_embodied_by||[]).filter(m=>relative(m.id)==='eli/dl/doc/'+id+'/en/xml');
+  if(manifests.length!==1||typeof manifests[0].is_exemplified_by!=='string')return null;
   try{
-    const url=new URL(files[0],'https://data.europarl.europa.eu/');
+    const url=new URL(manifests[0].is_exemplified_by,'https://data.europarl.europa.eu/');
     if(url.protocol!=='https:'||url.hostname!=='data.europarl.europa.eu'||url.port||url.username||url.password||url.search||url.hash||!/^\/distribution\/.+\.xml$/.test(url.pathname))return null;
-    return url.href;
+    return {url:url.href,edition:JSON.stringify([url.href,manifests[0].issued??null,manifests[0].byteSize??null])};
   }catch{return null;}
 }
 
 export async function downloadMinutesXml(url,{priority='interactive'}={}){
   const signal=requestSignal();
   return boundedUpstream(async admitted=>{
-    const response=await new Promise((resolve,reject)=>https.get(url,{headers:{Accept:'application/xml','User-Agent':userAgent('voting chairs')},signal:AbortSignal.any([AbortSignal.timeout(15_000),...(admitted?[admitted]:[])])},resolve).on('error',reject));
+    const response=await new Promise((resolve,reject)=>https.get(url,{headers:{Accept:'application/xml','Accept-Encoding':'br, gzip, deflate','User-Agent':userAgent('voting chairs')},signal:AbortSignal.any([AbortSignal.timeout(15_000),...(admitted?[admitted]:[])])},resolve).on('error',reject));
     const failure=upstreamResponseError(response,{source:'documents'});
     if(failure){response.resume();throw failure;}
     if(response.statusCode!==200||!/(?:xml|octet-stream)/i.test(response.headers['content-type']||'')){response.resume();throw new Error('Minutes XML unavailable.');}
-    const chunks=[];let bytes=0;
+    const encoding=String(response.headers?.['content-encoding']||'').trim().toLowerCase();
+    let decoder=null;
+    if(encoding&&encoding!=='identity'){
+      if(encoding==='br')decoder=createBrotliDecompress();
+      else if(encoding==='gzip'||encoding==='x-gzip')decoder=createGunzip();
+      else if(encoding==='deflate')decoder=createInflate();
+      else {response.resume();throw new Error(`Unsupported Minutes XML encoding (${encoding}).`);}
+    }
+    const chunks=[];let bytes=0,wireBytes=0;
+    let stream=response;
+    if(decoder){
+      response.on('data',chunk=>{wireBytes+=chunk.length;});
+      response.on('error',error=>decoder.destroy(error));
+      response.pipe(decoder);
+      stream=decoder;
+    }
     try{
-      for await(const chunk of response){bytes+=chunk.length;if(bytes>MAX_BYTES){response.destroy();throw new Error('Minutes XML exceeds the supported size.');}chunks.push(chunk);}
+      for await(const chunk of stream){
+        bytes+=chunk.length;
+        if(bytes>MAX_BYTES){if(decoder){response.unpipe(decoder);decoder.destroy();}response.destroy();throw new Error('Minutes XML exceeds the supported size.');}
+        chunks.push(chunk);
+      }
       return Buffer.concat(chunks).toString('utf8');
-    }catch(error){throw Object.assign(new Error(error.message,{cause:error}),{downloadedBytes:bytes});}
+    }catch(error){
+      if(decoder){response.unpipe(decoder);decoder.destroy();}
+      response.destroy();
+      throw Object.assign(new Error(error.message,{cause:error}),{downloadedBytes:Math.max(wireBytes,bytes)});
+    }
   },{source:'documents',priority,signal});
 }
 
@@ -86,27 +141,35 @@ export function extractVoteChairs(xml,chairPayload,date){
   return Object.fromEntries([...result].filter(([,id])=>id));
 }
 
-export async function collectVoteChairs(request,sittingId,{download=downloadMinutesXml,clock=Date.now,maxBytes=6*MAX_BYTES,priority='interactive'}={}){
+export async function collectVoteChairs(request,sittingId,{download=downloadMinutesXml,clock=Date.now,maxBytes=6*MAX_BYTES,priority='interactive',cache=download===downloadMinutesXml?defaultMinutesCache:null}={}){
   const date=sittingId.slice(7);let bytes=0;
   const unavailable=()=>({status:'unavailable',byResultDocument:{},sources:[],bytes});
   const parent=requestSignal(),signal=AbortSignal.any([AbortSignal.timeout(10_000),...(parent?[parent]:[])]);
   try{return await runWithRequestSignal(signal,async()=>{
     if(maxBytes<=0)return unavailable();
-    const options={priority,staleWhileRevalidate:true,ttl:15*60_000};
+    const options={priority,staleWhileRevalidate:true,ttl:MINUTES_CACHE_TTL_MS};
     const metadata=await request('/plenary-session-documents/PV-10-'+date,{},options);
     bytes+=Buffer.byteLength(JSON.stringify(metadata.payload));
     if(metadata.refreshError||bytes>Math.min(MAX_BYTES,maxBytes))return unavailable();
-    const url=distribution(metadata.payload,date);if(!url)return unavailable();
+    const dist=distribution(metadata.payload,date);if(!dist)return unavailable();
+    const {url,edition}=dist;
     const chairs=await request('/speeches',{'sitting-date':date,'activity-type':'MEETING_NAME_CHAIR','include-output':'xml_fragment',language:'en','sort-by':'numbering:asc',limit:100,offset:0},options);
     const chairBytes=Buffer.byteLength(JSON.stringify(chairs.payload));bytes+=chairBytes;
     if(chairs.refreshError||chairBytes>MAX_BYTES||bytes>=maxBytes)return unavailable();
-    let xml;
-    try{xml=await download(url,{priority});}catch(error){if(Number.isSafeInteger(error.downloadedBytes)&&error.downloadedBytes>0)bytes+=error.downloadedBytes;throw error;}
+    const cached=cache?.get(edition,clock());
+    let xml,fetchedAt;
+    if(cached){
+      xml=cached.xml;fetchedAt=cached.fetchedAt;
+    }else{
+      try{xml=await download(url,{priority});}catch(error){if(Number.isSafeInteger(error.downloadedBytes)&&error.downloadedBytes>0)bytes+=error.downloadedBytes;throw error;}
+      fetchedAt=new Date(clock()).toISOString();
+    }
     bytes+=Buffer.byteLength(xml);
     if(bytes>maxBytes)return unavailable();
     const byResultDocument=extractVoteChairs(xml,chairs.payload,date);
     if(!byResultDocument)return unavailable();
-    const source={url,fetchedAt:new Date(clock()).toISOString(),contentHash:createHash('sha256').update(xml).digest('hex'),stale:false,refreshInProgress:false,refreshError:null};
+    if(!cached)cache?.set(edition,xml,fetchedAt,clock());
+    const source={url,fetchedAt,contentHash:createHash('sha256').update(xml).digest('hex'),stale:false,refreshInProgress:false,refreshError:null};
     return {status:'observed',byResultDocument,sources:[sourceEvidence(metadata,metadata.payload),sourceEvidence(chairs,chairs.payload),source],bytes};
   });}catch(error){if(parent?.aborted)throw error;return unavailable();}
 }

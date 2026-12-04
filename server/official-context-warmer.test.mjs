@@ -5,7 +5,7 @@ import {mkdtempSync,rmSync,readdirSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {ActivityStore} from './activity-index-store.mjs';
-import {OfficialContextWarmer,contextReferences,CONTEXT_LANGUAGES} from './official-context-warmer.mjs';
+import {OfficialContextWarmer,contextReferences,CONTEXT_LANGUAGES,WARM_LANGUAGES,WARM_INTERVALS,nextWarmInterval} from './official-context-warmer.mjs';
 import {OfficialContextSources} from './official-context.mjs';
 import {hintOfficialContext,drainOfficialHints,acceptOfficialHints} from './official-context-hints.mjs';
 
@@ -13,21 +13,22 @@ test('discovery uses exact references across nested records without matching tit
   assert.deepEqual(contextReferences({links:['eli/dl/proc/2024-0001',{id:'https://data.europarl.europa.eu/eli/dl/proc/2024-0002'}],label:'2024/0001(COD)',title:'Housing reform'}),{ids:['2024-0001','2024-0002'],keys:['procedure:2024/0001(COD)']});
 });
 
-test('durable recent-first discovery schedules every language and resumes after restart',async t=>{
+test('durable recent-first discovery schedules default warm languages and resumes after restart',async t=>{
   const dir=mkdtempSync(path.join(os.tmpdir(),'official-warmer-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const now=Date.parse('2026-11-01T12:00Z'),store=new ActivityStore(dir,{clock:()=>now});t.after(()=>store.close());store.acquire();store.set('active',1);
   for(let n=1;n<=55;n++)store.putSource(1,'/questions/'+n,'document',{document_date:n<=5?'2024-09-01':'2026-10-01',label:'2024/'+String(n).padStart(4,'0')+'(COD)'},new Date(now).toISOString());
   const warmer=new OfficialContextWarmer(store,{clock:()=>now});warmer.initialize();warmer.discover();
-  assert.equal(store.db.prepare('SELECT count(*) n FROM official_context_jobs').get().n,50*24*3);
+  assert.deepEqual(WARM_LANGUAGES,['en']);
+  assert.equal(store.db.prepare('SELECT count(*) n FROM official_context_jobs').get().n,50*WARM_LANGUAGES.length*3);
   assert.equal(store.db.prepare("SELECT count(*) n FROM official_context_jobs WHERE date='2024-09-01'").get().n,0);
   const plan=store.db.prepare('EXPLAIN QUERY PLAN SELECT * FROM official_context_jobs INDEXED BY official_context_dispatch WHERE next_check<=? ORDER BY (next_check=0) DESC,date DESC,next_check,kind,value,language LIMIT 1').all(now);
   assert(!plan.some(row=>/TEMP B-TREE/.test(row.detail)));
   const restarted=new OfficialContextWarmer(store,{clock:()=>now});restarted.initialize();restarted.discover();
-  assert.equal(store.db.prepare('SELECT count(*) n FROM official_context_jobs').get().n,55*24*3);
+  assert.equal(store.db.prepare('SELECT count(*) n FROM official_context_jobs').get().n,55*WARM_LANGUAGES.length*3);
   assert.equal(CONTEXT_LANGUAGES.length,24);
 });
 
-test('warmer retries failed jobs and expands an exact mapping to every language',async t=>{
+test('warmer retries failed jobs and expands an exact mapping to default warm languages',async t=>{
   const dir=mkdtempSync(path.join(os.tmpdir(),'official-warmer-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
   let now=1000000;const store=new ActivityStore(dir,{clock:()=>now});t.after(()=>store.close());store.acquire();
   let fail=true;
@@ -36,7 +37,7 @@ test('warmer retries failed jobs and expands an exact mapping to every language'
   const worker={controller:new AbortController()};await warmer.step(worker);
   assert.equal(store.db.prepare('SELECT attempts FROM official_context_jobs').get().attempts,1);
   fail=false;now+=60001;store.acquire();await warmer.step(worker);
-  assert.equal(store.db.prepare("SELECT count(*) n FROM official_context_jobs WHERE kind!='mapping'").get().n,72);
+  assert.equal(store.db.prepare("SELECT count(*) n FROM official_context_jobs WHERE kind!='mapping'").get().n,WARM_LANGUAGES.length*3);
 });
 
 test('official source cache survives a new client and background reads reuse existing keys',async t=>{
@@ -161,7 +162,7 @@ test('discovery inside the step transaction enqueues procedures without nesting 
   const warmer=new OfficialContextWarmer(store,{clock:()=>now});warmer.initialize();
   // step() runs discover() inside one transaction, exactly as in production.
   store.transaction(()=>warmer.discover());
-  assert.equal(store.db.prepare('SELECT count(*) n FROM official_context_jobs').get().n,24*3);
+  assert.equal(store.db.prepare('SELECT count(*) n FROM official_context_jobs').get().n,WARM_LANGUAGES.length*3);
   assert(store.get('officialContextCursor'),'the discovery cursor commits');
 });
 
@@ -178,5 +179,80 @@ test('topic collection reads OEIL past the warmer daily cap and counts no reques
   assert(await collectTopicProcedure(worker,{sources}));assert.equal(fetched,1);assert.equal(worker.requests,0,'the writer wrapper, not the collector, counts the HTTP start');
   assert(JSON.parse(store.db.prepare('SELECT body FROM topic_procedure_pages').get().body).subjects.length);assert.equal(store.db.prepare('SELECT COUNT(*) n FROM topic_procedure_attempts').get().n,0);
   assert.equal(store.get('officialContextOrigin:https://oeil.europarl.europa.eu').count,1,'collector reads do not use the warmer allowance');
+});
+
+test('initialize prunes legacy non-default language jobs while preserving default and url jobs',t=>{
+  const dir=mkdtempSync(path.join(os.tmpdir(),'official-prune-langs-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const now=Date.parse('2026-11-01T12:00Z'),store=new ActivityStore(dir,{clock:()=>now});t.after(()=>store.close());store.acquire();
+  const first=new OfficialContextWarmer(store,{clock:()=>now});first.initialize();
+  for(const lang of ['en','fr','hu','de'])first.enqueue('context','2024/0001(COD)',lang,'2026-10-01');
+  for(const lang of ['en','pl'])first.enqueue('reference','celex:32016R0679',lang,'2026-10-01');
+  first.enqueue('url','https://oeil.europarl.europa.eu/oeil/en/document-summary?id=1','','2026-10-01');
+  const restarted=new OfficialContextWarmer(store,{clock:()=>now});restarted.initialize();
+  const rows=store.db.prepare('SELECT kind,value,language FROM official_context_jobs ORDER BY kind,language').all().map(row=>({...row}));
+  assert.deepEqual(rows,[
+    {kind:'context',value:'2024/0001(COD)',language:'en'},
+    {kind:'reference',value:'celex:32016R0679',language:'en'},
+    {kind:'url',value:'https://oeil.europarl.europa.eu/oeil/en/document-summary?id=1',language:''},
+  ]);
+});
+
+test('warmer batches mapping and reference SPARQL lookups instead of single-item calls',async t=>{
+  const dir=mkdtempSync(path.join(os.tmpdir(),'official-batch-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const now=Date.parse('2026-11-01T12:00Z'),store=new ActivityStore(dir,{clock:()=>now});t.after(()=>store.close());store.acquire();
+  const mappingCalls=[],referenceCalls=[];
+  const warmer=new OfficialContextWarmer(store,{
+    clock:()=>now,
+    catalog:{
+      known:async()=>new Map(),
+      load:async ids=>{mappingCalls.push(ids.length);return new Map(ids.map(id=>[id,{state:'mapped',reference:null}]));},
+    },
+    references:{
+      query:async({keys})=>{
+        referenceCalls.push(keys.length);
+        return {references:keys.map(key=>key==='celex:32024R0005'?{key,status:'unavailable'}:{key,status:'found',date:'2024-05-01'})};
+      },
+    },
+  });
+  warmer.initialize();
+  for(let i=1;i<=55;i++)warmer.enqueue('mapping','2024-'+String(i).padStart(4,'0'),'en','2026-10-01');
+  const worker={controller:new AbortController()};
+  await warmer.step(worker);await warmer.step(worker);
+  assert.deepEqual(mappingCalls,[50,5],'55 mapping jobs batch into 50 + 5');
+  assert.equal(store.db.prepare("SELECT count(*) n FROM official_context_jobs WHERE kind='mapping' AND next_check>?").get(now).n,55);
+
+  store.db.exec('DELETE FROM official_context_jobs');
+  for(let i=1;i<=45;i++)warmer.enqueue('reference','celex:32024R'+String(i).padStart(4,'0'),'en','2026-10-01');
+  await warmer.step(worker);await warmer.step(worker);
+  assert.deepEqual(referenceCalls,[40,5],'45 reference jobs batch into 40 + 5');
+  assert.equal(store.db.prepare("SELECT attempts FROM official_context_jobs WHERE kind='reference' AND value='celex:32024R0005'").get().attempts,1,'unavailable item backs off individually');
+  assert.equal(store.db.prepare("SELECT count(*) n FROM official_context_jobs WHERE kind='reference' AND attempts=0 AND next_check>?").get(now).n,44,'other items in the batch succeed');
+});
+
+test('warmer decays settled historical procedures to 180d while keeping active procedures at 7d',async t=>{
+  const dir=mkdtempSync(path.join(os.tmpdir(),'official-settled-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const now=Date.parse('2026-11-01T12:00Z'),store=new ActivityStore(dir,{clock:()=>now});t.after(()=>store.close());store.acquire();
+  assert.equal(nextWarmInterval({kind:'events',date:'2026-10-20',status:'Awaiting committee decision',lastActivity:'2026-10-20',now}),WARM_INTERVALS.active);
+  assert.equal(nextWarmInterval({kind:'events',date:'2024-05-01',status:'Procedure completed',lastActivity:'2024-05-01',now}),WARM_INTERVALS.settled);
+  assert.equal(nextWarmInterval({kind:'events',date:'2026-10-20',status:'Procedure completed',lastActivity:'2026-10-20',now}),WARM_INTERVALS.quiet);
+  assert.equal(nextWarmInterval({kind:'events',date:'2023-01-10',publishedInOj:true,lastActivity:'2023-01-10',now}),WARM_INTERVALS.settled);
+
+  const warmer=new OfficialContextWarmer(store,{
+    clock:()=>now,
+    progress:{
+      query:async({reference})=>reference==='2021/0106(COD)'
+        ?{status:null,events:[{date:'2024-07-12',types:[{code:'PUB_OJ'}]}]}
+        :{status:{label:'Awaiting committee decision'},events:[{date:'2026-10-25',types:[]}]},
+    },
+  });
+  warmer.initialize();
+  warmer.enqueue('events','2021/0106(COD)','en','2024-07-12');
+  warmer.enqueue('events','2026/0010(COD)','en','2026-10-25');
+  const worker={controller:new AbortController()};
+  await warmer.step(worker);await warmer.step(worker);
+  const settled=store.db.prepare("SELECT next_check FROM official_context_jobs WHERE kind='events' AND value='2021/0106(COD)'").get().next_check;
+  const active=store.db.prepare("SELECT next_check FROM official_context_jobs WHERE kind='events' AND value='2026/0010(COD)'").get().next_check;
+  assert.equal(settled-now,WARM_INTERVALS.settled,'historical OJ-published procedure decays to 180d');
+  assert.equal(active-now,WARM_INTERVALS.active,'active recent procedure stays at 7d');
 });
 
