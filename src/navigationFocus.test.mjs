@@ -66,7 +66,7 @@ async function harness(t,query='',delay=false,delayedModule=false,brokenGroup=fa
   });
   const loaderOptions={configFile:false,server:{middlewareMode:true,hmr:false,ws:false,watch:null},optimizeDeps:{noDiscovery:true},oxc:{jsx:{runtime:'automatic'}}};
   loadModule=await navigationLoader(loaderOptions);
-  const {default:App}=await loadModule('/src/App.tsx');
+  const {default:App}=(await loadModule('/src/MemberDetail.tsx'),await loadModule('/src/App.tsx'));
   const {createRoot}=await import('react-dom/client');
   const container=document.createElement('div');document.body.append(container);installRetryClock(t);root=createRoot(container,{onCaughtError:()=>{}});
   await act(async()=>root.render(createElement(App)));

@@ -115,9 +115,15 @@ test('production JavaScript retains full notices for every bundled dependency', 
   const manifest = JSON.parse(result.output.find(file => file.fileName === '.vite/manifest.json').source);
   const emitted = new Set(Object.values(manifest).map(entry => entry.file));
   for (const chunk of chunks) assert(emitted.has(chunk.fileName), `chunk missing from immutable-asset manifest: ${chunk.fileName}`);
-  const secondary = ['Topics', 'GroupVoices', 'Hemicycle', 'Legislation', 'QuestionTopics', 'OutsideVoices', 'Saved', 'Amendments', 'MemberVotes', 'MemberVoteRecord', 'DocumentContextReader', 'MemberMotionReader', 'DossierVoteText', 'ReadPage'].map(name => `src/${name}.tsx`);
+  const secondary = ['Topics', 'GroupVoices', 'Hemicycle', 'Legislation', 'QuestionTopics', 'OutsideVoices', 'Saved', 'Amendments', 'MemberVotes', 'MemberVoteRecord', 'DocumentContextReader', 'MemberMotionReader', 'DossierVoteText', 'ReadPage', 'MemberDetail', 'TextSearch'].map(name => `src/${name}.tsx`);
+  // These sit behind another lazy view or shared chunk, so index.html need not import them itself.
+  const nested = ['src/DossierVoteText.tsx', 'src/MemberMotionReader.tsx', 'node_modules/pdfjs-dist/build/pdf.mjs'];
   const dynamic = manifest['index.html'].dynamicImports;
-  assert.deepEqual(dynamic.filter(key=>!key.startsWith('src/ui-locales/')).sort(), [...secondary,'node_modules/pdfjs-dist/build/pdf.mjs'].sort());
+  // TextSearch is shared by several lazy views, so its chunk is keyed by name rather than source path.
+  const textSearchKeys = dynamic.filter(key => /^_TextSearch-[\w-]+\.js$/.test(key));
+  assert.equal(textSearchKeys.length, 1, 'the header search must load through one lazy TextSearch chunk');
+  assert.deepEqual(dynamic.filter(key=>!key.startsWith('src/ui-locales/') && !textSearchKeys.includes(key)).sort(), secondary.filter(key => key !== 'src/TextSearch.tsx' && !nested.includes(key)).sort());
+  for (const key of nested) assert(Object.values(manifest).some(entry => entry.dynamicImports?.includes(key)), `${key} must retain a lazy boundary`);
   const languages='bg cs da de el es et fi fr ga hr hu it lt lv mt nl pl pt ro sk sl sv'.split(' ');
 
   // Shared runtime chunks may own nested dynamic imports; the vote text and PDF
@@ -132,12 +138,13 @@ test('production JavaScript retains full notices for every bundled dependency', 
   visit('index.html');
   const localeImports=[...new Set([...initial].flatMap(key=>manifest[key].dynamicImports??[]))].filter(key=>key.startsWith('src/ui-locales/'));
   assert.deepEqual(localeImports.sort(),languages.map(language=>`src/ui-locales/${language}.json`).sort());
-  for (const key of [...secondary,...languages.map(language=>`src/ui-locales/${language}.json`)]) assert(!initial.has(key), `${key} was pulled into the initial load`);
+  for (const key of [...secondary,...textSearchKeys,...nested,...languages.map(language=>`src/ui-locales/${language}.json`)]) assert(!initial.has(key), `${key} was pulled into the initial load`);
   const initialFiles = new Set([...initial].map(key => manifest[key].file));
   const initialSources = chunks.filter(chunk => initialFiles.has(chunk.fileName)).flatMap(chunk => chunk.map.sources);
-  for (const name of ['Saved.tsx', 'Amendments.tsx', 'MemberVotes.tsx', 'DocumentContextReader.tsx', 'MemberMotionReader.tsx', 'DossierVoteText.tsx', 'MotionAmendments.tsx', 'europeMap.ts', 'worldMap.ts', 'PlacesMap.tsx', 'Topics.tsx', 'TopicTrends.tsx', 'pdf.mjs', 'plural-forms.json', 'existing.json', 'uiCatalogues.mjs']) {
+  for (const name of ['Saved.tsx', 'Amendments.tsx', 'MemberVotes.tsx', 'DocumentContextReader.tsx', 'MemberMotionReader.tsx', 'DossierVoteText.tsx', 'MotionAmendments.tsx', 'europeMap.ts', 'worldMap.ts', 'PlacesMap.tsx', 'Topics.tsx', 'TopicTrends.tsx', 'pdf.mjs', 'plural-forms.json', 'existing.json', 'uiCatalogues.mjs', 'TextSearch.tsx', 'MemberDetail.tsx', 'InsightReaders.tsx', 'InsightCharts.tsx', 'SpeechInterventions.tsx']) {
     assert(!initialSources.some(source => source.endsWith('/' + name)), `${name} remains eager through another export`);
   }
+  assert(!initialSources.some(source => source.includes('node_modules/fast-xml-parser/')), 'the browser must read XML natively, not bundle fast-xml-parser');
 
   // Verify each lazy locale chunk carries only its own existing & plural-forms slices.
   const huChunk = chunks.find(chunk => chunk.fileName === manifest['src/ui-locales/hu.json'].file);

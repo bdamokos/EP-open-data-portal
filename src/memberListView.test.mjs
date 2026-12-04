@@ -36,7 +36,7 @@ async function harness(t,{width,query='lang=en',source=directory()}) {
     unexpected.push(url.href);throw Error('Unexpected fixture request: '+url.href);
   });
   loadModule=await freshLoader({configFile:false,server:{middlewareMode:true,hmr:false,ws:false,watch:null},optimizeDeps:{noDiscovery:true},oxc:{jsx:{runtime:'automatic'}}});
-  const {default:App}=await loadModule('/src/App.tsx'),{createRoot}=await import('react-dom/client');
+  const {default:App}=(await loadModule('/src/MemberDetail.tsx'),await loadModule('/src/App.tsx')),{createRoot}=await import('react-dom/client');
   const container=document.createElement('div');document.body.append(container);root=createRoot(container);
   await act(async()=>root.render(createElement(App)));await viewReady(container);
   const click=node=>act(async()=>{assert(node,'Missing control');node.dispatchEvent(new window.MouseEvent('click',{bubbles:true}));});

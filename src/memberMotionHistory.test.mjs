@@ -81,7 +81,7 @@ async function harness(t,selection=query({}),{context=contextResponse,motions=mo
   unexpected.push(url.href);throw Error('Unexpected fixture request '+url.href);
  });
  loadModule=await freshLoader({configFile:false,server:{middlewareMode:true,hmr:false,ws:false,watch:null},optimizeDeps:{noDiscovery:true},oxc:{jsx:{runtime:'automatic'}}});
- const {default:App}=await loadModule('/src/App.tsx'),{useData}=await loadModule('/src/data.ts'),{createRoot}=await import('react-dom/client');
+ const {default:App}=(await loadModule('/src/MemberDetail.tsx'),await loadModule('/src/App.tsx')),{useData}=await loadModule('/src/data.ts'),{createRoot}=await import('react-dom/client');
  const WarmCache=({route})=>{const state=useData(route);return createElement('span',{hidden:true,'data-motion-cache-ready':Boolean(state.data&&!state.loading&&!state.error)});};
  const container=document.createElement('div');document.body.append(container);root=createRoot(container);let warmRoutes=[];
  const draw=()=>root.render(createElement(Fragment,null,createElement(App,{key:'app'}),...warmRoutes.map(route=>createElement(WarmCache,{key:route,route}))));

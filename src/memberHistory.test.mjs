@@ -44,7 +44,7 @@ async function harness(t,query='lang=en&'+selection+'&role=member',sourceDirecto
     unexpected.push(url.href);throw Error('Unexpected fixture request: '+url.href);
   });
   loadModule=await freshLoader({configFile:false,server:{middlewareMode:true,hmr:false,ws:false,watch:null},optimizeDeps:{noDiscovery:true},oxc:{jsx:{runtime:'automatic'}}});
-  const {default:App}=await loadModule('/src/App.tsx'),{createRoot}=await import('react-dom/client');
+  const {default:App}=(await loadModule('/src/MemberDetail.tsx'),await loadModule('/src/App.tsx')),{createRoot}=await import('react-dom/client');
   const container=document.createElement('div');document.body.append(container);root=createRoot(container);
   await act(async()=>root.render(createElement(App)));await viewReady(container);
   const select=(node,value)=>act(async()=>{assert(node,'Missing select');node.value=value;node.dispatchEvent(new window.Event('change',{bubbles:true}));});

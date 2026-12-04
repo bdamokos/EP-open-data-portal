@@ -38,7 +38,7 @@ async function harness(t,query) {
     assert.fail('Unexpected public API fixture request: '+url.href);
   });
   load=await freshLoader({configFile:false,server:{middlewareMode:true,hmr:false,ws:false,watch:null},optimizeDeps:{noDiscovery:true},oxc:{jsx:{runtime:'automatic'}}});
-  const {default:App}=await load('/src/App.tsx');
+  const {default:App}=(await load('/src/MemberDetail.tsx'),await load('/src/App.tsx'));
   const {createRoot}=await import('react-dom/client');
   const container=document.createElement('div');document.body.append(container);root=createRoot(container);
   await act(async()=>root.render(createElement(App)));

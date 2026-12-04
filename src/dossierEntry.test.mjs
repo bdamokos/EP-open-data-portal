@@ -42,7 +42,7 @@ async function harness(t,url,respond) {
     return Response.json({error:{message:'This source is unavailable.'}},{status:404});
   });
   load=await freshLoader({configFile:false,server:{middlewareMode:true,hmr:false,ws:false,watch:null},optimizeDeps:{noDiscovery:true},oxc:{jsx:{runtime:'automatic'}}});
-  const {default:App}=await load('/src/App.tsx'),{createRoot}=await import('react-dom/client');
+  const {default:App}=(await load('/src/MemberDetail.tsx'),await load('/src/App.tsx')),{createRoot}=await import('react-dom/client');
   const container=document.createElement('div');document.body.append(container);root=createRoot(container);await act(async()=>root.render(createElement(App)));await viewReady(container);
   const frames=()=>act(async()=>new Promise(resolve=>window.requestAnimationFrame(()=>window.requestAnimationFrame(()=>window.requestAnimationFrame(resolve)))));
   const click=async node=>{assert(node,'Missing control');await act(async()=>{node.focus();node.click();});await viewReady(container);await frames();};
