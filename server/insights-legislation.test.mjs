@@ -34,6 +34,7 @@ test('weekly agendas retain each exact sitting, source and unavailable day witho
   assert(result.topics.some(t=>t.sittingId==='MTG-PL-2026-10-07'));
   assert(result.topics.some(t=>t.sittingId==='MTG-PL-2026-10-08'));
   assert(result.topics.every(t=>t.id.startsWith(t.sittingId+'-')));
+  assert(result.topics.every(t=>Object.keys(t.titles).every(code=>code==='en')&&!('relationship' in t.evidence)&&(t.deadlines||[]).every(d=>Object.keys(d.labels).every(code=>code==='en'))),'listed topics keep the requested language and English titles and omit the shared scheduling path');
   assert.deepEqual(calls,['/meetings','/meetings','/meetings',...nodes.slice(0,3).map(s=>'/meetings/'+s.activity_id+'/foreseen-activities')]);
   assert(result.coverage.sources.some(s=>s.apiUrl.includes('2026-10-08')));
   assert.equal((await service.query(q('week=2026-10-05'))).topics.length,result.topics.length);
@@ -127,6 +128,7 @@ test('read-only service uses exact parent/child speech join, bounded requests an
     const clock=()=>Date.parse('2026-10-14T09:30:00Z');const service=new LegislationInsights(store,{request:yearCatalogue(request),clock,loadMetadata:async()=>metadata});store.db.exec('PRAGMA query_only=ON');
     const q=s=>insightQuery(new URLSearchParams(s),{kind:'legislation',now:clock()});
     const result=await service.query(q('sitting=MTG-PL-2026-10-07&topic=MTG-PL-2026-10-07-OJ-ITM-D-69'));
+    assert.deepEqual([result.topics,result.sittings],[[],[]],'a selected topic returns its detail without the lists the reader already holds');assert(result.detail.evidence.relationship&&Object.keys(result.detail.titles).every(code=>code==='en'));
     assert.equal(result.detail.speeches.length,1);assert.equal(result.detail.speeches[0].sourceId,s.activity_id);assert.equal(result.detail.speeches[0].people[0].id,'257043');assert.equal(result.detail.coverage.speechAssociations.exactChildReferences,70);
     assert.equal(result.detail.coverage.speechAssociations.childrenWithoutSavedContributionRows,69);assert.equal(result.coverage.indexComplete,false);
     assert.deepEqual(result.detail.people.find(p=>p.id==='257043').demographics,{country:'Unknown',group:'Unknown',gender:'Unknown',age:'Unknown'});

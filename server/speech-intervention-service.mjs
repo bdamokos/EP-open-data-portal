@@ -8,8 +8,9 @@ import {retainedSpeechData,retainedSpeechMetadata,retainedSpeechPage} from './co
 
 const source=record=>({url:record.url,fetchedAt:new Date(record.fetchedAt).toISOString(),stale:Boolean(record.stale)});
 const validId=id=>/^MTG-PL-\d{4}-\d{2}-\d{2}-[A-Z0-9-]+$/.test(id||'');
-// Covers the statistics and speech-context responses.
-export const SPEECH_STATISTICS_VERSION=2;
+// Covers the statistics and speech-context responses. A statistics page lists only
+// the items and sources it added; counts and coverage describe every page so far.
+export const SPEECH_STATISTICS_VERSION=3;
 export const INTERVENTION_LIMITS=Object.freeze({memberPage:50,memberPages:20,sittingPage:500,sittingPages:4,selections:8,cacheMs:30*60_000});
 
 export class SpeechInterventions {
@@ -94,12 +95,14 @@ export class SpeechInterventions {
     if(!state){
       // A browser can outlive this bounded selection cache. Restart its walk from the public source cache.
       if(page>0){page=0;restarted=true;}
-      state={at:this.clock(),page:-1,rows:new Map(),summaries:new Map(),sources:[],issues:new Set(),total:null,ended:false,pending:null};this.members.set(key,state);while(this.members.size>INTERVENTION_LIMITS.selections)this.members.delete(this.members.keys().next().value);
+      state={at:this.clock(),page:-1,rows:new Map(),summaries:new Map(),sources:[],issues:new Set(),total:null,ended:false,pending:null,ranges:[]};this.members.set(key,state);while(this.members.size>INTERVENTION_LIMITS.selections)this.members.delete(this.members.keys().next().value);
     }
     if(state.pending)try {await waitForRequest(state.pending);}catch(error){if(error.code==='corpus_changed')return this.restartMember(id,key,state);throw error;}
     if(page>state.page+1)throw new HttpError(400,'invalid_page','Load the preceding statistics page first.');
     if(!state.ended&&page>state.page) {
       const job=sharedRequest(async()=>{
+        const previous=state.ranges[page-1],startRows=previous?previous[1]:0,startSources=previous?previous[3]:0;
+        const close=()=>{state.ranges[page]=[startRows,state.rows.size,startSources,state.sources.length];};
         let saved=null;
         if(state.corpusMode!==false&&this.readCorpusPage) {
           saved=await this.readCorpusPage({member:key,kinds:['PLENARY_DEBATE_SPEECH','PLENARY_DEBATE_WRITTEN_STATEMENT'],metadataOnly:true,descending:true,limit:INTERVENTION_LIMITS.memberPage,offset:page*INTERVENTION_LIMITS.memberPage,expectedRevision:state.corpusRevision});
@@ -123,7 +126,7 @@ export class SpeechInterventions {
           if(error.code!=='odp_no_content')throw error;
           state.issues.add('source-unavailable');state.ended=true;state.page=page;
           if(error.source)state.sources.push({...source(error.source),httpStatus:204});
-          return;
+          close();return;
         }
         requestSignal()?.throwIfAborted();
         state.sources.push(...(record.sources||[source(record)]));const total=record.payload.meta?.total;
@@ -136,17 +139,19 @@ export class SpeechInterventions {
         }
         if(hitIds&&[...hitIds].some(id=>!state.rows.has(id)))state.issues.add('missing-hit');
         state.page=page;state.ended=saved?saved.nextOffset===null||saved.truncated:(record.payload.data?.length||0)<INTERVENTION_LIMITS.memberPage||state.total!==null&&(page+1)*INTERVENTION_LIMITS.memberPage>=state.total;
+        close();
       }).finally(()=>{if(state.pending===job)state.pending=null;});state.pending=job;
       try {await waitForRequest(job);}catch(error){if(error.code==='corpus_changed')return this.restartMember(id,key,state);throw error;}
     }
     const rows=[...state.rows.values()],metadata=rows.map(row=>state.summaries.get(row.activity_id)?.intervention||interventionMetadata(row)),count=type=>metadata.filter(m=>m.type===type).length;
     const groupOrations=metadata.filter(m=>m.onBehalfOf.some(g=>g.politicalGroup));
+    const range=state.ranges[page],pageRange=range?[range[0],range[1]]:[rows.length,rows.length],sourceRange=range?[range[2],range[3]]:[state.sources.length,state.sources.length];
     const sourceComplete=state.ended&&state.issues.size===0&&state.rows.size===state.total;
     const classificationsComplete=(metadata.length>0||sourceComplete)&&(!state.corpusMode||sourceComplete)&&!metadata.some(m=>['unclassified','blue-card'].includes(m.type));
     const observed=value=>(value>0||classificationsComplete)?value:null;
-    return {memberId:key,restarted,availability:state.availability||sourceAvailability({sourceKey:'speech-metadata',family:'speeches',start:'2024-07-16',end:brusselsDay(this.clock()),limited:true,route:'public-api',observedRecords:rows.length,checkedAt:state.sources.map(source=>source.fetchedAt).filter(Boolean).sort().at(-1)}),items:rows.map(row=>state.summaries.get(row.activity_id)||speechSummary(row)),counts:{groupOrations:state.corpusMode||state.issues.has('source-unavailable')?observed(groupOrations.length):groupOrations.length,blueQuestions:observed(count('blue-card-question')+count('blue-card-intervention')),blueAnswers:observed(count('blue-card-answer')),blueReactions:observed(count('blue-card-reaction')),catchTheEye:count('catch-the-eye')||null},groups:[...new Set(groupOrations.flatMap(m=>m.onBehalfOf.filter(g=>g.politicalGroup).map(g=>g.id)))].map(id=>({id,label:groupLabelsFrom(metadata,id),count:groupOrations.filter(m=>m.onBehalfOf.some(g=>g.id===id)).length})),
+    return {memberId:key,restarted,availability:state.availability||sourceAvailability({sourceKey:'speech-metadata',family:'speeches',start:'2024-07-16',end:brusselsDay(this.clock()),limited:true,route:'public-api',observedRecords:rows.length,checkedAt:state.sources.map(source=>source.fetchedAt).filter(Boolean).sort().at(-1)}),items:rows.slice(...pageRange.slice(0,2)).map(row=>state.summaries.get(row.activity_id)||speechSummary(row)),counts:{groupOrations:state.corpusMode||state.issues.has('source-unavailable')?observed(groupOrations.length):groupOrations.length,blueQuestions:observed(count('blue-card-question')+count('blue-card-intervention')),blueAnswers:observed(count('blue-card-answer')),blueReactions:observed(count('blue-card-reaction')),catchTheEye:count('catch-the-eye')||null},groups:[...new Set(groupOrations.flatMap(m=>m.onBehalfOf.filter(g=>g.politicalGroup).map(g=>g.id)))].map(id=>({id,label:groupLabelsFrom(metadata,id),count:groupOrations.filter(m=>m.onBehalfOf.some(g=>g.id===id)).length})),
       coverage:{complete:sourceComplete&&classificationsComplete,available:state.rows.size,total:state.total,headers:metadata.filter(m=>m.headerAvailable).length,unclassified:count('unclassified')+count('blue-card'),issues:[...state.issues],latestDataDate:state.latestDataDate||null},
-      nextPage:!state.ended&&state.page+1<INTERVENTION_LIMITS.memberPages?state.page+1:null,sources:state.sources};
+      nextPage:page<state.page?page+1:!state.ended&&state.page+1<INTERVENTION_LIMITS.memberPages?state.page+1:null,sources:state.sources.slice(...sourceRange)};
   }
   async restartMember(id,key,state) {
     if(this.members.get(key)===state)this.members.delete(key);

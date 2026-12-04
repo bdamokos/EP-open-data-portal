@@ -14,7 +14,10 @@ import {countryIdentity} from './topic-country-identity.mjs';
 import {languagePreference} from './language-order.mjs';
 import {HttpError} from './http-utils.mjs';
 import {RECORD_TOPICS_VERSION,validTopicKey} from './record-topics.mjs';
-export const TOPICS_VERSION=25;
+// An absent count reads as zero; the client defaults it (see placeValue).
+const sparsePoint=point=>Object.fromEntries(Object.entries(point).filter(([key,value])=>!(value===0&&/^(?:debate|document|question|speech|vote|questionHome|questionElsewhere|questionUnknown)$/.test(key))));
+
+export const TOPICS_VERSION=26;
 export const topicKinds=['debate','document','question','speech','vote'];
 export const quarter=date=>date.slice(0,4)+'-Q'+Math.ceil(Number(date.slice(5,7))/3);
 export function topicPeriods(now=Date.now()){
@@ -175,7 +178,7 @@ export class RecordTopics{
  for(const item of summary.values())if(item.role==='place')for(const s of item.series)Object.assign(s,{questionHome:0,questionElsewhere:0,questionUnknown:0});
  for(const r of this.db.prepare("SELECT key,substr(date,1,4)||'-Q'||CAST((CAST(substr(date,6,2) AS INTEGER)+2)/3 AS INTEGER) period,askers,COUNT(*) n FROM record_topic_question_places WHERE generation=? AND date>='2024-07-16' AND date<=?"+(askers==='all'?'':" AND askers IN (SELECT value FROM json_each(?))")+' GROUP BY key,period,askers').iterate(generation,bound,...(askers==='all'?[]:[JSON.stringify(askers==='not-home'?['elsewhere','unknown']:[askers])]))){const s=summary.get(r.key)?.series.find(s=>s.period===r.period);if(s)s['question'+r.askers[0].toUpperCase()+r.askers.slice(1)]=r.n;}
  const items=[...summary.values()].sort((a,b)=>b.total-a.total||a.key.localeCompare(b.key));
- if(view==='overview')return {ready:true,coverage,...extras,periods,items:items.filter(c=>c.role===role).map(({key,label,labelLanguage,labelSource,id,iso3,deprecated,total,counts,series,groupsTotal})=>({key,label,labelLanguage,...(labelSource?{labelSource}:{}),...(id?{id,iso3,...(deprecated?{deprecated:true}:{})}:{}),total,groupsTotal,counts,series}))};
+ if(view==='overview')return {ready:true,coverage,...extras,periods,items:items.filter(c=>c.role===role).map(({key,label,labelLanguage,labelSource,id,iso3,deprecated,total,counts,series,groupsTotal})=>({key,label,labelLanguage,...(labelSource?{labelSource}:{}),...(id?{id,iso3,...(deprecated?{deprecated:true}:{})}:{}),total,groupsTotal,counts,series:series.map(sparsePoint)}))};
  const text=params.get('q')||'';if(text.length>120)throw new HttpError(400,'invalid_query','Use a shorter search.');const q=fold(text),limits={topic:0,keyword:0,place:0};return {ready:true,results:items.filter(c=>(!q?c.role==='topic':(fold(c.label).includes(q)||c.englishFold.includes(q)))&&limits[c.role]++<8).map(({key,role,label,labelLanguage,labelSource,id,iso3,deprecated,total,counts})=>({key,role,label,labelLanguage,...(labelSource?{labelSource}:{}),...(id?{id,iso3,...(deprecated?{deprecated:true}:{})}:{}),total,counts}))};
  }
  const concept=this.concept(key,language);if(concept?.role==='hidden')throw new HttpError(400,'invalid_topic','Choose a topic.');

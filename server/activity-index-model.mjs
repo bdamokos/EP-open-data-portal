@@ -143,8 +143,16 @@ export function speechRows(activity, fetchedAt) {
   return ids(participation).map(mepId => ({ mepId, id: activity.activity_id, sourceId: activity.activity_id, term: 10, category: 'plenary-contributions', categoryLabel: CATEGORIES['plenary-contributions'], recordKind: 'speech', speechKind: tail(activity.had_activity_type), date: activity.activity_date, start: activity.activity_start_date || null, end: activity.activity_end_date || null, titles: activity.activity_label || {}, reference: doc.number || activity.activity_id, files: [], originalLanguages: array(doc.originalLanguage), ...speechWebsite(doc),
     provenance: evidence('/speeches/'+activity.activity_id, fetchedAt, 'speech.had_participation → person', 'SPEAKER', activity.acquisition ? { acquisition: activity.acquisition, websiteSource: activity.website?.url } : {}) }));
 }
+// Titles keep the requested language, the English fallback and the resolved one;
+// file links keep the language the reader shows (see PublicationFiles).
+export function titleSubset(titles, language, resolved) {
+  const keep = new Set([language, 'en', resolved].filter(Boolean));
+  return Object.fromEntries(Object.entries(titles || {}).filter(([code]) => keep.has(code)));
+}
 export function localize(row, language) {
   const code = languagePreference(Object.keys(row.titles).filter(code=>row.titles[code]?.trim()),language)[0], titleLanguage=code||null;
-  return { ...row, id: `${row.category}:${row.sourceId}`, title: code!==undefined ? sourceTitle(row.titles[code]) : row.reference, titleLanguage, requestedLanguage: language, availableFileLanguages: [...new Set(row.files.map(f => f.language).filter(Boolean))],
+  const shown = languagePreference(row.files.map(f => f.language || 'und'), language)[0];
+  return { ...row, titles: titleSubset(row.titles, language, titleLanguage), files: row.files.filter(f => (f.language || 'und') === shown),
+    id: `${row.category}:${row.sourceId}`, title: code!==undefined ? sourceTitle(row.titles[code]) : row.reference, titleLanguage, requestedLanguage: language, availableFileLanguages: [...new Set(row.files.map(f => f.language).filter(Boolean))],
     transcriptPath: row.recordKind === 'speech' ? `../speech/${row.sourceId}?lang=${language}` : null };
 }

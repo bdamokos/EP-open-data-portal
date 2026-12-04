@@ -7,7 +7,7 @@ import path from 'node:path';
 import { activitySourceId } from './activity-links.mjs';
 import { ActivityStore } from './activity-index-store.mjs';
 import { ActivityWorker, feedDocuments } from './activity-index-worker.mjs';
-import { CATEGORY_GROUPS, CATEGORIES, documentRows, projectDocument, projectProcedure, speechRows } from './activity-index-model.mjs';
+import { CATEGORY_GROUPS, CATEGORIES, localize, documentRows, projectDocument, projectProcedure, speechRows } from './activity-index-model.mjs';
 
 const person='person/257043';
 const date='2026-03-10';
@@ -383,4 +383,17 @@ test('procedure type upgrade refreshes an older titled projection under the exis
     const task=store.db.prepare('SELECT * FROM tasks WHERE generation=? AND key=?').get(generation,key);assert.equal(task.done,0);assert.equal(task.priority,104);
     store.acquire();await worker.task({...task,body:JSON.parse(task.body)});assert.equal(requests,1);assert.equal(store.source(generation,key).work.process_type,'def/COD');
   }finally{store.close();rmSync(directory,{recursive:true,force:true});}
+});
+
+test('a localized activity keeps the titles and file links its reader shows',()=>{
+  const codes=['bg','de','en','fr','hu','nl'],titles=Object.fromEntries(codes.map(code=>[code,'Title '+code])),file=(language,format)=>({url:'https://data.europarl.europa.eu/distribution/x_'+language+'.'+format,language,format});
+  const row={category:'written-questions',sourceId:'E-10-2026-000001',recordKind:'document',titles,reference:'E-000001/2026',files:codes.flatMap(code=>[file(code,'pdf'),file(code,'docx')])};
+  const fr=localize(row,'fr');
+  assert.deepEqual(Object.keys(fr.titles).sort(),['en','fr']);
+  assert.deepEqual(fr.files.map(f=>f.language),['fr','fr']);
+  assert.deepEqual(fr.availableFileLanguages,codes);
+  const lt=localize({...row,titles:{de:'Titel',hu:'Cím'},files:[file('hu','pdf'),file('de','pdf'),{...file('de','docx'),language:null}]},'lt');
+  assert.deepEqual(Object.keys(lt.titles),['de'],'the resolved fallback language stays with its title');assert.equal(lt.title,'Titel');
+  assert.deepEqual(lt.files.map(f=>f.language),['de'],'the language the reader falls back to keeps its files');
+  assert.deepEqual(localize({...row,files:[{...file('de','pdf'),language:null}]},'en').files.map(f=>f.language),[null]);
 });

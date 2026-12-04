@@ -73,11 +73,15 @@ export function InterventionStatistics({member,onItems,onStatus,filter}:{member:
     void(async()=>{
       setState(previous=>({member,data:(previous.member===member) ? previous.data : null,loading:true,error:null}));
       try {
-        let page:number|null=0,restarts=0;
+        let page:number|null=0,restarts=0,items:InterventionStatistics['items']=[],sources:InterventionStatistics['sources']=[];
         while(active&&page!==null) {
-          const data:InterventionStatistics=await api<InterventionStatistics>(`speech-statistics/${member}?page=${page}`,controller.signal, undefined, ui);
+          const delta:InterventionStatistics=await api<InterventionStatistics>(`speech-statistics/${member}?page=${page}`,controller.signal, undefined, ui);
           if(!active)return;
-          if(data.restarted&&++restarts>2)throw Object.assign(new Error(ui.t("batch4.speechinterventions.tsx.counting.was.interrupted")),{code:'snapshot_changed'});
+          if(delta.restarted&&++restarts>2)throw Object.assign(new Error(ui.t("batch4.speechinterventions.tsx.counting.was.interrupted")),{code:'snapshot_changed'});
+          // Each page lists only what it added; a restarted walk begins again at its first page.
+          if(delta.restarted||page===0){items=[];sources=[];}
+          items=[...items,...delta.items];sources=[...sources,...delta.sources];
+          const data={...delta,items,sources};
           onItems?.(data.items);
           failure.current=null;setState({member,data,loading:data.nextPage!==null,error:null});
           page=data.nextPage;

@@ -12,7 +12,8 @@ import { odp,agendaCacheRevision } from './odp.mjs';
 import { array,tail } from './activity-index-model.mjs';
 import { canonical,demographicStats,memberPeople } from './insights-model.mjs';
 import { savedMetadata,brusselsDay } from './insights-store.mjs';
-import { agendaVotes,agendaTopics,classifyProcedure,topicRoles,refs,committeeEvent } from './insights-legislation-model.mjs';
+import { agendaVotes,agendaTopics,classifyProcedure,topicRoles,refs,committeeEvent,AGENDA_RELATIONSHIP } from './insights-legislation-model.mjs';
+import { titleSubset } from './activity-index-model.mjs';
 import {speakerNameIsSpecific} from './speech-speakers.mjs';
 import {CURRENT_TERM_START} from './analysis-period.mjs';
 import {requestSignal,sharedRequest,waitForRequest,isLocalRequestFailure} from './request-budget.mjs';
@@ -20,7 +21,7 @@ import {retainedSpeechMetadata} from './corpus-speeches.mjs';
 import {agendaFreshMs,agendaSettledAfter} from './plenary-cache-policy.mjs';
 
 export const LEGISLATION_LIMITS=Object.freeze({agendaPages:2,agendaTopics:100,rawBytes:8*1024*1024,cacheEntries:24,cacheMs:6*60*60_000,selectedDocuments:30,roleRows:3000,detailDocuments:2,debateEvents:2,contributions:200});
-export const LEGISLATION_VIEW_VERSION='shared-plenary-calendar-v27-french-vote-labels';
+export const LEGISLATION_VIEW_VERSION='shared-plenary-calendar-v28-slim-titles';
 // This primary-source locator is revalidated; it is not an inferred counterpart.
 const verifiedSpeechAnchors={
   'MTG-PL-2026-10-07-OJ-ITM-D-69':{speechId:'MTG-PL-2026-10-07-OTH-2017097993206',observedAt:'2026-10-14T09:24:49.429Z'}
@@ -129,7 +130,10 @@ export class LegislationInsights {
     }
     const foreseen={url:agendaSources[0]?.apiUrl||'https://data.europarl.europa.eu/api/v2/meetings/'+sitting.activity_id+'/foreseen-activities',fetchedAt:agendaSources[0]?.fetchedAt||null,payload:{data:agendaNodes}};
     const topics=agendaTopics(meeting,foreseen).slice(0,LEGISLATION_LIMITS.agendaTopics).map(item=>({...item,evidence:{...item.evidence,...agendaEvidence.get(item.uri)}}));
-    const localize=n=>{const code=languagePreference(Object.keys(n.titles).filter(code=>n.titles[code]?.trim()),query.language)[0];return {...n,title:n.titles[code]||n.id,titleLanguage:code||null};};
+    // Titles and deadline labels keep the requested language, English and the resolved one.
+    const localize=n=>{const code=languagePreference(Object.keys(n.titles).filter(code=>n.titles[code]?.trim()),query.language)[0];return {...n,titles:titleSubset(n.titles,query.language,code),...(n.deadlines?{deadlines:n.deadlines.map(d=>({...d,labels:titleSubset(d.labels,query.language,null)}))}:{}),title:n.titles[code]||n.id,titleLanguage:code||null};};
+    // The scheduling path is the same for every listed item; the selected topic keeps it.
+    const listed=n=>{const item=localize(n);return item.evidence?.relationship===AGENDA_RELATIONSHIP?{...item,evidence:Object.fromEntries(Object.entries(item.evidence).filter(([key])=>key!=='relationship'))}:item;};
     let detail=null;
     if(query.topic) {
       let topic=topics.find(t=>t.id===query.topic),actualDebate=null,creatorAgendaItems=null;
@@ -244,7 +248,8 @@ export class LegislationInsights {
       detail.availability={speech:oralAvailability(this.store,{generation:status.servingGeneration})};
     }
     return {version:1,view:'legislation',requestedLanguage:query.language,sitting:{id:sitting.activity_id,phase,date:sitting.activity_date,title:displayTitle(sitting.activity_label,query.language,sitting.activity_id),agendaDocumentIds:array(sitting.documented_by_a_realization_of).map(tail)},
-      sittings:catalogue.sittings.map(s=>({id:s.activity_id,phase:s.activity_date>today?'upcoming':s.activity_date===today?'today':'past',date:s.activity_date,title:displayTitle(s.activity_label,query.language,s.activity_id)})),topics:topics.map(localize),detail,
+      // A selected topic's reader already holds the calendar and agenda list.
+      sittings:query.topic?[]:catalogue.sittings.map(s=>({id:s.activity_id,phase:s.activity_date>today?'upcoming':s.activity_date===today?'today':'past',date:s.activity_date,title:displayTitle(s.activity_label,query.language,s.activity_id)})),topics:query.topic?[]:topics.map(listed),detail,
       coverage:{indexComplete:status.complete,servingGeneration:status.servingGeneration,rosterFetchedAt:status.rosterFetchedAt,lastSuccessfulRefresh:status.lastSuccessfulRefresh,pendingSpeechRecoveries:status.pendingSpeechRecoveries?.count||0,catalogueYear:catalogue.year,catalogueYears:catalogue.years,catalogueStart:catalogue.start,catalogueComplete:catalogue.complete,latestAvailable:catalogue.latestAvailable,catalogue:catalogue.coverage,agendaComplete,agendaError,scope:'Current-term catalogue-listed plenary sittings, with exact agenda/document/procedure joins. This is activity in a selected sitting, not an assertion that each procedure remains open or legislative.',sources},
       attribution:'European Parliament Open Data API v2, CC BY 4.0',limits:LEGISLATION_LIMITS};
   }
