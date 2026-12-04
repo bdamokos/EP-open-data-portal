@@ -113,7 +113,7 @@ test('MEP speech loads before hidden debate preload, then opening the sequence w
       return parsed;
     }
   };
-  const {default:ExplorerApp}=await h.load('/src/App.tsx');await h.render(createElement(ExplorerApp));
+  const {default:ExplorerApp}=(await h.load('/src/MemberDetail.tsx'),await h.load('/src/App.tsx'));await h.render(createElement(ExplorerApp));
   assert(finishSpeech);assert(!requests.some(route=>route.startsWith('speech-context/')));
   await act(async()=>finishSpeech());
   assert(h.container.textContent.includes('Main transcript'),'pending context does not block the transcript');
@@ -182,7 +182,7 @@ test('rapid speech navigation shares the speculative queue and cancels obsolete 
 test('member deep links and restored routes keep meaningful titles with intentional module history',async t=>{
   const pending=[];
   const h=await harness(t,'?poc=1&member=257043&module=profile',url=>['directory','profile/257043'].includes(url.pathname.split('/api/')[1])?new Promise(resolve=>pending.push(()=>resolve(fixture(url)))):fixture(url));
-  const {default:App}=await h.load('/src/App.tsx');
+  const {default:App}=(await h.load('/src/MemberDetail.tsx'),await h.load('/src/App.tsx'));
   await h.render(createElement(App));
   assert.equal(document.title,'MEP 257043 · Profile — European Parliament data explorer');
   const length=history.length;
@@ -219,7 +219,7 @@ test('initial feature and unavailable member links have titles before data retur
       const pending=[];let unavailable=false;
       const h=await harness(t,query,()=>{if(unavailable)throw Error('Fixture unavailable');return new Promise((resolve,reject)=>pending.push({resolve,reject}));});
       t.after(()=>pending.splice(0).forEach(request=>request.reject(Error('Fixture unavailable'))));
-      const {default:App}=await h.load('/src/App.tsx');await h.render(createElement(App),{ready:false});
+      const {default:App}=(await h.load('/src/MemberDetail.tsx'),await h.load('/src/App.tsx'));await h.render(createElement(App),{ready:false});
       // Wait for lazy code only; its data requests remain explicitly unresolved.
       await viewReady(h.container);assert(pending.length>0||query==='?view=saved','fixture exercises an actual pending read where the view requests data');
       assert.equal(document.title,`${title} — European Parliament data explorer`,'title exists while data is pending');
@@ -231,7 +231,7 @@ test('initial feature and unavailable member links have titles before data retur
 
 test('plenary mode titles follow headings, gestures and restored queries without adding history',async t=>{
   const h=await harness(t,'?view=legislation&pl-mode=dossier&dossier-ref=2025%2F0407(COD)');
-  const {default:App}=await h.load('/src/App.tsx');
+  const {default:App}=(await h.load('/src/MemberDetail.tsx'),await h.load('/src/App.tsx'));
   await h.render(createElement(App));
   assert.equal(document.title,'Dossiers — European Parliament data explorer');
   // A dossier page has only its way back; the plenary modes start from another view.
@@ -290,7 +290,7 @@ test('Members filters sort displayed labels in every interface language and pres
   const members=countries.map((countryCode,i)=>({...member,id:100+i,countryCode,groupCode:groups[i%groups.length]}));
   for(const language of 'bg cs da de el en es et fi fr ga hr hu it lt lv mt nl pl pt ro sk sl sv'.split(' '))await t.test(language,async t=>{
     const h=await harness(t,'?lang='+language,url=>url.pathname.endsWith('/directory')?{...directory,members}:fixture(url));
-    const {default:App}=await h.load('/src/App.tsx');
+    const {default:App}=(await h.load('/src/MemberDetail.tsx'),await h.load('/src/App.tsx'));
     await h.render(createElement(App));
     const [country,group]=[...h.container.querySelectorAll('.explorer-filter-line select')].slice(-2);
     const options=select=>[...select.options].slice(1);
@@ -311,7 +311,7 @@ test('Members filters sort displayed labels in every interface language and pres
 
 test('Members list portraits follow and unfollow MEPs without opening the profile',async t=>{
   const h=await harness(t,'');
-  const {default:App}=await h.load('/src/App.tsx');
+  const {default:App}=(await h.load('/src/MemberDetail.tsx'),await h.load('/src/App.tsx'));
   await h.render(createElement(App));
   const star=()=>h.container.querySelector('[data-member-id="257043"] .explorer-portrait-follow button');
   assert.equal(star().closest('.portrait--button'),null,'the star is not nested in the portrait button');
@@ -327,7 +327,7 @@ test('Members list portraits follow and unfollow MEPs without opening the profil
 
 test('Geopolitics owns its main-nav position and Topics is a plenary mode while dossiers have no search entry',async t=>{
   const h=await harness(t,'?view=geopolitics');
-  const {default:App}=await h.load('/src/App.tsx');await h.render(createElement(App));
+  const {default:App}=(await h.load('/src/MemberDetail.tsx'),await h.load('/src/App.tsx'));await h.render(createElement(App));
   const nav=()=>h.container.querySelector('.parliament-header nav');
   assert.deepEqual([...nav().children].map(n=>n.textContent),['MEPs','Plenary agenda','Questions','Geopolitics','Outside voices','Group voices','Hemicycle','Following']);
   assert.equal(nav().querySelector('[aria-current="page"]').textContent,'Geopolitics');

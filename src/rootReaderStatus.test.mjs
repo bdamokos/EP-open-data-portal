@@ -66,7 +66,7 @@ async function harness(t,{items=[questionItem],activity,module='activities',lang
     unexpected.push(url.href);throw new Error('Unexpected fixture request: '+url.href);
   });
   loadModule=await freshLoader({configFile:false,server:{middlewareMode:true,hmr:false,ws:false,watch:null},optimizeDeps:{noDiscovery:true},oxc:{jsx:{runtime:'automatic'}}});
-  const {default:App}=await loadModule('/src/App.tsx'),{expireActivityReads}=await loadModule('/src/data.ts');
+  const {default:App}=(await loadModule('/src/MemberDetail.tsx'),await loadModule('/src/App.tsx')),{expireActivityReads}=await loadModule('/src/data.ts');
   const {createRoot}=await import('react-dom/client'),container=document.createElement('div');document.body.append(container);root=createRoot(container);
   // Module loading uses real timers; only mounted application deadlines are advanced.
   t.mock.timers.enable({apis:['setTimeout']});

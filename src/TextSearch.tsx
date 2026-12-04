@@ -24,7 +24,7 @@ type StoredText=Hit&{body:string;highlightedBody?:string;highlightRanges?:{start
 export interface TextSearchProps {
   prefix:string;label:string;language:string;kinds?:Kind[];member?:number|string;country?:string;addressee?:string;from?:string;to?:string;
   sourceIds?:string[];scopeIdentity?:string;group?:'document'|'question';dateBasis?:'document'|'question';scopeNote?:ReactNode;disabledReason?:string;
-  className?:string;onActiveChange?:(active:boolean)=>void;global?:boolean;inline?:boolean;summary?:ReactNode;inputRef?:RefObject<HTMLInputElement|null>;resetRef?:RefObject<(()=>void)|null>;
+  className?:string;onActiveChange?:(active:boolean)=>void;global?:boolean;initiallyOpen?:boolean;focusOnOpen?:()=>boolean;inline?:boolean;summary?:ReactNode;inputRef?:RefObject<HTMLInputElement|null>;resetRef?:RefObject<(()=>void)|null>;
 }
 const languages=EU_PROTOCOL_ORDER;
 const kindLabel=(kind:Kind, ui: import('./uiI18n.mjs').UiFormatter = defaultUi)=>(kind==='speech') ? ui.t("dossieractivity.speech") : ((kind==='answer') ? ui.t("textsearch.institutional_answer") : ui.t("textsearch.question"));
@@ -69,7 +69,7 @@ function SearchFilters({collapsed,count,children}:{collapsed:boolean;count:numbe
   const ui=useUiI18n(),body=<div className="explorer-search-facets">{children}</div>;
   return collapsed ? <details className="explorer-search-filters"><summary>{count ? ui.t('searchreference.filters_active',{count}) : ui.t('searchreference.filters')}</summary>{body}</details> : body;
 }
-export function TextSearch({prefix,label,language,kinds,member,country,addressee,from,to,sourceIds,scopeIdentity,group='document',dateBasis='document',scopeNote,disabledReason,className='',onActiveChange,global=false,inline=false,summary,inputRef,resetRef}:TextSearchProps) {
+export function TextSearch({prefix,label,language,kinds,member,country,addressee,from,to,sourceIds,scopeIdentity,group='document',dateBasis='document',scopeNote,disabledReason,className='',onActiveChange,global=false,initiallyOpen=false,focusOnOpen,inline=false,summary,inputRef,resetRef}:TextSearchProps) {
   const ui = useUiI18n();
   useGlobalSearchMemory(prefix);
   const [query,setQuery]=useTextSearchParam<string>(prefix+'-search','');
@@ -86,7 +86,7 @@ export function TextSearch({prefix,label,language,kinds,member,country,addressee
   const [sort,setSort]=useTextSearchParam<string>(prefix+'-sort','relevance',['relevance','newest']);
   const [closed,setClosed]=useTextSearchParam<string>(prefix+'-closed','',['','1']);
 
-  const [open,setOpen]=useState(closed!=='1'&&Boolean(query||read)),[draft,setDraft]=useState(query),[attempt,setAttempt]=useState(0);
+  const [open,setOpen]=useState(initiallyOpen||closed!=='1'&&Boolean(query||read)),[draft,setDraft]=useState(query),[attempt,setAttempt]=useState(0);
   const [state,setState]=useState<{key:string;data:Response|null;loading:boolean;error:string|null}>({key:'',data:null,loading:false,error:null});
   const [variants,setVariants]=useState<Record<string,string>>({});
   const localInput=useRef<HTMLInputElement>(null),input=inputRef||localInput,toggle=useRef<HTMLButtonElement>(null),panel=useId();
@@ -110,7 +110,7 @@ export function TextSearch({prefix,label,language,kinds,member,country,addressee
   useEffect(()=>{const previous=previousNavigation.current;previousNavigation.current={query,read,closed};if(closed==='1')setOpen(false);else if(query&&query!==previous.query||read&&read!==previous.read||previous.closed==='1'&&(query||read))setOpen(true);},[query,read,closed]);
   const active=inline ? Boolean(query||read) : open,pendingDraft=inline&&draft.trim()!==query;
   useEffect(()=>{callback.current?.(active);return()=>callback.current?.(false);},[active]);
-  useEffect(()=>{if(open&&!inline){const frame=window.requestAnimationFrame(()=>input.current?.focus({preventScroll:true}));return()=>window.cancelAnimationFrame(frame);}},[open,inline]);
+  useEffect(()=>{if(open&&!inline&&(focusOnOpen?.()??true)){const frame=window.requestAnimationFrame(()=>input.current?.focus({preventScroll:true}));return()=>window.cancelAnimationFrame(frame);}},[open,inline]);
   useEffect(()=>{
     if(!pendingDraft)return;
     const timer=window.setTimeout(()=>{debounceTimer.current=null;setClosed('');setQuery(draft.trim());setPage(0);setExactOffset(-1);setRead('');setVariants({});},300);

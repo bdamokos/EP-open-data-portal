@@ -92,7 +92,7 @@ test('member count labels partial committee coverage, and polling never reannoun
     throw Error('Unexpected fixture request: '+url);
   });
   const poll=[];t.mock.method(h.window,'setInterval',(callback,delay)=>{if(delay===10_000||delay===60_000)poll.push(callback);return 1;});t.mock.method(h.window,'clearInterval',()=>{});
-  const {default:App}=await h.load('/src/App.tsx');await h.render(createElement(App));
+  const {default:App}=(await h.load('/src/MemberDetail.tsx'),await h.load('/src/App.tsx'));await h.render(createElement(App));
   const status=h.container.querySelector('[role="status"][aria-atomic="true"]');assert(status);assert.equal(status.textContent,'');
   await act(async()=>resolve(directory));await wait(380);
   assert.equal(status.textContent,'No matches yet. Committee memberships are incomplete.','incomplete membership data must not announce a false zero');assert.equal(h.container.querySelector('.explorer-results strong').textContent,'—');
@@ -115,7 +115,7 @@ test('known committee matches stay usable after another profile fails, with hone
     if(url.pathname.endsWith('/insights/saved'))return {members:[],questions:[]};
     throw Error('Unexpected fixture request: '+url);
   });
-  const {default:App}=await h.load('/src/App.tsx');await h.render(createElement(App));await wait(380);
+  const {default:App}=(await h.load('/src/MemberDetail.tsx'),await h.load('/src/App.tsx'));await h.render(createElement(App));await wait(380);
   assert.equal(h.container.querySelector('.explorer-results strong').textContent,'1+');
   assert.equal(h.container.querySelectorAll('.explorer-portrait-item').length,1);
   assert.match(h.container.textContent,/Committee memberships are incomplete/);
@@ -140,7 +140,7 @@ test('completed memberships keep polling promptly until optional committee names
     throw Error('Unexpected fixture request: '+url);
   });
   const polling=[];t.mock.method(h.window,'setInterval',(callback,delay)=>{if(delay===10_000||delay===30*60_000)polling.push({callback,delay});return 1;});t.mock.method(h.window,'clearInterval',()=>{});
-  const {default:App}=await h.load('/src/App.tsx');await h.render(createElement(App));await wait();
+  const {default:App}=(await h.load('/src/MemberDetail.tsx'),await h.load('/src/App.tsx'));await h.render(createElement(App));await wait();
   assert.match(h.container.querySelector('option[value="ENVI"]').textContent,/Name unavailable/);
   assert.equal(polling.at(-1).delay,10_000,'finishing the profile index must not delay incomplete committee names for a minute');
   response={...response,committees:[{id:'ENVI',code:'ENVI',names:{en:'Environment'}}],committeeDetails:{complete:true,loaded:1,total:1,failed:0,error:null}};

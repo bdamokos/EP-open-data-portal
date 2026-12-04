@@ -1,7 +1,7 @@
 import {useLayoutEffect, useRef, useState} from 'react';
 import {UiMessage, useUiI18n} from './UiI18nReact';
 import {SavedNav} from './SavedControls';
-import {TextSearch} from './TextSearch';
+import {GlobalTextSearch} from './GlobalTextSearch';
 import './ParliamentHeader.css';
 import {publicAmendmentsEnabled} from './publicFeatures';
 import {ThemeToggle} from './ThemeToggle';
@@ -72,7 +72,7 @@ export function ParliamentHeader({view,onMembers,onNavigate,onSaved,onLanguageCh
     <div className="parliament-header-tools">
       <ThemeToggle/>
       {onLanguageChange&&<InterfaceLanguageControl language={language} onChange={onLanguageChange}/>}
-      <TextSearch global prefix="global-fts" label={ui.t("batch4.parliamentheader.tsx.35.1")} language={language} className="explorer-text-search-global"/>
+      <GlobalTextSearch label={ui.t("batch4.parliamentheader.tsx.35.1")} language={language}/>
     </div>
   </header>;
 }

@@ -1,7 +1,7 @@
 import {UiMessage, useUiI18n} from './UiI18nReact';
 import {useState} from 'react';
 import {useSpeechData} from './data';
-import {transcriptLanguage} from '../server/transcript-language.mjs';
+import {transcriptLanguage} from './transcriptLanguage';
 import './SpeechTranslation.css';
 
 // Only a source annotation establishes the original language. Available

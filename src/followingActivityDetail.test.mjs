@@ -55,7 +55,7 @@ async function harness(t,{sourceId=questionId,selected=[],items=[],complete=fals
     unexpected.push(url.href);throw new Error('Unexpected fixture request: '+url.href);
   });
   loadModule=await freshLoader({configFile:false,server:{middlewareMode:true,hmr:false,ws:false,watch:null},optimizeDeps:{noDiscovery:true},oxc:{jsx:{runtime:'automatic'}}});
-  const {FollowingActivityDetail}=await loadModule('/src/App.tsx'),{createRoot}=await import('react-dom/client');
+  const {FollowingActivityDetail}=await loadModule('/src/MemberDetail.tsx'),{createRoot}=await import('react-dom/client');
   const container=document.createElement('div');document.body.append(container);installRetryClock(t);root=createRoot(container);
   const render=()=>root.render(createElement(FollowingActivityDetail,props));
   await act(async()=>render());
