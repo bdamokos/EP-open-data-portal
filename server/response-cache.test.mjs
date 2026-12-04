@@ -278,10 +278,14 @@ test('date-bound views keep their lifetime without stale copies', () => {
     assert.equal(policy(path, {detail: {}, upcoming: true}).cdnCacheControl, 'public, max-age=21600, stale-if-error=0', path);
 });
 
+test('stateful, withheld and vote-record replies stay uncached', () => {
+  for (const suffix of ['document-context/B-10-2026-0001', 'speech-statistics/43', 'decision-votes/MTG-PL-2026-09-01-DEC-1', 'member-votes/43', 'member-vote-record/43'])
+    assert.deepEqual(policy('/api/' + suffix, {rows: []}), {cacheControl: 'no-store', cdnCacheControl: 'no-store'}, suffix);
+});
+
 test('derived and vote reads are cached briefly; incomplete or unavailable answers and credentials are not', () => {
   const short = {'upcoming-votes': 300, 'ballot-comparisons': 300, 'insights/week-story': 300, 'insights/week-results': 300, 'insights/week-item': 300};
-  const medium = ['voting-lists', 'document-context/B-10-2026-0001', 'speech-transcript/MTG-PL-2026-09-01-INT-1', 'speech-statistics/43', 'decision-votes/MTG-PL-2026-09-01-DEC-1',
-    'member-votes/43', 'member-vote-record/43', 'topics/overview', 'topics/detail', 'topics/search', 'insights/record-topics', 'insights/speech-cloud', 'insights/topic-trends', 'insights/dossier-timeline'];
+  const medium = ['voting-lists', 'speech-transcript/MTG-PL-2026-09-01-INT-1', 'topics/overview', 'topics/detail', 'topics/search', 'insights/record-topics', 'insights/speech-cloud', 'insights/topic-trends', 'insights/dossier-timeline'];
   for (const [suffix, expected] of Object.entries(short)) assert.equal(seconds(policy('/api/' + suffix, {})), expected, suffix);
   for (const suffix of medium) {
     const value = policy('/api/' + suffix, {rows: []});

@@ -4,7 +4,7 @@ const HOUR = 3600;
 const DAY = 24 * HOUR;
 const noStore = Object.freeze({cacheControl: 'no-store', cdnCacheControl: 'no-store'});
 const direct = new Set(['directory', 'references', 'reference-summary', 'source-record', 'amendments', 'amendment-neighbours', 'vote-periods', 'voting-lists', 'upcoming-votes', 'ballot-comparisons']);
-const byId = new Set(['profile', 'activities', 'speeches', 'latest-activities', 'speech', 'speech-context', 'speech-media', 'document', 'motion-comparison', 'document-context', 'speech-transcript', 'speech-statistics', 'decision-votes', 'member-votes', 'member-vote-record']);
+const byId = new Set(['profile', 'activities', 'speeches', 'latest-activities', 'speech', 'speech-context', 'speech-media', 'document', 'motion-comparison', 'speech-transcript']);
 const insights = new Set(['questions', 'legislation', 'saved', 'participation', 'speech-words', 'procedure-context', 'procedure-progress', 'press-releases', 'group-voices', 'record-topics', 'week-story', 'week-results', 'week-item', 'speech-cloud', 'topic-trends']);
 const topics = new Set(['overview', 'detail', 'search', 'story-facts']);
 
@@ -17,7 +17,7 @@ function approvedPath(pathname) {
   // Attendance registers remain revisable, independent observations.
   if(resource==='member-attendance')return false;
   if (byId.has(resource)) return true;
-  if (resource === 'insights') return insights.has(item) || /^dossier-[a-z-]+$/.test(item);
+  if (resource === 'insights') return insights.has(item) || (/^dossier-[a-z-]+$/.test(item) && !['dossier-activity', 'dossier-references'].includes(item));
   if (resource === 'topics') return topics.has(item);
   if (resource === 'corpus') return item === 'search' || item === 'text';
   return resource === 'outside' && (item === 'directory' || /^[1-9]\d*$/.test(item));
@@ -69,7 +69,9 @@ const settled = {revalidate: HOUR, ifError: 7 * DAY};
 // Single records whose content does not depend on today's date or a running
 // sitting. Not here: views that mark sittings upcoming, current or held or pick
 // the latest period; amendment pages and neighbours (today's votes and
-// outcomes); speech context (a debate still in progress); source records
+// outcomes); decision, member and document-context replies (withheld or
+// conflicting states); paginated speech statistics (a stateful walk);
+// speech context (a debate still in progress); source records
 // (collections and current rosters); references (unresolved until published).
 const staleSafe = new Set(['speech', 'speech-media', 'document', 'motion-comparison', 'corpus/text']);
 const established = {revalidate: DAY, ifError: 7 * DAY};
@@ -103,7 +105,7 @@ export function apiCachePolicy(request, url, payload, {now = Date.now()} = {}) {
   const view = url.pathname.split('/')[3];
   if (resource === 'upcoming-votes' || resource === 'ballot-comparisons' || (resource === 'insights' && /^week-/.test(view))) return publicPolicy(5 * 60);
   if (resource === 'topics' || (resource === 'insights' && (/^dossier-/.test(view) || ['record-topics', 'speech-cloud', 'topic-trends'].includes(view)))) return publicPolicy(15 * 60, 60);
-  if (['voting-lists', 'document-context', 'speech-transcript', 'speech-statistics', 'decision-votes', 'member-votes', 'member-vote-record'].includes(resource)) return publicPolicy(15 * 60);
+  if (['voting-lists', 'speech-transcript'].includes(resource)) return publicPolicy(15 * 60);
   if (resource === 'speech' && !payload?.xml) return noStore;
   if (['activities', 'latest-activities', 'speeches'].includes(resource)) return publicPolicy(HOUR);
   if(url.pathname==='/api/insights/legislation'&&!payload?.detail){
