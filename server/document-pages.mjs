@@ -28,7 +28,7 @@ export async function downloadPdf(url,{signal=requestSignal(),maxBytes=PDF_MAX_B
     const result=await boundedUpstream(async()=>{
     const response=await new Promise((resolve,reject)=>https.get(url,{headers:{Accept:'application/pdf','User-Agent':userAgent('document pages')},signal:AbortSignal.any([AbortSignal.timeout(25000),...(signal?[signal]:[])])},resolve).on('error',reject));
     const limited=upstreamResponseError(response,{source});if(limited){response.resume();throw limited;}
-    if([301,302,303,307,308].includes(response.statusCode)){const next=response.headers.location;response.destroy();if(!next)throw Error('Missing document redirect.');return {redirect:new URL(next,url).href};}
+    if([301,302,303,307,308].includes(response.statusCode)){const next=response.headers.location;response.resume();if(!next)throw Error('Missing document redirect.');return {redirect:new URL(next,url).href};}
     if(response.statusCode!==200){response.resume();throw new HttpError(502,'pdf_unavailable','Document pages unavailable.');}
     if(Number(response.headers['content-length'])>maxBytes){response.destroy();throw new HttpError(413,'pdf_size_limit','Document exceeds the page-view size limit.');}
     const chunks=[];let length=0;

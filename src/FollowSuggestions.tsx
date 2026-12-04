@@ -3,6 +3,7 @@ import {UiMessage, useUiI18n} from './UiI18nReact';
 import {MemberAffiliation} from './components/MemberAffiliation';
 import {useLayoutEffect,useRef,useState} from 'react';
 import {coverageStore,savedStore,useCoverage} from './SavedControls';
+import {API_ROOT} from './api';
 import {Portrait} from './components/Portrait';
 
 export function FollowSuggestions({language='en'}:{language?:string}){
@@ -30,7 +31,7 @@ export function FollowSuggestions({language='en'}:{language?:string}){
         }catch(e){setError(uiErrorText(e,ui));}
       };
       return <article key={member.id} className="explorer-suggestion-card">
-        <Portrait member={member}/><div><h3>{name}</h3><MemberAffiliation group={member.groupCode} country={member.countryCode} language={language}/>{reasons.map(({context,reason})=><p key={context}>{context}<br/>{reason}</p>)}
+        <Portrait member={{...member,imageUrl:`${API_ROOT}/portrait/${member.id}`}}/><div><h3>{name}</h3><MemberAffiliation group={member.groupCode} country={member.countryCode} language={language}/>{reasons.map(({context,reason})=><p key={context}>{context}<br/>{reason}</p>)}
         <div className="explorer-saved-actions"><button data-suggestion={member.id} aria-label={ui.t("followsuggestions.follow_name",{name})} onClick={()=>act(true)}><UiMessage id="followsuggestions.follow"/></button><button aria-label={ui.t("followsuggestions.dismiss_suggestion_for_name", {name: String(name)})} onClick={()=>act(false)}><UiMessage id="followsuggestions.dismiss"/></button></div></div>
       </article>;
     })}</div>

@@ -92,7 +92,7 @@ export function createFront({supervisor,agent=createProxyAgent(),snapshots=null,
           const hit=await snapshots.lookup(candidate);
           if(hit){
             supervisor.wake();
-            sendSnapshot(request,response,hit,{requestId});
+            await sendSnapshot(request,response,hit,{requestId});
             return;
           }
         }

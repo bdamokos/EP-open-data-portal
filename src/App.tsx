@@ -1048,9 +1048,9 @@ export default function App() {
                           <SaveButton compact item={{kind:'mep',id:String(m.id),title:[m.firstName,m.lastName].filter(Boolean).join(' ')}}/>
                         </div>
                         {committee && <small>
-                            {m.memberships
-                              ?.filter((v) => v.current && v.id === committee)
-                              .map((v,index) => <span key={index} lang={['MEMBER_SUBSTITUTE','MEMBER','CHAIR','CHAIR_VICE'].includes(v.role) ? lang : ''}>{(index>0) ? " · " : ""}{roleName(v.role)}</span>)}
+                            {m.committees
+                              ?.filter(([id]) => id === committee)
+                              .map(([, memberRole], index) => <span key={index} lang={['MEMBER_SUBSTITUTE','MEMBER','CHAIR','CHAIR_VICE'].includes(memberRole) ? lang : ''}>{(index>0) ? " · " : ""}{roleName(memberRole)}</span>)}
                           </small>}
                       </div>)}
                     {noMatches}

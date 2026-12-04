@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {groupCounts,nearestSeat,seatMatches} from './hemicycleModel.mjs';
+import {decodeSeats,groupCounts,nearestSeat,seatMatches} from './hemicycleModel.mjs';
+import {encodeSeats} from '../server/hemicycle.mjs';
 import {explorerParams,readExplorerParam} from './explorerQuery.mjs';
 
 const weber={seat:14,x:10,y:10,r:5,member:1,name:'Weber',firstName:'Manfred',group:'PPE',country:'DE'};
@@ -39,4 +40,13 @@ test('a shared link keeps the chamber, filters and Member and refuses a malforme
   assert.equal(readExplorerParam(query,'hc-member',null),'28229');
   assert.equal(readExplorerParam(new URLSearchParams('hc-member=x'),'hc-member',null),null);
   assert.equal(readExplorerParam(new URLSearchParams('hc-chamber=mars'),'hc-chamber','str',['str','bru']),'str');
+});
+
+test('seats survive the transport encoding, with a shared or a per-seat radius',()=>{
+  const seats=[{seat:1,x:1,y:2,r:5,institution:'council'},{seat:2,x:3,y:4,r:5},{...weber,seat:3},{...garcia,seat:4,country:null}];
+  const encoded=encodeSeats(seats);
+  assert.equal(encoded.seatRadius,5);assert.equal(encoded.seatRadii,null);assert.deepEqual(encoded.groups,['PPE','S&D']);
+  assert.deepEqual(decodeSeats(encoded),seats);
+  const varied=seats.map((seat,index)=>({...seat,r:index+1})),mixed=encodeSeats(varied);
+  assert.equal(mixed.seatRadius,null);assert.deepEqual(decodeSeats(mixed),varied);
 });

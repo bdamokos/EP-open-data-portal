@@ -1,11 +1,15 @@
-import { readdirSync,readFileSync } from "node:fs";
-import {createHash} from 'node:crypto';
+import { readdirSync, readFileSync } from "node:fs";
+import { createHash } from 'node:crypto';
+import path from "node:path";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
-import {fileURLToPath} from "node:url";
-import {API_VERSION, versionedApiUrl} from "./server/api-version.mjs";
+import { fileURLToPath } from "node:url";
+import { API_VERSION, versionedApiUrl } from "./server/api-version.mjs";
 
-import {browserNotices} from "./scripts/browser-notices.mjs";
+import { browserNotices, chunkBrowserNotices } from "./scripts/browser-notices.mjs";
+import { splitUiLocaleDataPlugin } from "./scripts/split-ui-locale-data.mjs";
+const rootDir = fileURLToPath(new URL("./", import.meta.url));
+const uiLocalesDir = path.join(rootDir, "src", "ui-locales");
 let thirdPartyNotices = "";
 const startupAssets = ['colour-scheme', 'interface-language', 'initial-shell'].map(name => {
   const source = readFileSync(new URL(`./public/assets/${name}.js`, import.meta.url), 'utf8');
@@ -18,12 +22,12 @@ export default defineConfig({
   plugins: [{
     name: "browser-dependency-notices",
     renderStart() {
-      thirdPartyNotices = browserNotices(this.getModuleIds(), fileURLToPath(new URL("./", import.meta.url))).trim();
+      thirdPartyNotices = browserNotices(this.getModuleIds(), rootDir).trim();
     },
     generateBundle() {
       this.emitFile({type: "asset", fileName: "THIRD_PARTY_JAVASCRIPT_LICENSES.txt", source: thirdPartyNotices + "\n"});
     },
-  },{
+  }, splitUiLocaleDataPlugin(uiLocalesDir), {
     name: 'api-contract-version',
     enforce: 'pre',
     load(id) {
@@ -84,8 +88,11 @@ export default defineConfig({
     manifest: true,
     rolldownOptions: {
       output: {
-        // postBanner preserves the full notices after minification and adjusts source maps.
-        postBanner: () => `/*!\n${thirdPartyNotices}\n*/`,
+        // postBanner preserves the per-chunk notices after minification and adjusts source maps.
+        postBanner(chunk) {
+          const notices = chunkBrowserNotices(chunk, rootDir).trim();
+          return notices ? `/*!\n${notices}\n*/` : "";
+        },
       },
     },
   },

@@ -50,7 +50,7 @@ function setup({decisions=[finalDecision],results,agenda=fixture.foreseen.payloa
 test('single-sitting collection exposes its bounded period and reuses source reads across members',async()=>{
   const {service,calls}=setup();
   const first=await service.query(MEMBER,query('sitting='+SITTING));
-  assert.equal(first.version,15);
+  assert.equal(first.version,16);
   assert.equal(first.period.sittingId,SITTING);
   assert.equal(first.period.from,'2026-10-07');
   assert.equal(first.period.to,'2026-10-07');
@@ -836,7 +836,13 @@ test('lean period rows retain exact selections, snapshot identities and reusable
   const lean=await service.query(MEMBER,request),again=await service.query(MEMBER,request);
   assert.deepEqual(again,lean);assert.equal(again.items,lean.items);
   assert.equal(lean.snapshotId,page.snapshotId);
-  assert.deepEqual(lean.selected.item,page.items.find(item=>item.id===finalDecision.activity_id));
+  const selected=(await service.query(MEMBER,query('sitting='+SITTING+'&decision='+finalDecision.activity_id))).selected.item;
+  assert.deepEqual(lean.selected.item,selected);assert(selected.sources.decisions.length,'the selected item keeps its own sources');
+  // Page rows carry the requested language and English, and the sitting's sources once.
+  const row=page.items.find(item=>item.id===finalDecision.activity_id);
+  assert.equal(row.sources,undefined);assert(page.subjects.every(subject=>subject.sources===undefined));
+  assert.deepEqual(page.sittingSources[SITTING],selected.sources);
+  assert(Object.keys(row.titles).every(code=>['en','fr','mul'].includes(code)));assert.deepEqual(row.titles.en,selected.titles.en);
   assert.equal(lean.items[0].sources,undefined);assert.equal(lean.items[0].rollCallRequesters,undefined);
   assert.equal(lean.items[0].context.relationships,undefined);assert.equal(lean.items[0].evidencePaths,undefined);
   assert.equal(JSON.stringify(await service.snapshot(query('sitting='+SITTING+'&snapshot='+page.snapshotId))),stored);

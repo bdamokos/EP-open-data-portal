@@ -16,6 +16,8 @@ test('selected decision reuses the member snapshot and keeps actual positions se
  const f=voteFixture(),before=structuredClone(f.day),data=await f.read();
  assert.equal(f.reads(),1);assert.equal(data.integrity,'complete');assert.equal(data.snapshotId,'a'.repeat(64));
  assert.deepEqual(data.decision.amendmentIds,[amendmentId]);assert.equal(data.voters.find(v=>v.personId==='197591').position,'for');
+ assert(data.voters.every(v=>Object.keys(v).sort().join()==='group,groupStatus,personId,position,status'),'voters carry no per-voter source block');
+ assert(Object.keys(data.subject.titles).every(code=>['en','fr','mul'].includes(code)));
  assert.equal(data.groupHistory.generation,7);assert.equal(data.groupHistory.epoch,'fixture-epoch');assert.deepEqual(f.day,before);
  assert(data.decision.sources.decisions.every(s=>s.url&&s.fetchedAt&&s.contentHash));
  assert.equal(apiCachePolicy({method:'GET'},new URL('http://localhost/api/decision-votes/'+decisionId),data).cacheControl,'no-store');
@@ -202,5 +204,5 @@ test('the vote page reply names an exact roll-call request, in the reader\'s lan
   f.raw.was_motivated_by=[request];
   const data=await f.read();
   assert.deepEqual(data.decision.rollCallRequesters,[{id:'MTG-PL-2026-10-07-VOT-ITM-993151-RCV-9',binding:'exact-decision-was_motivated_by',organizationLabels:{en:'S&D'}}]);
-  assert.equal(data.version,10);
+  assert.equal(data.version,11);
 });

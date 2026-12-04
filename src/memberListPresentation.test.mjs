@@ -3,30 +3,26 @@ import assert from 'node:assert/strict';
 import {effectiveMemberView,memberCommittees,memberListPageSize,memberParty,queryMemberView,sortMembers} from './memberListPresentation.mjs';
 
 const committees=[{id:'1',code:'PETI'},{id:'2',code:'IMCO'},{id:'3',code:'AGRI'}];
-const row=(id,role,current=true)=>({id,role,current,classification:'COMMITTEE_PARLIAMENTARY_STANDING'});
 
-test('committees list members before substitutes and skip ended or unlisted rows',()=>{
-  const member={memberships:[row('3','MEMBER_SUBSTITUTE'),row('1','MEMBER'),row('2','CHAIR_VICE'),row('9','MEMBER'),row('2','MEMBER',false)]};
+test('committees list members before substitutes and skip unlisted rows',()=>{
+  const member={committees:[['3','MEMBER_SUBSTITUTE'],['1','MEMBER'],['2','CHAIR_VICE'],['9','MEMBER']]};
   assert.deepEqual(memberCommittees(member,committees),[{code:'IMCO',substitute:false},{code:'PETI',substitute:false},{code:'AGRI',substitute:true}]);
 });
 test('a full seat outranks a substitute seat in the same committee',()=>{
-  assert.deepEqual(memberCommittees({memberships:[row('1','MEMBER_SUBSTITUTE'),row('1','MEMBER')]},committees),[{code:'PETI',substitute:false}]);
+  assert.deepEqual(memberCommittees({committees:[['1','MEMBER_SUBSTITUTE'],['1','MEMBER']]},committees),[{code:'PETI',substitute:false}]);
 });
 test('unknown memberships stay unknown while none is an empty list',()=>{
-  assert.equal(memberCommittees({memberships:null},committees),null);
-  assert.deepEqual(memberCommittees({memberships:[]},committees),[]);
+  assert.equal(memberCommittees({committees:null},committees),null);
+  assert.deepEqual(memberCommittees({committees:[]},committees),[]);
 });
-const party=(id,current=true)=>({id,current,classification:'NATIONAL_POLITICAL_GROUP'});
-test('the national party needs exactly one current membership and a label',()=>{
+test('the national party needs a precomputed partyId and a retained label',()=>{
   const parties={10:'PL',11:'PN'};
-  assert.equal(memberParty({organizationMemberships:[party('10'),party('11',false)]},parties),'PL');
-  assert.equal(memberParty({organizationMemberships:[party('10'),party('11')]},parties),null);
-  assert.equal(memberParty({organizationMemberships:[party('12')]},parties),null);
-  assert.equal(memberParty({organizationMemberships:[party('10',null)]},parties),null);
-  assert.equal(memberParty({organizationMemberships:[party('10'),party('11',null)]},parties),null,'an unresolved second membership withholds the label');
-  assert.equal(memberParty({organizationMemberships:null},parties),null);
-  assert.equal(memberParty({organizationMemberships:[party('toString')]},parties),null);
-  assert.equal(memberParty({organizationMemberships:[party('10')]},undefined),null);
+  assert.equal(memberParty({partyId:'10'},parties),'PL');
+  assert.equal(memberParty({partyId:null},parties),null);
+  assert.equal(memberParty({},parties),null);
+  assert.equal(memberParty({partyId:'12'},parties),null);
+  assert.equal(memberParty({partyId:'toString'},parties),null);
+  assert.equal(memberParty({partyId:'10'},undefined),null);
 });
 const people=[{id:1,lastName:'Bay',firstName:'A',g:'S&D',c:'Malta'},{id:2,lastName:'Cox',firstName:'B',g:'EPP',c:''},{id:3,lastName:'Dee',firstName:'C',g:'EPP',c:'Austria'},{id:4,lastName:'Eve',firstName:'D',g:'',c:'Malta'}];
 const labels={group:m=>m.g,country:m=>m.c,collate:(a,b)=>a.localeCompare(b,'en')};

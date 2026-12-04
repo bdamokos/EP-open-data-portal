@@ -1,5 +1,5 @@
 import type {Choice} from './yourVoteStore.mjs';
-export type ComparisonData={integrity:string;voters:{personId:string;position:string|null;status?:string}[];majorities:{id:string;position:string|null}[]};
+export type ComparisonData={integrity:string;voters:{for:string[];against:string[];abstaining:string[];conflicting?:string[]};majorities:{id:string;position:string|null}[]};
 export type ComparisonEntry={choice:Choice;outcome:string|null;decisionId:string|null};
 export type Person={id:string;name:string};
 export function ballotGroups<T extends {subject:string[]}>(rows:T[]):{key:string;subject:string[];rows:T[]}[];

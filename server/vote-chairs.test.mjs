@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import https from 'node:https';
 import {Readable} from 'node:stream';
 import {EventEmitter} from 'node:events';
-import {extractVoteChairs,collectVoteChairs} from './vote-chairs.mjs';
+import {brotliCompressSync,gzipSync} from 'node:zlib';
+import {extractVoteChairs,collectVoteChairs,downloadMinutesXml,createMinutesXmlCache} from './vote-chairs.mjs';
 
 const date='2026-10-22',sitting='MTG-PL-'+date;
 const chair=(id,name,n)=>({id:'eli/dl/event/'+sitting+'-PVCRE-CHA-'+n,activity_id:sitting+'-PVCRE-CHA-'+n,activity_date:date,had_activity_type:'def/ep-activities/MEETING_NAME_CHAIR',had_participation:{had_participant_person:['person/'+id]},recorded_in_a_realization_of:[{'api:xmlFragment':{en:`<communication><heading>IN THE CHAIR: <person refersTo="epdata:person/${id}">${name}</person></heading><subheading>Vice-President</subheading></communication>`}}]});
@@ -96,4 +97,46 @@ test('oversized and interrupted XML streams charge every downloaded byte even wh
     assert.equal(result.status,'unavailable');assert.equal(result.bytes,baseBytes+size);
     t.mock.restoreAll();
   }
+});
+
+test('downloadMinutesXml requests compressed XML, decodes gzip and br, and enforces MAX_BYTES on decompressed output',async t=>{
+  const sample=xml(change('Katarina BARLEY')+vote(1));
+  for(const [encoding,compress] of [['gzip',gzipSync],['br',brotliCompressSync]]){
+    let headers;
+    const response=Readable.from([compress(Buffer.from(sample,'utf8'))]);
+    response.statusCode=200;response.headers={'content-type':'application/xml','content-encoding':encoding};
+    t.mock.method(https,'get',(_url,options,resolve)=>{headers=options.headers;queueMicrotask(()=>resolve(response));return new EventEmitter();});
+    const text=await downloadMinutesXml(url);
+    assert.equal(headers['Accept-Encoding'],'br, gzip, deflate');
+    assert.equal(text,sample);
+    t.mock.restoreAll();
+  }
+  // A tiny compressed zip-bomb expanding past 2 MiB must be rejected during streaming decompression.
+  const bomb=gzipSync(Buffer.alloc(2*1024*1024+1024,65));
+  assert(bomb.length<100_000,'compressed bomb is well under MAX_BYTES on the wire');
+  const response=Readable.from([bomb]);
+  response.statusCode=200;response.headers={'content-type':'application/xml','content-encoding':'gzip'};
+  t.mock.method(https,'get',(_url,_options,resolve)=>{queueMicrotask(()=>resolve(response));return new EventEmitter();});
+  await assert.rejects(downloadMinutesXml(url),/exceeds the supported size/);
+  t.mock.restoreAll();
+});
+
+test('collectVoteChairs caches unchanged Minutes XML editions and invalidates when metadata edition changes',async()=>{
+  let now=Date.parse('2026-10-31T10:00:00Z'),downloads=0,issued='2026-10-23T08:00:00Z';
+  const cache=createMinutesXmlCache();
+  const request=async endpoint=>{
+    if(endpoint==='/speeches')return record(payload(),'https://data.europarl.europa.eu/api/v2'+endpoint);
+    const meta=metadata();meta.data[0].is_realized_by[0].is_embodied_by[0].issued=issued;
+    return record(meta,'https://data.europarl.europa.eu/api/v2'+endpoint);
+  };
+  const download=async()=>{downloads++;return xml(change('Katarina BARLEY')+vote(1));};
+  const first=await collectVoteChairs(request,sitting,{download,clock:()=>now,cache});
+  assert.equal(first.status,'observed');assert.equal(downloads,1);
+  now+=60_000;
+  const second=await collectVoteChairs(request,sitting,{download,clock:()=>now,cache});
+  assert.equal(second.status,'observed');assert.equal(downloads,1,'same edition reuses cached Minutes XML');
+  assert.equal(second.sources[2].fetchedAt,first.sources[2].fetchedAt,'cached hit preserves original retrieval date');
+  issued='2026-10-23T12:00:00Z';
+  const third=await collectVoteChairs(request,sitting,{download,clock:()=>now,cache});
+  assert.equal(third.status,'observed');assert.equal(downloads,2,'new edition invalidates cache');
 });

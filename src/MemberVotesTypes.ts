@@ -107,7 +107,7 @@ export type MemberVoteRow = Pick<MemberVote,'id'|'sittingId'|'date'|'scope'|'met
 export type MemberVoteSubjectSummary = Pick<MemberVoteSubject,'id'|'uri'|'title'|'titleLanguage'|'titles'|'documentIds'|'agendaItemIds'|'counts'|'wholeTextDecisions'>;
 
 export type MemberVotesResponse = {
-  version:15;
+  version:16;
   member:{id:string;uri:string;mandateStatus:'not-assessed';historicalGroupStatus:'not-collected'};
   period:{kind:'week'|'sitting';week:string|null;sittingId:string|null;from:string|null;to:string|null};
   snapshotId:string;
@@ -116,6 +116,7 @@ export type MemberVotesResponse = {
   alignmentCounts:Record<MemberVoteAlignment,number>|null;
   subjects:MemberVoteSubjectSummary[];
   pagination:{mode?:'period';omittedWhileChairingTotal?:number;offset:number;limit:number;returned:number;observedTotal:number;recordedTotal:number|null;filteredTotal:number;nextOffset:number|null};
+  sittingSources?:Record<string,{decisions:MemberVoteSource[];results:MemberVoteSource[];agenda:MemberVoteSource[]}>;
   items:MemberVoteRow[];
   selected:{status:'found'|'not-found-in-scanned-data'|'unavailable'|'not-requested'|'chairing';item:MemberVote|null;siblings?:MemberVote[]};
   coverage:{

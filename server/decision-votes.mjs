@@ -1,5 +1,5 @@
 import {memberVotes,memberVotesQuery} from './member-votes.mjs';
-import {inLanguage,projectMemberDecision,voteRowFields,voterGroups} from './member-votes-model.mjs';
+import {inLanguage,rowTitles,projectMemberDecision,voteRowFields,voterGroups} from './member-votes-model.mjs';
 import {createGroupOn} from './group-attribution.mjs';
 import {groupHistorySnapshot} from './group-history.mjs';
 import {HttpError} from './http-utils.mjs';
@@ -11,7 +11,7 @@ import {referredForTalksOn} from './procedure-referral.mjs';
 import {odp} from './odp.mjs';
 import {cachedEvent} from './insights-participation.mjs';
 
-export const DECISION_VOTES_VERSION=10;
+export const DECISION_VOTES_VERSION=11;
 
 export function decisionVotesQuery(id,search,options) {
   if(!/^MTG-PL-\d{4}-\d{2}-\d{2}-DEC-\d+$/.test(id))throw new HttpError(400,'invalid_decision','Use an exact decision identifier.');
@@ -102,7 +102,7 @@ function subjectContext(vote,raw,day,context,query,store) {
   const procedureIds=[...new Set(votes.flatMap(row=>row.context.procedureIds))].sort();
   const procedures=procedureIds.map(id=>({id,node:heldProcedure(store,context.generation,id)}));
   const procedureReferral=procedures.some(({node})=>referredForTalksOn(node,vote.date));
-  return {subject:{id:subject.id,...preferred(subject.titles,query.language),titles:subject.titles,agendaItemIds:subject.agendaItemIds,documentIds:subject.documentIds,procedureIds,procedures:procedures.flatMap(({id,node})=>procedureLabel(node)?[{id,reference:procedureLabel(node)}]:[]),debates:mergedDebates(procedures.flatMap(({node})=>procedureDebates(node,vote.date)))},siblings:siblings.map(row=>voteRowFields(row,query.language)),mainVoteId:main?.id??null,procedureReferral};
+  return {subject:{id:subject.id,...preferred(subject.titles,query.language),titles:rowTitles(subject.titles,query.language),agendaItemIds:subject.agendaItemIds,documentIds:subject.documentIds,procedureIds,procedures:procedures.flatMap(({id,node})=>procedureLabel(node)?[{id,reference:procedureLabel(node)}]:[]),debates:mergedDebates(procedures.flatMap(({node})=>procedureDebates(node,vote.date)))},siblings:siblings.map(row=>voteRowFields(row,query.language)),mainVoteId:main?.id??null,procedureReferral};
 }
 // Voters and corrections outside the current roster are absent from the client
 // directory. Read their held records by exact key; a missing name stays null.
@@ -132,9 +132,9 @@ export function projectDecisionVotes(query,snapshot,{store=null,context=null,wit
   const tallyMismatch=vote.namedVoters.available&&['for','against','abstaining'].some(position=>vote.totals[position]!==null&&vote.totals[position]!==vote.namedVoters.counts?.[position]);
   const integrity=vote.sourceConflicts||decisionVoteBindingConflict(vote)?'conflicting':!vote.namedVoters.available?'unavailable':vote.namedVoters.malformedReferences||vote.namedVoters.conflictingPersonIds.length||(tallyMismatch||vote.namedVoters.totalsMatch===false)?'partial':'complete';
   const voters=vote.namedVoters.available&&integrity!=='conflicting'?[...actual.byPerson].sort(([a],[b])=>Number(a)-Number(b)).map(([personId,positions])=>{
-    const group=groupOn(personId,vote.date),person=history?.members[personId];
+    const group=groupOn(personId,vote.date);
     return {personId,position:positions.length===1?positions[0]:null,status:positions.length===1?'recorded':'conflicting',group:typeof group==='object'?group:null,
-      groupStatus:typeof group==='object'?'verified':group,groupSource:person?{url:person.url??null,retrievedAt:person.retrievedAt??null,stale:person.stale??false,membershipIds:(person.groups||[]).filter(period=>period.start<=vote.date&&(!period.end||period.end>=vote.date)).flatMap(period=>period.membershipIds||[])}:null};
+      groupStatus:typeof group==='object'?'verified':group};
   }):[];
   const intended=withSubject?voterGroups(raw,'had_voter_intended_'):null;
   const corrections=intended&&!vote.sourceConflicts?Object.fromEntries(['for','against','abstaining'].map(position=>[position,[...new Set(intended.groups[position])]])):null;

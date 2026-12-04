@@ -6,6 +6,7 @@ import {confirmSourceRejection,SOURCE_RECHECK_MS} from './source-retry.mjs';
 import {committeeDiscoveryTask,rebuildCommitteeList} from './committee-amendments-worker.mjs';
 import {sittingConfirmationDay,sittingOutcomesComplete,sittingSnapshotConfirmed} from './refresh-policy.mjs';
 import https from 'node:https';
+import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import { createHash, randomUUID } from 'node:crypto';
 import { array, tail, documentFiles, projectDocument, AMENDMENT_LINKS_VERSION } from './activity-index-model.mjs';
 import { downloadDocxBuffer } from './document-text.mjs';
@@ -842,13 +843,28 @@ async function downloadVotingXml(url,{signal}={}) {
   signal?.throwIfAborted();
   const parsed=new URL(url);
   if(parsed.protocol!=='https:'||parsed.hostname!=='data.europarl.europa.eu'||parsed.port||parsed.username||parsed.password||parsed.search||parsed.hash||!/^\/distribution\/.+\.xml$/.test(parsed.pathname))throw new Error('Unapproved official voting XML URL.');
-  const response=await new Promise((resolve,reject)=>https.get(url,{headers:{Accept:'application/xml,application/octet-stream','User-Agent':userAgent('voting aliases')},signal:AbortSignal.any([AbortSignal.timeout(45000),...(signal?[signal]:[])])},resolve).on('error',reject));
+  const response=await new Promise((resolve,reject)=>https.get(url,{headers:{Accept:'application/xml,application/octet-stream','Accept-Encoding':'br, gzip, deflate','User-Agent':userAgent('voting aliases')},signal:AbortSignal.any([AbortSignal.timeout(45000),...(signal?[signal]:[])])},resolve).on('error',reject));
   const limited=upstreamResponseError(response,{source:'documents'});
   if(limited){response.resume();throw limited;}
   if(response.statusCode!==200){response.resume();throw new Error(`Official voting XML unavailable (${response.statusCode}).`);}
-  if(!/(?:xml|octet-stream)/i.test(response.headers['content-type'] || '')){response.destroy();throw new Error('Unexpected official voting XML format.');}
+  if(!/(?:xml|octet-stream)/i.test(response.headers['content-type'] || '')){response.resume();throw new Error('Unexpected official voting XML format.');}
+  const encoding=String(response.headers?.['content-encoding'] || '').trim().toLowerCase();
+  let decoder=null;
+  if(encoding&&encoding!=='identity'){
+    if(encoding==='br')decoder=createBrotliDecompress();
+    else if(encoding==='gzip'||encoding==='x-gzip')decoder=createGunzip();
+    else if(encoding==='deflate')decoder=createInflate();
+    else {response.resume();throw new Error(`Unsupported official voting XML encoding (${encoding}).`);}
+  }
+  const stream=decoder?(response.on('error',error=>decoder.destroy(error)),response.pipe(decoder)):response;
   const chunks=[];let bytes=0;
-  for await(const chunk of response){bytes+=chunk.length;if(bytes>20*1024*1024){response.destroy();throw new Error('Official voting XML exceeds 20 MiB.');}chunks.push(chunk);}
+  try {
+    for await(const chunk of stream){
+      bytes+=chunk.length;
+      if(bytes>20*1024*1024){if(decoder){response.unpipe(decoder);decoder.destroy();}response.destroy();throw new Error('Official voting XML exceeds 20 MiB.');}
+      chunks.push(chunk);
+    }
+  }catch(error){if(decoder){response.unpipe(decoder);decoder.destroy();}response.destroy();throw error;}
   signal?.throwIfAborted();
   return Buffer.concat(chunks).toString('utf8');
 }

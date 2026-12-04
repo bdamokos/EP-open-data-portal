@@ -7,7 +7,7 @@ test('contiguous subjects form groups without merging a later repeated subject',
 });
 test('agreement denominators exclude missing, tied and unrecorded positions',()=>{
  const entries=[{choice:'for',outcome:'ADOPTED',decisionId:'a'},{choice:'against',outcome:'REJECTED',decisionId:'b'},{choice:'for',outcome:'LAPSED',decisionId:'c'}];
- const comparisons={a:{integrity:'complete',majorities:[{id:'EPP',position:'for'},{id:'S&D',position:'against'}],voters:[{personId:'1',position:'for',status:'recorded'}]},b:{integrity:'complete',majorities:[{id:'EPP',position:null},{id:'S&D',position:'against'}],voters:[{personId:'1',position:'against',status:'conflicting'}]},c:{integrity:'partial',majorities:[{id:'EPP',position:'for'}],voters:[{personId:'1',position:'for',status:'recorded'}]}};
+ const comparisons={a:{integrity:'complete',majorities:[{id:'EPP',position:'for'},{id:'S&D',position:'against'}],voters:{for:['1'],against:[],abstaining:[],conflicting:[]}},b:{integrity:'complete',majorities:[{id:'EPP',position:null},{id:'S&D',position:'against'}],voters:{for:[],against:[],abstaining:[],conflicting:['1']}},c:{integrity:'partial',majorities:[{id:'EPP',position:'for'}],voters:{for:['1'],against:[],abstaining:[],conflicting:[]}}};
  const summary=summarizeVotes(entries,comparisons,[{id:'1',name:'Member'},{id:'2',name:'Absent'}]);
  assert.deepEqual(summary.result,{agreed:2,total:2});assert.deepEqual(summary.groups,[{id:'EPP',agreed:1,total:1},{id:'S&D',agreed:1,total:2}]);assert.deepEqual(summary.members,[{id:'1',name:'Member',agreed:1,total:1}]);
 });

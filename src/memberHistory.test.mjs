@@ -7,13 +7,13 @@ import {Window} from 'happy-dom';
 import {freshLoader} from './test-support/viteRunner.mjs';
 
 // Synthetic directory: each unrelated row exercises one of the URL facets.
-const makeMember=(id,firstName,lastName,role,overrides={})=>({id,firstName,lastName,sortName:lastName+' '+firstName,gender:'',countryCode:'HU',groupCode:'PfE',memberships:[{id:'6567',role,classification:'COMMITTEE',current:true}],organizationMemberships:[{id:id===2||id===4?'6831':'9999',current:true}],accounts:[],...overrides});
+const makeMember=(id,firstName,lastName,role,overrides={})=>({id,firstName,lastName,sortName:lastName+' '+firstName,countryCode:'HU',groupCode:'PfE',committees:[['6567',role]],orgIds:[id===2||id===4?'6831':'9999'],accounts:[],...overrides});
 const members=[
   makeMember(1,'Tamás','Deutsch','MEMBER'),
   makeMember(2,'Annamária','Vicsek','MEMBER_SUBSTITUTE'),
   makeMember(3,'Other','Country','MEMBER',{countryCode:'FR'}),
   makeMember(4,'Other','Group','MEMBER',{groupCode:'EPP'}),
-  makeMember(5,'Other','Committee','MEMBER',{memberships:[]}),
+  makeMember(5,'Other','Committee','MEMBER',{committees:[]}),
 ];
 const directory={day:'2026-10-17',members,committees:[{id:'6567',code:'BUDG',names:{en:'Budgets',hu:'Költségvetés'},classification:'COMMITTEE'}],index:{complete:true,loaded:members.length,total:members.length,failed:0,error:null}};
 const selection='committee=6567&country=HU&group=PfE';
@@ -159,26 +159,26 @@ test('opening and leaving an MEP from the member wall are Back/Forward steps',as
  });
 
  test('uncertain observations of a listed committee keep its count qualified',async t=>{
-  const sourceDirectory={...directory,members:members.map(m=>({...m,organizationMemberships:m.id===5?[{id:'6567',current:null}]:[],organizationMembershipsComplete:m.id!==5}))};
+  const sourceDirectory={...directory,members:members.map(m=>({...m,orgIds:[],...(m.id===5?{unknownOrgIds:['6567'],organizationMembershipsComplete:false}:{})}))};
   const h=await harness(t,'organization=6567',sourceDirectory);
   assert.equal(new URLSearchParams(location.search).get('committee'),'6567');
   assert.equal(h.container.querySelector('.explorer-results strong').textContent,'4+');
  });
 
  test('unavailable membership observations keep a committee count qualified',async t=>{
-  const sourceDirectory={...directory,members:members.map(m=>({...m,organizationMemberships:m.id===5?null:[],organizationMembershipsComplete:m.id!==5}))};
+  const sourceDirectory={...directory,members:members.map(m=>({...m,orgIds:m.id===5?null:[],...(m.id===5?{organizationMembershipsComplete:false}:{})}))};
   const h=await harness(t,'committee=6567',sourceDirectory);
   assert.equal(h.container.querySelector('.explorer-results strong').textContent,'4+');
  });
 
  test('uncertainty about another body leaves a committee count exact',async t=>{
-  const sourceDirectory={...directory,members:members.map(m=>({...m,organizationMemberships:[{id:'9999',current:null}],organizationMembershipsComplete:false}))};
+  const sourceDirectory={...directory,members:members.map(m=>({...m,orgIds:[],unknownOrgIds:['9999'],organizationMembershipsComplete:false}))};
   const h=await harness(t,'committee=6567',sourceDirectory);
   assert.equal(h.container.querySelector('.explorer-results strong').textContent,'4');
  });
 
  test('uncertain observations never make a loaded organisation filter count definitive',async t=>{
-  const sourceDirectory={...directory,members:members.map(m=>({...m,organizationMemberships:m.id===4?[{id:'6831',current:true}]:[{id:'6831',current:null}],organizationMembershipsComplete:m.id===4}))};
+  const sourceDirectory={...directory,members:members.map(m=>({...m,orgIds:m.id===4?['6831']:[],...(m.id===4?{}:{unknownOrgIds:['6831'],organizationMembershipsComplete:false})}))};
   const h=await harness(t,'organization=6831',sourceDirectory);
   assert.equal(h.container.querySelector('.explorer-results strong').textContent,'1+');
   assert.deepEqual([...h.container.querySelectorAll('[data-member-id]')].map(n=>Number(n.dataset.memberId)),[4]);

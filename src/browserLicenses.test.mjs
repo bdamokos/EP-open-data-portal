@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {build} from 'vite';
+import {chunkBrowserNotices, collectThirdPartyPackages} from '../scripts/browser-notices.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const normalize = text => text.replace(/\s+/g, ' ').trim();
@@ -16,48 +17,100 @@ test('production JavaScript retains full notices for every bundled dependency', 
   const inventory = JSON.parse(result.output.find(file => file.fileName === 'licenses.json').source);
   const notices = result.output.find(file => file.fileName === 'THIRD_PARTY_JAVASCRIPT_LICENSES.txt').source;
   assert.ok(!notices.includes('*/'), 'notice text must not terminate the JavaScript comment');
-  const banner = `/*!\n${notices.trim()}\n*/`;
-  const normalizedBanner = normalize(banner);
+  const normalizedNotices = normalize(notices);
+  const dependencyLicenseText = new Map();
   assert.ok(inventory.length > 0);
   for (const dependency of inventory) {
     assert.equal(dependency.identifier, dependency.name==='pdfjs-dist'?'Apache-2.0':'MIT', `review the licence for ${dependency.name}`);
-    assert.ok(notices.includes(`${dependency.name}@${dependency.version}`), `update notices for ${dependency.name}@${dependency.version}`);
+    const key = `${dependency.name}@${dependency.version}`;
+    assert.ok(notices.includes(key), `update notices for ${key}`);
     let text = dependency.text;
     if (!text) {
       // This release omits LICENSE in npm; the pinned upstream text is documented in THIRD_PARTY_NOTICES.md.
-      assert.equal(`${dependency.name}@${dependency.version}`, '@nodable/entities@3.1.0');
+      assert.equal(key, '@nodable/entities@3.1.0');
       const reactLicense = await readFile(new URL('../node_modules/react/LICENSE', import.meta.url), 'utf8');
       text = `Copyright (c) 2026 Nodable\n\n${reactLicense.slice(reactLicense.indexOf('Permission is hereby granted'))}`;
     }
-    assert.ok(normalizedBanner.includes(normalize(text)), `missing full licence text for ${dependency.name}`);
+    const normalizedText = normalize(text);
+    dependencyLicenseText.set(key, normalizedText);
+    assert.ok(normalizedNotices.includes(normalizedText), `missing full licence text for ${dependency.name}`);
   }
   // Vite's injected modulepreload polyfill is not part of its package inventory.
   const viteLicense = await readFile(new URL('../node_modules/vite/LICENSE.md', import.meta.url), 'utf8');
   const coreLicense = viteLicense.split('# Licenses of bundled dependencies')[0].split('MIT License')[1];
   assert.ok(coreLicense?.includes('Copyright'), 'review Vite core licence extraction after an upgrade');
-  assert.ok(normalizedBanner.includes(normalize(coreLicense)), 'missing Vite runtime licence');
+  assert.ok(normalizedNotices.includes(normalize(coreLicense)), 'missing Vite runtime licence');
+  for (const dir of ['cmaps', 'standard_fonts', 'wasm']) {
+    assert.ok(notices.includes(`pdfjs-dist/${dir}/`), `missing PDF asset notices for ${dir}`);
+  }
 
   const chunks = result.output.filter(file => file.type === 'chunk');
   assert.ok(chunks.length > 0);
+  let chunksWithBanner = 0;
+  let chunksWithoutBanner = 0;
+  let sawViteRuntime = false;
+  let sawPdfjsChunk = false;
   for (const chunk of chunks) {
-    // Vite may prepend its dynamic-import dependency helper after bundling.
-    const bannerOffset = chunk.code.indexOf(banner);
-    assert.ok(bannerOffset >= 0, `notices stripped from ${chunk.fileName}`);
-    // Rolldown generates source-free re-export facades for shared lazy modules.
-    // They have no original positions; every chunk containing source still needs a map.
-    if (!chunk.map) {
-      assert.equal(Object.keys(chunk.modules).length, 0, `missing source map for ${chunk.fileName}`);
-      assert.match(chunk.code.slice(bannerOffset + banner.length).trim(), /^export\{[^}]+\}from["'][^"']+["'];?$/);
-      continue;
+    const chunkPackages = collectThirdPartyPackages(chunk.moduleIds);
+    const expectedNotices = chunkBrowserNotices(chunk, root).trim();
+    const expectedBanner = expectedNotices ? `/*!\n${expectedNotices}\n*/` : '';
+    const normalizedCode = normalize(chunk.code);
+    for (const key of chunkPackages.keys()) {
+      assert.ok(chunk.code.includes(key), `missing ${key} notice in ${chunk.fileName}`);
+      if (dependencyLicenseText.has(key)) {
+        assert.ok(normalizedCode.includes(dependencyLicenseText.get(key)), `missing full licence text for ${key} in ${chunk.fileName}`);
+      }
     }
-    // JSON data has no generated-code mappings. Code maps retain their offsets.
-    if (!chunk.map.mappings) {
-      assert(chunk.map.sources.every(source=>source.endsWith('.json')));
-      continue;
+    if (expectedBanner) {
+      chunksWithBanner++;
+      // Vite may prepend its dynamic-import dependency helper after bundling.
+      const bannerOffset = chunk.code.indexOf(expectedBanner);
+      assert.ok(bannerOffset >= 0, `notices stripped from ${chunk.fileName}`);
+      if (chunk.isEntry) {
+        assert.ok(normalize(expectedBanner).includes(normalize(coreLicense)), `missing Vite runtime licence in entry ${chunk.fileName}`);
+        sawViteRuntime = true;
+        assert.ok(!expectedBanner.includes('pdfjs-dist@'), `entry ${chunk.fileName} must not embed pdfjs-dist notice`);
+        assert.ok(!expectedBanner.includes('pdfjs-dist/standard_fonts/'), `entry ${chunk.fileName} must not embed PDF asset notices`);
+      }
+      if ([...chunkPackages.values()].some(({pkg}) => pkg.name === 'pdfjs-dist')) {
+        sawPdfjsChunk = true;
+        for (const dir of ['cmaps', 'standard_fonts', 'wasm']) {
+          assert.ok(expectedBanner.includes(`pdfjs-dist/${dir}/`), `missing PDF asset notice for ${dir} in ${chunk.fileName}`);
+        }
+      }
+      // Rolldown generates source-free re-export facades for shared lazy modules.
+      // They have no original positions; every chunk containing source still needs a map.
+      if (!chunk.map) {
+        assert.equal(Object.keys(chunk.modules).length, 0, `missing source map for ${chunk.fileName}`);
+        assert.match(chunk.code.slice(bannerOffset + expectedBanner.length).trim(), /^export\{[^}]+\}from["'][^"']+["'];?$/);
+        continue;
+      }
+      // JSON data has no generated-code mappings. Code maps retain their offsets.
+      if (!chunk.map.mappings) {
+        assert(chunk.map.sources.every(source=>source.endsWith('.json')));
+        continue;
+      }
+      const noticeLines = chunk.code.slice(0, bannerOffset + expectedBanner.length).split('\n').length;
+      assert.ok(chunk.map.mappings.startsWith(';'.repeat(noticeLines)), 'source maps must account for the notice banner and preload helper');
+    } else {
+      chunksWithoutBanner++;
+      assert.equal(chunkPackages.size, 0, `${chunk.fileName} bundles third-party modules without notices`);
+      assert.ok(!chunk.code.includes('Third-party JavaScript notices'), `pure-app chunk ${chunk.fileName} must not embed third-party notices`);
+      if (!chunk.map) {
+        assert.equal(Object.keys(chunk.modules).length, 0, `missing source map for ${chunk.fileName}`);
+        assert.match(chunk.code.trim(), /^export\{[^}]+\}from["'][^"']+["'];?$/);
+        continue;
+      }
+      if (!chunk.map.mappings) {
+        assert(chunk.map.sources.every(source=>source.endsWith('.json')));
+        continue;
+      }
     }
-    const noticeLines = chunk.code.slice(0, bannerOffset + banner.length).split('\n').length;
-    assert.ok(chunk.map.mappings.startsWith(';'.repeat(noticeLines)), 'source maps must account for the notice banner and preload helper');
   }
+  assert.ok(chunksWithBanner > 0, 'expected at least one third-party chunk with embedded notices');
+  assert.ok(chunksWithoutBanner > 0, 'expected pure-app and locale chunks without third-party notices');
+  assert.ok(sawViteRuntime, 'expected entry chunk with Vite runtime licence');
+  assert.ok(sawPdfjsChunk, 'expected pdfjs-dist chunk with PDF asset notices');
 
   const manifest = JSON.parse(result.output.find(file => file.fileName === '.vite/manifest.json').source);
   const emitted = new Set(Object.values(manifest).map(entry => entry.file));
@@ -82,7 +135,16 @@ test('production JavaScript retains full notices for every bundled dependency', 
   for (const key of [...secondary,...languages.map(language=>`src/ui-locales/${language}.json`)]) assert(!initial.has(key), `${key} was pulled into the initial load`);
   const initialFiles = new Set([...initial].map(key => manifest[key].file));
   const initialSources = chunks.filter(chunk => initialFiles.has(chunk.fileName)).flatMap(chunk => chunk.map.sources);
-  for (const name of ['Saved.tsx', 'Amendments.tsx', 'MemberVotes.tsx', 'DocumentContextReader.tsx', 'MemberMotionReader.tsx', 'DossierVoteText.tsx', 'MotionAmendments.tsx', 'europeMap.ts', 'worldMap.ts', 'PlacesMap.tsx', 'Topics.tsx', 'TopicTrends.tsx', 'pdf.mjs']) {
+  for (const name of ['Saved.tsx', 'Amendments.tsx', 'MemberVotes.tsx', 'DocumentContextReader.tsx', 'MemberMotionReader.tsx', 'DossierVoteText.tsx', 'MotionAmendments.tsx', 'europeMap.ts', 'worldMap.ts', 'PlacesMap.tsx', 'Topics.tsx', 'TopicTrends.tsx', 'pdf.mjs', 'plural-forms.json', 'existing.json', 'uiCatalogues.mjs']) {
     assert(!initialSources.some(source => source.endsWith('/' + name)), `${name} remains eager through another export`);
   }
+
+  // Verify each lazy locale chunk carries only its own existing & plural-forms slices.
+  const huChunk = chunks.find(chunk => chunk.fileName === manifest['src/ui-locales/hu.json'].file);
+  const gaChunk = chunks.find(chunk => chunk.fileName === manifest['src/ui-locales/ga.json'].file);
+  assert.ok(huChunk && gaChunk, 'expected emitted locale chunks for hu and ga');
+  assert.ok(huChunk.code.includes('Tagok') && huChunk.code.includes('EP-képviselő'), 'hu chunk must include its own existing and plural-forms data');
+  assert.ok(!huChunk.code.includes('bhFeisire'), 'hu chunk must not include other languages plural forms');
+  assert.ok(gaChunk.code.includes('bhFeisire'), 'ga chunk must include its own plural-forms data');
+  assert.ok(!gaChunk.code.includes('EP-képviselő'), 'ga chunk must not include other languages plural forms');
 });

@@ -14,7 +14,7 @@ import {amendmentTarget} from './amendments.mjs';
 import {legacyAmendmentDocument} from './upcoming-amendments.mjs';
 import {documentProcedures,heldDocument,placeVotingLists} from './ballot-placement.mjs';
 export const UPCOMING_VOTES_VERSION=7;
-export const BALLOT_COMPARISON_VERSION=2;
+export const BALLOT_COMPARISON_VERSION=3;
 const tail=x=>String(x?.id||x||'').split('/').at(-1);
 const list=x=>x==null?[]:Array.isArray(x)?x:[x];
 // Plenary amendments target reports and motions only. A Commission proposal
@@ -102,6 +102,12 @@ export async function upcomingVotes(query,{store=null,inputs=ballotInputs,cache=
   }
   const result={version:UPCOMING_VOTES_VERSION,sittingId:query.sitting,items};if(key)cache?.set(key,result);return result;
 }
+// Person identifiers by position; a voter without exactly one recorded position stays listed apart.
+const positionGroups=voters=>{
+  const groups={for:[],against:[],abstaining:[],conflicting:[]};
+  for(const {personId,position,status} of voters)groups[status==='recorded'&&position in groups?position:'conflicting'].push(personId);
+  return groups;
+};
 // One sitting-wide read, independent of the presence or values of local choices.
 export async function ballotComparisons(query,{store=null,reader=memberVotes,inputs=ballotInputs,...options}={}) {
   if(!store&&inputs===ballotInputs)throw new HttpError(503,'ballot_unavailable','Ballot unavailable.');
@@ -116,7 +122,7 @@ export async function ballotComparisons(query,{store=null,reader=memberVotes,inp
   const context=decisionVotesContext(day,store,{derived:ballotEvidence.derived}),items=[];
   for(const decisionId of bound){const data=projectDecisionVotes({...heldQuery,decision:decisionId},snapshot,{store,context});
     if(data.decision?.method!=='VOTE_ELECTRONIC_ROLLCALL')continue;
-    items.push({decisionId,integrity:data.integrity,voters:data.voters.map(({personId,position,status})=>({personId,position,status})),majorities:data.integrity==='complete'?groupMajorities(data.voters):[]});
+    items.push({decisionId,integrity:data.integrity,voters:positionGroups(data.voters),majorities:data.integrity==='complete'?groupMajorities(data.voters):[]});
   }
   const result={version:BALLOT_COMPARISON_VERSION,sittingId:query.sitting,snapshotId:snapshot.id,items};if(key)cache?.set(key,result);return result;
 }
