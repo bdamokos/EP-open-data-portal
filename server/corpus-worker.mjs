@@ -206,8 +206,9 @@ export class CorpusWorker {
       } else if(task.done) {
         // Months touching the last week are rechecked daily over those seven days only; the whole month is read weekly.
         const recent=range.end>=day(now-7*DAY),recentStart=day(now-7*DAY),fullAt=task.body?.recentWindow?task.body.fullAt||0:task.done_at||0;
-        if(!recent||now-fullAt>=RECHECK_EVERY){if(now-(task.done_at||0)>=(recent?DAY:RECHECK_EVERY))this.store.reopen(key,body,PRIORITY.speeches);}
-        else if(now-(task.done_at||0)>=DAY)this.store.reopen(key,{...body,start:recentStart>range.start?recentStart:range.start,recentWindow:true,fullAt},PRIORITY.speeches);
+        // The weekly deadline counts from the last full read, also after the month leaves the recent window.
+        if(now-fullAt>=RECHECK_EVERY){if(!recent||now-(task.done_at||0)>=DAY)this.store.reopen(key,body,PRIORITY.speeches);}
+        else if(recent&&now-(task.done_at||0)>=DAY)this.store.reopen(key,{...body,start:recentStart>range.start?recentStart:range.start,recentWindow:true,fullAt},PRIORITY.speeches);
       }
     }
     this.store.set('speechLanguages',this.languages);

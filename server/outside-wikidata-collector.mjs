@@ -8,16 +8,18 @@ const settledDelay=(appearances,now)=>appearances.length&&appearances.every(a=>D
 export const OUTSIDE_WIKIDATA_POLICY='unique-human-politician-or-office-v2';
 const generationOf=s=>s.get('working')?.generation||s.get('active');
 const dueSql=`SELECT DISTINCT o.person FROM outside_contributions o LEFT JOIN sources s ON s.generation=o.generation AND s.key='wikidata:person:'||o.person
- WHERE o.generation=? AND o.date<=? AND json_extract(o.body,'$.term')=10 AND (COALESCE(json_extract(s.body,'$.nextRead'),0)<=? OR COALESCE(json_extract(s.body,'$.policy'),'')<>? OR o.date>substr(s.fetched_at,1,10)) ORDER BY o.person LIMIT 1`;
-export function outsideWikidataDue(store,now){const g=generationOf(store);return Boolean(g&&store.db.prepare(dueSql).get(g,brusselsDay(now),now,OUTSIDE_WIKIDATA_POLICY));}
+ WHERE o.generation=? AND o.date<=? AND json_extract(o.body,'$.term')=10 AND (COALESCE(json_extract(s.body,'$.nextRead'),0)<=? OR COALESCE(json_extract(s.body,'$.policy'),'')<>? OR o.date>substr(s.fetched_at,1,10) OR json_extract(s.body,'$.inputs')<>(SELECT COUNT(*) FROM outside_contributions c WHERE c.generation=o.generation AND c.person=o.person AND c.date<=? AND json_extract(c.body,'$.term')=10)) ORDER BY o.person LIMIT 1`;
+export function outsideWikidataDue(store,now){const g=generationOf(store);return Boolean(g&&store.db.prepare(dueSql).get(g,brusselsDay(now),now,OUTSIDE_WIKIDATA_POLICY,brusselsDay(now)));}
 export async function collectOutsideWikidata(worker,{request=outsideWikidataRequest}={}){
  const s=worker.store,generation=generationOf(s),now=worker.clock();if(!generation||worker.budget-worker.requests<OUTSIDE_WIKIDATA_LIMITS.names+2||worker.controller.signal.aborted)return false;
- s.assertWriter();const row=s.db.prepare(dueSql).get(generation,brusselsDay(now),now,OUTSIDE_WIKIDATA_POLICY);if(!row)return false;
+ s.assertWriter();const row=s.db.prepare(dueSql).get(generation,brusselsDay(now),now,OUTSIDE_WIKIDATA_POLICY,brusselsDay(now));if(!row)return false;
  const personId=row.person,prior=s.source(generation,'wikidata:person:'+personId)?.work;
  const appearances=outsideSpeakerAppearances(s,generation,personId).filter(a=>a.term===10&&a.date<=brusselsDay(now));
  const pending=new Set(resolveOutsideSpeaker(personId,appearances).unavailable),names=[...new Map(appearances.filter(a=>pending.has(a.id)&&a.header?.name).map(a=>[normalizeOutsideName(a.header.name),a.header.name])).values()];
  const save=value=>{s.putSource(generation,'wikidata:person:'+personId,'wikidata-person',value,value.fetchedAt);s.set('storyProjectionDirty',true);};
- const common={policy:OUTSIDE_WIKIDATA_POLICY,personId,names:names.map(normalizeOutsideName),fetchedAt:new Date(now).toISOString()};
+ // Any change in the contribution count reopens a settled read, including older speeches added later.
+ const inputs=s.db.prepare("SELECT COUNT(*) n FROM outside_contributions WHERE generation=? AND person=? AND date<=? AND json_extract(body,'$.term')=10").get(generation,personId,brusselsDay(now)).n;
+ const common={inputs,policy:OUTSIDE_WIKIDATA_POLICY,personId,names:names.map(normalizeOutsideName),fetchedAt:new Date(now).toISOString()};
  if(!pending.size){save({...common,status:'not-needed',candidates:[],nextRead:now+settledDelay(appearances,now)});return true;}
  // An unresolved EP name is an input gap, never a known empty candidate set.
  if(!names.length||names.length>OUTSIDE_WIKIDATA_LIMITS.names){save({...common,status:'unavailable',reason:'ep-name-unavailable',nextRead:now+7*DAY});return true;}
