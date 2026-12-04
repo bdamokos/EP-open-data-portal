@@ -31,10 +31,7 @@ const zstdDictionarySupported = (() => {
   }
 })();
 
-const skipOption = {
-  ...loopback,
-  skip: loopback.skip ?? (!zstdDictionarySupported && "zstd dictionary support is unavailable in this Node version"),
-};
+const dictionarySkip = !zstdDictionarySupported && "zstd dictionary support is unavailable in this Node version";
 
 const prepare = fileURLToPath(new URL("../scripts/prepare-entry-dictionary.mjs", import.meta.url));
 
@@ -58,7 +55,7 @@ function httpGet(base, urlPath, headers = {}, method = "GET") {
   });
 }
 
-test("the entry pilot serves only the supplied predecessor and isolates full responses", skipOption, async (t) => {
+test("the entry pilot serves only the supplied predecessor and isolates full responses", { ...loopback, skip: loopback.skip ?? dictionarySkip }, async (t) => {
   const scratch = await mkdtemp(path.join(tmpdir(), "static-dictionary-"));
   t.after(() => rm(scratch, { recursive: true, force: true }));
   async function build(version, suffix, body) {
@@ -161,7 +158,7 @@ test("the entry pilot serves only the supplied predecessor and isolates full res
   assert.deepEqual(primed.assets[current.asset].variants, []);
 });
 
-test("rolling >= 7-day history retains multiple versions across JS and CSS chunks and prunes expired ones", skipOption, async (t) => {
+test("rolling >= 7-day history retains multiple versions across JS and CSS chunks and prunes expired ones", { ...loopback, skip: loopback.skip ?? dictionarySkip }, async (t) => {
   const scratch = await mkdtemp(path.join(tmpdir(), "static-dictionary-history-"));
   t.after(() => rm(scratch, { recursive: true, force: true }));
   const historyDir = path.join(scratch, "history");
@@ -300,7 +297,7 @@ test("rolling >= 7-day history retains multiple versions across JS and CSS chunk
   assert.deepEqual(zstdDecompressSync(gapRes.body.subarray(40), { dictionary: day8.index.body }), day20.index.body);
 });
 
-test("legacy v1 single-variant entry-dictionary.json remains supported", skipOption, async (t) => {
+test("legacy v1 single-variant entry-dictionary.json remains supported", { ...loopback, skip: loopback.skip ?? dictionarySkip }, async (t) => {
   const scratch = await mkdtemp(path.join(tmpdir(), "static-dictionary-v1-"));
   t.after(() => rm(scratch, { recursive: true, force: true }));
   const { sendResolvedFile } = await import("./static-files.mjs");
