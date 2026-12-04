@@ -27,7 +27,11 @@ test('only the profile wrapper enriches bodies and reuses the exact primary pers
   assert.deepEqual(requests,['/api/v2/meps/124936','/api/v2/meps/show-current']);
   const enriched=await odpProfileWithMemberships('124936');
   assert.equal(requests.filter(url=>url==='/api/v2/meps/124936').length,1);
-  assert.equal(enriched.membershipHistory.items.length,2);assert.equal(enriched.membershipHistory.items[0].body.prefLabel.fr,'Parti Socialiste');
+  assert.equal(enriched.membershipHistory.items.length,2);
+  assert.equal('observations' in enriched.membershipHistory,false);assert.equal(enriched.membershipHistory.items.some(row=>'observation' in row),false);
+  assert.equal('organizationMemberships' in enriched,false);
+  assert.equal(enriched.committeeMemberships.items.some(card=>card.periods.some(period=>'observations' in period)),false);
+  assert.deepEqual(Object.keys(enriched.membershipHistory.items[0].body).filter(key=>!['id','identifier','label','classification','prefLabel','temporal','isVersionOf','represents','source'].includes(key)),[]);assert.equal(enriched.membershipHistory.items[0].body.prefLabel.fr,'Parti Socialiste');
   assert.equal(enriched.parliamentaryService.complete,true);assert.equal(enriched.currentAffiliation.status,'not-current');
   assert.equal(enriched.committeeMemberships.complete,true);assert.equal(enriched.committeeMemberships.items.length,1);assert.deepEqual(enriched.committeeMemberships.items[0].roles,[]);assert.equal(enriched.committeeMemberships.items[0].periods[0].current,false);assert.equal(enriched.memberships[0].current,false);
   assert.equal((await odpProfile('124936')).membershipHistory,undefined);
@@ -50,7 +54,7 @@ test('only the profile wrapper enriches bodies and reuses the exact primary pers
   assert.equal(malformed.membershipHistory.observationComplete,false);
   assert.equal(malformed.membershipHistory.observationIssues.length,3);
   assert.equal(malformed.membershipHistory.items.length,2);
-  assert.deepEqual(malformed.membershipHistory.observations.slice(-3),[{},'bad',null]);
+  assert.equal('observations' in malformed.membershipHistory,false);
   assert.equal(malformed.committeeMemberships.complete,false);
   assert.match(malformed.committeeMemberships.error,/incomplete/);
   failMember=true;
@@ -65,7 +69,7 @@ test('only the profile wrapper enriches bodies and reuses the exact primary pers
   }
   invalidMember=false;person.hasMembership=[];failMember=false;
   const refreshed=await odpProfileWithMemberships('124936');
-  assert.equal(refreshed.membershipHistory.observationComplete,true);assert.deepEqual(refreshed.membershipHistory.observations,[]);
+  assert.equal(refreshed.membershipHistory.observationComplete,true);assert.equal('observations' in refreshed.membershipHistory,false);
   const reads=requests.filter(url=>url==='/api/v2/meps/124936').length;
   await odpProfileWithMemberships('124936');assert.equal(requests.filter(url=>url==='/api/v2/meps/124936').length,reads,'recovered records reuse their cache');
 });

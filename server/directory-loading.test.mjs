@@ -284,10 +284,8 @@ test('cold profiles project membership status and completeness after body enrich
   console.log(JSON.stringify({ended,uncertain}));process.exit(0);
  `);
  assert.equal(out.ended.membershipHistory.items[0].body.temporal.endDate,'2025-01-01');
- assert.equal(out.ended.organizationMemberships[0].current,false,'returned status reflects its own enriched body record');
- assert.equal(out.ended.organizationMembershipsComplete,true);
- assert.equal(out.uncertain.organizationMemberships[0].current,null,'invalid enriched bounds remain uncertain');
- assert.equal(out.uncertain.organizationMembershipsComplete,false);
+ assert.equal('organizationMemberships' in out.ended||'organizationMemberships' in out.uncertain,false,'the profile payload omits the unread organisation rows');
+ assert.equal(out.uncertain.membershipHistory.items[0].body.temporal.endDate,'2026-02-30');
 });
 
 test('slim directory strips historical rows, omits ambiguous partyId, and trims committee names when lang is requested',async t=>{

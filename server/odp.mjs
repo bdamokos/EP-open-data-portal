@@ -365,6 +365,7 @@ export async function odp(
   if(stored&&validate) {
     try {validate(stored.payload);} catch {stored=undefined;}
   }
+  if(stored&&/^\/corporate-bodies\/(?:[1-9]\d*|ep-[1-9]\d*)$/.test(endpoint))ttl=bodyAgeLimit(stored,ttl);
   if(cachedOnly) {
     if(!stored)throw new HttpError(404,'odp_cache_miss','This source record is not retained.');
     return {...stored,stale:stored.fetchedAt<settledAfter || Date.now()-stored.fetchedAt>=ttl || daily&&dayOf(stored.fetchedAt)!==today()};
@@ -536,6 +537,13 @@ const BODY_BATCH = 100;
 // Bodies rarely change, and the daily feed sync refreshes those Parliament
 // republishes. The age limit is only a backstop for missed feed entries.
 const BODY_TTL = 7 * 24 * 60 * 60 * 1000;
+// A body whose retained record names a past end date no longer changes except
+// through a feed correction, which the daily feed sync applies by ID.
+const ENDED_BODY_TTL = 90 * 24 * 60 * 60 * 1000;
+const bodyAgeLimit = (record, ttl = BODY_TTL) => {
+  const end = record?.payload?.data?.[0]?.temporal?.endDate;
+  return typeof end === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(end) && end < today() ? Math.max(ttl, ENDED_BODY_TTL) : ttl;
+};
 const bodyId = /^(?:[1-9]\d*|ep-[1-9]\d*)$/;
 const bodyEndpoint = id => `/corporate-bodies/${id}`;
 const sourceKey = endpoint => {
@@ -578,7 +586,7 @@ export async function prefetchCorporateBodies(ids, {signal = requestSignal(), pr
       // A recent single-read failure keeps its cooldown; the reader decides.
       if ((refreshFailures.get(key)?.retryAt || 0) > Date.now()) return;
       const held = await peekSource(key, signal, memory);
-      if (!held || Date.now() - held.fetchedAt >= BODY_TTL || held.fetchedAt < (updates?.get(id) ?? -Infinity)) missing.push(id);
+      if (!held || Date.now() - held.fetchedAt >= bodyAgeLimit(held) || held.fetchedAt < (updates?.get(id) ?? -Infinity)) missing.push(id);
     }));
     signal?.throwIfAborted();
     if (!missing.length) continue;
@@ -601,7 +609,8 @@ export async function prefetchCorporateBodies(ids, {signal = requestSignal(), pr
 }
 let bodyWarmup = null;
 // Keeps every corporate body retained on disk so a profile's first view reads
-// locally. The catalogue page and batches run in the background queue.
+// locally. Ended bodies are re-read only after their longer age limit; the feed
+// sync refreshes any body Parliament republishes.
 export function startCorporateBodyWarmup({intervalMs = 24 * 60 * 60 * 1000} = {}) {
   const run = () => {
     if (!cacheDir || bodyWarmup) return;
@@ -679,7 +688,7 @@ let directoryDetailsPromise;
 let directoryDetailWork;
 let committeeDetails = {complete:false,loaded:0,total:0,failed:0,error:null};
 export const DIRECTORY_VERSION = 7;
-export const PROFILE_VERSION = 9;
+export const PROFILE_VERSION = 10;
 let directoryError = null;
 let indexPromise;
 let indexState = {
@@ -902,6 +911,15 @@ const bodyRequest = (endpoint, params, options) => odp(endpoint, params, {ttl:BO
 const readCommitteeMemberships = createCommitteeMembershipReader({request:bodyRequest});
 const readProfileMemberships = createProfileMembershipReader({request:bodyRequest});
 const rejectedProfileObservations = new Set();
+// The profile page reads only these body fields. Raw observations and the full
+// JSON-LD bodies stay server-side; every kept value is copied unchanged.
+const WIRE_BODY_FIELDS=['id','identifier','label','classification','prefLabel','temporal','isVersionOf','represents','source'];
+function wireMembershipHistory({observations:_observations,items,...history}) {
+  return {...history,items:items.map(({observation:_observation,body,...item})=>({...item,body:body&&Object.fromEntries(WIRE_BODY_FIELDS.filter(key=>key in body).map(key=>[key,body[key]]))}))};
+}
+function wireCommitteeMemberships({items,...history}) {
+  return {...history,items:items.map(card=>({...card,periods:card.periods.map(({observations:_observations,...period})=>period)}))};
+}
 export async function odpProfileWithMemberships(id) {
   let {profile,record} = await loadProfile(id);
   const parentSignal=requestSignal();
@@ -931,13 +949,11 @@ export async function odpProfileWithMemberships(id) {
     committeeMemberships.error=membershipHistory.observationAvailable?'Some membership records are incomplete. Available committee history is shown.':'Committee membership information is unavailable.';
   }
   const currentRosterMatched=profile.currentAffiliation.status==='matched';
-  const organizationSnapshot=organizationMembershipSnapshot(record.payload.data[0],today(),knownOrganizationBodies);
-  return {...profile,
-    organizationMemberships:organizationSnapshot.items,
-    organizationMembershipsComplete:organizationSnapshot.complete,
+  const {organizationMemberships:_organizations,organizationMembershipsComplete:_organizationsComplete,...wireProfile}=profile;
+  return {...wireProfile,
     memberships:currentRosterMatched?profile.memberships:profile.memberships.map(row=>({...row,current:false})),
-    membershipHistory,
-    committeeMemberships:currentRosterMatched?committeeMemberships:{...committeeMemberships,items:committeeMemberships.items.map(card=>({...card,roles:[],periods:card.periods.map(period=>({...period,current:false}))}))},
+    membershipHistory:wireMembershipHistory(membershipHistory),
+    committeeMemberships:wireCommitteeMemberships(currentRosterMatched?committeeMemberships:{...committeeMemberships,items:committeeMemberships.items.map(card=>({...card,roles:[],periods:card.periods.map(period=>({...period,current:false}))}))}),
   };
 }
 function startIndex() {

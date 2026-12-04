@@ -135,6 +135,30 @@ test('retained bodies stay fresh for days and refresh when the feed republishes 
   assert.deepEqual(requests,['/api/v2/corporate-bodies/2'],'the age limit is a backstop');
 });
 
+test('ended bodies stay fresh for 90 days while open-ended bodies use the 7-day limit',async t=>{
+  const dir=await mkdtemp(path.join(tmpdir(),'corporate-body-ended-'));
+  const previous=process.env.ODP_CACHE_DIR;process.env.ODP_CACHE_DIR=dir;
+  t.after(async()=>{if(previous===undefined)delete process.env.ODP_CACHE_DIR;else process.env.ODP_CACHE_DIR=previous;await rm(dir,{recursive:true,force:true});});
+  const requests=[];
+  t.mock.method(globalThis,'fetch',async input=>{
+    const url=new URL(input);requests.push(url.pathname);
+    const ids=url.pathname.match(/^\/api\/v2\/corporate-bodies\/([\d,]+)$/)?.[1].split(',');
+    if(ids)return Response.json({data:ids.map(id=>({id:'org/'+id,identifier:id,label:'x',temporal:id==='1'?{startDate:'2004-07-20',endDate:'2009-07-13'}:{startDate:'2024-07-16'}}))});
+    assert.fail('Unexpected upstream read '+url.pathname);
+  });
+  const {odp,prefetchCorporateBodies}=await import('./odp.mjs?ended');
+  await prefetchCorporateBodies(['1','2'],{signal:undefined});
+  const fetchedAt=(await odp('/corporate-bodies/1',{},{cachedOnly:true})).fetchedAt;
+  requests.length=0;
+  t.mock.timers.enable({apis:['Date'],now:fetchedAt+30*24*60*60*1000});
+  await prefetchCorporateBodies(['1','2'],{signal:undefined});
+  assert.deepEqual(requests,['/api/v2/corporate-bodies/2'],'only the open-ended body is read again');
+  assert.equal((await odp('/corporate-bodies/1',{},{cachedOnly:true,ttl:7*24*60*60*1000})).stale,false);
+  requests.length=0;t.mock.timers.setTime(fetchedAt+91*24*60*60*1000);
+  await prefetchCorporateBodies(['1'],{signal:undefined});
+  assert.deepEqual(requests,['/api/v2/corporate-bodies/1'],'the longer limit is still a backstop');
+});
+
 test('a retained committee record that fails validation is read again by the daily sync',async t=>{
   const dir=await mkdtemp(path.join(tmpdir(),'corporate-body-invalid-'));
   const previous=process.env.ODP_CACHE_DIR;process.env.ODP_CACHE_DIR=dir;
