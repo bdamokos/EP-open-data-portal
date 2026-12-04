@@ -1,11 +1,15 @@
-import {useLayoutEffect, useRef, useState} from 'react';
+import {useContext, useLayoutEffect, useRef, useState} from 'react';
 import {versionedPortraitUrl} from '../server/portrait-version.mjs';
+import {PortraitSizeContext, supportsAvif, type PortraitSize} from './portraitFormat';
 
 type State = {url: string; phase: 'loading'|'loaded'|'error'};
 
-export function usePortraitImage(url: string, fallback: string, lazy = true) {
+export function usePortraitImage(url: string, fallback: string, lazy = true, size?: PortraitSize) {
   const imageRef = useRef<HTMLImageElement>(null);
-  const source = versionedPortraitUrl(url);
+  const inherited = useContext(PortraitSizeContext);
+  // The format is fixed per mount so a late AVIF probe never changes a loading image.
+  const [avif] = useState(supportsAvif);
+  const source = versionedPortraitUrl(url, {size: size ?? inherited, avif});
   const [state, setState] = useState<State>({url, phase: 'loading'});
   const phase = state.url === url ? state.phase : 'loading';
 
