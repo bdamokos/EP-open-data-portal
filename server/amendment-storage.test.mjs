@@ -4,6 +4,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {ActivityStore,ACTIVITY_SCHEMA_GATES} from './activity-index-store.mjs';
+import {ActivityWorker} from './activity-index-worker.mjs';
 import {amendmentById,amendmentContributors,amendmentsPage,saveAmendmentRows} from './amendments-store.mjs';
 import {amendmentBodyGcPending,amendmentRowWriter,collectAmendmentBodies} from './amendment-storage.mjs';
 import {discardGenerationBegin} from './generation-begin.mjs';
@@ -243,4 +244,25 @@ test('startup can rebuild each schema gate on the shared layout',async t=>{
     try {assert.equal(prepared.get(key),value);assert.equal(layout(prepared.db),'view');}
     finally {prepared.close();}
   });
+});
+
+test('a busy worker collects a large body queue between dispatches, not once per run',async t=>{
+  const {directory}=fixture(t);
+  migrate(directory);
+  const store=open(directory),{db}=store;
+  const worker=new ActivityWorker(store,{clock,recoveryMode:'normal',budget:3});
+  t.after(()=>{worker.stop();store.close();});
+  const {generation}=store.beginCycle();
+  const before=countBodies(db),queued=450;
+  store.transaction(()=>{
+    const insert=db.prepare('INSERT INTO amendment_bodies(body) VALUES (?)'),enqueue=db.prepare('INSERT INTO amendment_body_gc VALUES (?)');
+    for(let i=0;i<queued;i++)enqueue.run(insert.run(body(1000+i)).lastInsertRowid);
+  });
+  for(let i=0;i<3;i++)store.enqueue(generation,'/busy/'+i,'document',{endpoint:'/busy/'+i},120);
+  const dispatched=[];
+  worker.task=async task=>{dispatched.push(task.key);worker.requests++;store.finishTask(task);};
+  store.release();await worker.runIteration();
+  assert.equal(dispatched.length,3,'the run stays busy for its whole budget');
+  assert.equal(amendmentBodyGcPending(db),false);
+  assert.equal(countBodies(db),before);
 });
