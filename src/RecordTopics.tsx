@@ -4,7 +4,7 @@ import {useInsightData} from './InsightData';
 import {UiMessage} from './UiI18nReact';
 import {topicsHref,titleParts,agendaTitle} from './topicPresentation.mjs';
 import type {RecordTopic} from './TopicsTypes';
-import './Topics.css';
+import './RecordTopics.css';
 const Batch=createContext<Map<string,RecordTopic>|null>(null);
 const BatchProgress=createContext({waiting:false,ready:true});
 export const TopicsShown=createContext(false);

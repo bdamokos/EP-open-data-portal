@@ -238,3 +238,31 @@ test('validated response reuse retains age, refresh route, bounds and access inv
   const old=await expired.get('from');expired.expireMatching(()=>true);expired.reuse('from','to',old);
   assert.notEqual(await expired.get('to'),old,'reuse cannot renew an expired entry');
 });
+
+test('a route-specific freshness window keeps slow-changing reads and still honours force', async t => {
+  let now = 1_000_000; const calls = [];
+  t.mock.method(Date, 'now', () => now);
+  const client = createDataClient(async route => { calls.push(route); return { route }; }, { maxAgeFor: (_data, route) => route === 'directory' ? 300_000 : 30_000 });
+  await client.get('directory'); await client.get('latest/1');
+  now += 60_000;
+  await client.get('directory'); await client.get('latest/1');
+  assert.deepEqual(calls, ['directory', 'latest/1', 'latest/1']);
+  await client.get('directory', { force: true });
+  assert.equal(calls.at(-1), 'directory');
+});
+
+test('shared reads stay saved for five minutes only when whole', async () => {
+  const {sharedReadMaxAge}=await import('./client.mjs');
+  const source=extra=>({stale:false,refreshInProgress:false,refreshError:null,...extra});
+  const calendar=(status,extra,sourceExtra)=>({coverage:{status,years:[{sources:[source(sourceExtra)],...extra}]}});
+  assert.equal(sharedReadMaxAge(calendar('complete'),'vote-periods'),300_000);
+  assert.equal(sharedReadMaxAge(calendar('partial'),'vote-periods'),30_000);
+  assert.equal(sharedReadMaxAge(calendar('complete',{error:{code:'upstream_busy'}}),'vote-periods'),30_000);
+  assert.equal(sharedReadMaxAge(calendar('complete',{},{stale:true}),'vote-periods'),30_000);
+  assert.equal(sharedReadMaxAge(calendar('complete',{},{refreshInProgress:true}),'vote-periods'),30_000);
+  assert.equal(sharedReadMaxAge({weeks:[]},'vote-periods'),30_000);
+  assert.equal(sharedReadMaxAge(null,'vote-periods'),30_000);
+  assert.equal(sharedReadMaxAge({},'directory'),300_000);
+  assert.equal(sharedReadMaxAge({committeeDetails:{error:'x'}},'directory'),30_000);
+  assert.equal(sharedReadMaxAge({},'other'),30_000);
+});
