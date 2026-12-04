@@ -55,10 +55,10 @@ export interface Directory {
   };
 }
 export interface ProfileMembershipHistory {
-  version:number;observationAvailable:boolean;observationComplete:boolean;observationIssues:{index:number;issues:string[]}[];observations:unknown[]|null;labelsComplete:boolean;dateIssues:boolean;complete:boolean;error:string|null;
+  version:number;observationAvailable:boolean;observationComplete:boolean;observationIssues:{index:number;issues:string[]}[];labelsComplete:boolean;dateIssues:boolean;complete:boolean;error:string|null;
   sources:{url:string;retrievedFrom?:string;fetchedAt:string;stale:boolean}[];
   items:{index:number;section:'national-parties'|'political-groups'|'delegations'|'other-roles';membershipId:string|null;bodyId:string|null;
-    role:string|null;classification:string|null;start:unknown;end:unknown;dateIssues:string[];observation:unknown;
+    role:string|null;classification:string|null;start:unknown;end:unknown;dateIssues:string[];
     body:({id:string;identifier:string;prefLabel?:Record<string,string>;classification:string;temporal?:unknown;isVersionOf?:unknown;
       source:{url:string;retrievedFrom?:string;fetchedAt:string;stale:boolean}} & Record<string,unknown>)|null}[];
 }
@@ -69,8 +69,6 @@ export interface MemberProfile extends MemberSummary {
   hasNews?:boolean|null;
   hasVideo?:boolean|null;
   memberships: Membership[] | null;
-  organizationMemberships?: (Omit<Membership,'current'> & {current:boolean|null})[] | null;
-  organizationMembershipsComplete?:boolean;
   membershipHistory?:ProfileMembershipHistory;
   birthDate?: string;
   birthPlace?: string;
@@ -91,8 +89,7 @@ export interface MemberProfile extends MemberSummary {
     version:number;day:string;complete:boolean;error:string|null;
     sources:{url:string;retrievedFrom?:string;fetchedAt:string;stale:boolean}[];
     items:{id:string;identity:string;code:string;names:Record<string,string>;roles:string[];
-      periods:{role:string;classification:string;start:string|null;end:string|null;current:boolean;
-        observations:{membershipId:string|null;bodyId:string;role:string;classification:string;start:string|null;end:string|null}[]}[]}[];
+      periods:{role:string;classification:string;start:string|null;end:string|null;current:boolean}[]}[];
   };
 }
 export type SpeakerRoleLabel={text:string;language:string;reuse?:{personId:string;currentSpeechId:string;currentDate:string;currentSource:{url:string;fetchedAt:string};speechId:string;date:string;source:{url:string;fetchedAt:string};compared:{language:string;current:string;previous:string}[]}};

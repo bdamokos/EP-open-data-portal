@@ -12,7 +12,7 @@ export function CommitteeMemberships({profile,committees,lang,roleName,date,retr
   const history=profile.committeeMemberships;
   const currentRosterMatched=profile.currentAffiliation?.status==='matched';
   const current=orderedMemberships(profile.memberships || [],committees);
-  const cards=history?.items || current.map(m=>({id:m.id,identity:'body/'+m.id,code:m.id,names:{},roles:[m.role],periods:[{...m,observations:[]}]}));
+  const cards=history?.items || current.map(m=>({id:m.id,identity:'body/'+m.id,code:m.id,names:{},roles:[m.role],periods:[m]}));
   const ranks=['CHAIR','CHAIR_VICE','VICE_CHAIR','MEMBER','MEMBER_SUBSTITUTE'];
   const rank=(roles:string[])=>Math.min(...roles.map(role=>ranks.includes(role) ? ranks.indexOf(role) : 9));
   const order=(card:typeof cards[number])=>{const code=committees.find(c=>c.id===card.id)?.code||card.code;const i=committeeOrder.indexOf(code);return (i<0) ? 999 : i;};
