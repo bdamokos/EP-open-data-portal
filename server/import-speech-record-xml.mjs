@@ -29,6 +29,7 @@ import {languageCode} from './ep-links.mjs';
 import {groupVoiceJobKey} from './group-voices-store.mjs';
 import {WEBSITE_ACQUISITION,WEBSITE_RECHECK_MS,logSpeechGapChange,observeSpeechGap,speechSourceGapSchema} from './speech-source-gaps.mjs';
 import {speakerIsChair} from '../src/speakerNames.mjs';
+import {sourceStorage} from './source-storage.mjs';
 
 const refuse=message=>{throw Object.assign(new Error(message),{code:'import_refused'});};
 const LANGUAGE_URIS=Object.fromEntries(['BUL','SPA','CES','DAN','DEU','EST','ELL','ENG','FRA','GLE','HRV','ITA','LAV','LIT','HUN','MLT','NLD','POL','POR','RON','SLK','SLV','FIN','SWE'].map(code=>[languageCode(code),'http://publications.europa.eu/resource/authority/language/'+code]));
@@ -153,15 +154,16 @@ const shown=value=>{
   return typeof value==='string'&&value.length>200?`${value.slice(0,120)}… <${value.length} chars sha256:${createHash('sha256').update(value).digest('hex').slice(0,16)}>`:value;
 };
 // Index tables lead with generation, so naming it keeps each read on its primary key.
-export function snapshotQueries(tables,id,targets=null) {
+// The shared source view has no rowid; its rows are unique by generation and key.
+export function snapshotQueries(tables,id,targets=null,db=null) {
   return tables.flatMap(([table,scope])=>{
-    const [where,args]=scope(id),sql=condition=>`SELECT rowid AS _rowid,* FROM ${table} WHERE ${condition}`;
+    const [where,args]=scope(id),sql=condition=>`SELECT ${table==='sources'&&db&&sourceStorage(db).shared?'key':'rowid'} AS _rowid,* FROM ${table} WHERE ${condition}`;
     return targets&&table!=='speech_source_gaps'?targets.map(generation=>({table,sql:sql('generation=? AND '+where),args:[generation,...args]})):[{table,sql:sql(where),args}];
   });
 }
 function snapshot(db,tables,id,targets) {
   const rows=new Map();
-  for(const {table,sql,args} of snapshotQueries(tables,id,targets))for(const row of db.prepare(sql).all(...args)) {
+  for(const {table,sql,args} of snapshotQueries(tables,id,targets,db))for(const row of db.prepare(sql).all(...args)) {
     const {_rowid,...values}=row;
     rows.set(table+':'+('generation' in values?values.generation+':':'')+_rowid,{table,values});
   }

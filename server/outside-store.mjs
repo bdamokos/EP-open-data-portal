@@ -6,6 +6,7 @@ import {speechAgendaMembership} from './speech-agenda.mjs';
 import { HttpError } from './http-utils.mjs';
 import {languagePreference} from './language-order.mjs';
 import {copyProjectedGenerationRows} from './generation-copy.mjs';
+import {execSourceSchema,sourceStorage} from './source-storage.mjs';
 
 export const OUTSIDE_COVERAGE_VERSION=3;
 // First sitting days of the terms Outside voices covers. The dated roster omits
@@ -42,7 +43,7 @@ export function initializeOutsideAgendaUpgrade(store,generation,fetchedAt) {
   store.putSource(generation,agendaUpgradeKey,'outside-state',{version:1,generation},fetchedAt);
 }
 export function outsideSchema(db) {
-  db.exec(`CREATE TABLE IF NOT EXISTS outside_contributions (generation INTEGER, speech TEXT, person TEXT, date TEXT, body TEXT, PRIMARY KEY(generation,speech,person));
+  execSourceSchema(db,`CREATE TABLE IF NOT EXISTS outside_contributions (generation INTEGER, speech TEXT, person TEXT, date TEXT, body TEXT, PRIMARY KEY(generation,speech,person));
     CREATE INDEX IF NOT EXISTS outside_person ON outside_contributions(generation,person,date DESC);
     CREATE INDEX IF NOT EXISTS outside_date ON outside_contributions(generation,date);
     CREATE INDEX IF NOT EXISTS outside_source_date ON sources(generation,kind,json_extract(body,'$.outside.date'));`);
@@ -125,7 +126,7 @@ export function outsideCoverage(store, generation, truncated=false, query={}) {
   const pending = counts.reduce((sum,row) => sum + row.total - row.completed,0);
   const initialized = Boolean(store.source(generation,'outside:state'));
   const unresolved=store.db.prepare("SELECT COUNT(DISTINCT speech) AS n FROM outside_contributions WHERE generation=? AND (json_extract(body,'$.header.name') IS NULL OR json_array_length(body,'$.parentIds')=0)").get(generation).n;
-  const gaps=store.db.prepare("SELECT COUNT(*) AS n FROM sources WHERE generation=? AND kind='outside-gap'").get(generation).n;
+  const gaps=store.db.prepare(`SELECT COUNT(*) AS n FROM ${sourceStorage(store.db).table} WHERE generation=? AND kind='outside-gap'`).get(generation).n;
   const failed=store.db.prepare("SELECT key,body FROM sources WHERE generation=? AND kind='outside-gap' LIMIT 501").all(generation);
   const gapIntervals=boundedIntervals(failed.map(row=>({body:JSON.parse(row.body).taskBody||{},sourceId:row.key})));
   const pendingRows=store.db.prepare("SELECT key,body FROM tasks WHERE generation=? AND (done<>1 OR done IS NULL) AND (kind LIKE 'outside-%' OR kind='speeches') LIMIT 501").all(generation);

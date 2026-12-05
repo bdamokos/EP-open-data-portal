@@ -354,7 +354,7 @@ function admitAmendmentList(store,generation,key,kind,body,priority,replacing=nu
 async function runParserUpgradeSlice(worker,task) {
   const {store}=worker,{generation}=task;
   const complete=await runAmendmentWorkSlice(worker,task,{
-    select:body=>store.db.prepare(nextParserUpgradeListSql).get(generation,body.throughKey,body.afterDate ?? '\uffff',body.afterKey || '\uffff'),
+    select:body=>store.db.prepare(nextParserUpgradeListSql(store.db)).get(generation,body.throughKey,body.afterDate ?? '\uffff',body.afterKey || '\uffff'),
     action:(source,body)=>{
       const list=JSON.parse(source.body),listId=idOf(list),targetDocumentId=list.scopeKey||list.targetDocumentId;
       if(!list.extraction||list.extraction.parserVersion===AMENDMENT_EXTRACTION_VERSION||!amendmentTarget(targetDocumentId,{agendaItems:()=>upcomingAgenda(store,generation)})&&!targetDocumentId?.startsWith('committee:'))return;

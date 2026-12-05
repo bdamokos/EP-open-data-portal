@@ -20,15 +20,19 @@ export function copyGenerationRows(db,{table,key,select},generation,source,batch
 
 // Read only keys into JS. Finish the boundary SELECT before running a statement
 // that invokes JS functions; never retain a body-bearing iterator across writes.
-export function updateGenerationRows(db,{table,key,where='1',indexedBy='',set},generation,batch=GENERATION_COPY_BATCH) {
-  const from=`${table}${indexedBy?' INDEXED BY '+indexedBy:''}`;
+// A view cannot name an index: `from` then selects through the physical
+// tables, and the update finds each key range by its primary key.
+export function updateGenerationRows(db,{table,key,where='1',indexedBy='',from=`${table}${indexedBy?' INDEXED BY '+indexedBy:''}`,set},generation,batch=GENERATION_COPY_BATCH) {
+  const target=from.startsWith('(')?table:from;
   const head=db.prepare(`SELECT ${key} value FROM ${from} WHERE generation=? AND ${where} ORDER BY ${key} LIMIT ?`);
   const next=db.prepare(`SELECT ${key} value FROM ${from} WHERE generation=? AND ${where} AND ${key}>? ORDER BY ${key} LIMIT ?`);
-  const update=db.prepare(`UPDATE ${from} SET ${set} WHERE generation=? AND ${where} AND ${key}>=? AND ${key}<=?`);
+  const update=db.prepare(`UPDATE ${target} SET ${set} WHERE generation=? AND ${where} AND ${key}>=? AND ${key}<=?`);
   let keys=head.all(generation,batch),changes=0,lastInsertRowid=0;
   while(keys.length) {
     const end=keys.at(-1).value,result=update.run(generation,keys[0].value,end);
-    changes+=Number(result.changes);lastInsertRowid=result.lastInsertRowid;
+    // An UPDATE through a view's INSTEAD OF trigger reports no changes; the
+    // range matches exactly the keys just selected.
+    changes+=keys.length;lastInsertRowid=result.lastInsertRowid;
     keys=next.all(generation,end,batch);
   }
   return {changes,lastInsertRowid};
@@ -45,7 +49,7 @@ export function copyFastReadProgress(db,projection,generation,source) {
   db.prepare('INSERT OR REPLACE INTO fast_read_progress(projection,generation,cursor,ready) SELECT projection,?,cursor,ready FROM fast_read_progress WHERE projection=? AND generation=?').run(generation,projection,source);
 }
 export function copyProjectedGenerationRows(db,spec,generation,source,{replay=false}={}) {
-  const [projection,tables]=projections[spec.table==='amendment_rows'?'amendments':spec.table];
+  const [projection,tables]=projections[{amendment_rows:'amendments',source_rows:'sources'}[spec.table]??spec.table];
   // Existing destination rows (extension replay) and incomplete backfills must
   // retain ordinary trigger semantics. The caller owns the single transaction.
   if(!db.isTransaction)throw new Error('Generation copy requires a transaction.');

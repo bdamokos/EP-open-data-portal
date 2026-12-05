@@ -15,11 +15,12 @@ import {councilPositionBaseline} from './council-position-baseline.mjs';
 import {existingLawBaseline} from './existing-law-baseline.mjs';
 import {commissionReferences,commissionProcedures} from './commission-proposal-identity.mjs';
 import {hasCouncilQuotation} from './report-council-quotation.mjs';
+import {execSourceSchema} from './source-storage.mjs';
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const hasWording=row=>['originalText','proposedText'].some(key=>typeof row[key]==='string'&&row[key].trim().length>0);
 const exact=id=>/^(?:A|B|RC)-10-\d{4}-\d{4,6}$/.test(id||'');
 export function prepareBaseBackfill(store){
-  const run=()=>{store.db.exec(`CREATE TABLE IF NOT EXISTS base_backfill_jobs(key TEXT PRIMARY KEY,target TEXT NOT NULL,body TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',retry_at INTEGER NOT NULL DEFAULT 0,reason TEXT);
+  const run=()=>{execSourceSchema(store.db,`CREATE TABLE IF NOT EXISTS base_backfill_jobs(key TEXT PRIMARY KEY,target TEXT NOT NULL,body TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',retry_at INTEGER NOT NULL DEFAULT 0,reason TEXT);
     CREATE INDEX IF NOT EXISTS base_backfill_list_target ON sources(generation,json_extract(body,'$.targetDocumentId')) WHERE kind='amendment-list';
     CREATE INDEX IF NOT EXISTS base_backfill_due ON base_backfill_jobs(state,retry_at,key);`);store.set('baseBackfillSchema',1);};
   if(store.db.isTransaction)run();else store.transaction(run);

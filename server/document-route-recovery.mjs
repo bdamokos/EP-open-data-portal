@@ -1,6 +1,7 @@
 import {projectDocument} from './activity-index-model.mjs';
 import {AMENDMENT_DISTRIBUTION_PROOF_VERSION,distributionEvidenceFor} from './amendments.mjs';
 import {amendmentListDocumentId,documentRouteOwned,documentRouteDeferredOwners,retainedAmendmentListObservation} from './document-detail-routing.mjs';
+import {leftJoinSources} from './source-storage.mjs';
 
 const marker='amendmentDocumentRouteRepair',metadataBytes=8*1024*1024;
 const verificationMarker='amendmentDocumentRouteVerification',taskBytes=16*1024;
@@ -101,8 +102,8 @@ export function reconcileAmendmentDocumentGaps(worker,generation,{restart=false}
   if(restart&&state.complete)state={version:1,generation,afterKey:'',complete:false,resolved:0,oversized:0};
   if(state.complete)return 0;
   const rows=store.db.prepare(`SELECT gap.key,COALESCE(length(CAST(source.body AS BLOB)),0)+COALESCE(length(CAST(canonical.body AS BLOB)),0) bytes FROM refresh_gaps gap
-    LEFT JOIN sources source ON source.generation=gap.generation AND source.key='amendment:list:'||substr(gap.key,length('/plenary-documents/')+1)
-    LEFT JOIN sources canonical ON canonical.generation=gap.generation AND canonical.key='/documents/'||substr(gap.key,length('/plenary-documents/')+1)
+    ${leftJoinSources(store.db,'source',s=>`${s}.generation=gap.generation AND ${s}.key='amendment:list:'||substr(gap.key,length('/plenary-documents/')+1)`).join}
+    ${leftJoinSources(store.db,'canonical',s=>`${s}.generation=gap.generation AND ${s}.key='/documents/'||substr(gap.key,length('/plenary-documents/')+1)`).join}
     WHERE gap.generation=? AND gap.kind='document' AND gap.key GLOB '/plenary-documents/*-AM-*-*' AND gap.key>?
     ORDER BY gap.key LIMIT 25`).all(generation,state.afterKey);
   const deferred=documentRouteDeferredOwners(store,generation);

@@ -4,6 +4,7 @@ import {languageCode} from './ep-links.mjs';
 import {array,tail} from './activity-index-model.mjs';
 import {motionDocuments} from './activity-read-projections.mjs';
 import {amendmentStorage} from './amendment-storage.mjs';
+import {execSourceSchema,sourceStorage} from './source-storage.mjs';
 export function registerFastReads(db) {
   db.function('projection_event_date',{deterministic:true},(date,at)=>{
     const timestamp=/^\d+(\.\d+)?$/.test(at||'')?Number(at):Date.parse(at);
@@ -79,7 +80,7 @@ export function prepareFastReads(db) {
       ${ref?`INSERT OR REPLACE INTO ${projection}(${columns}) SELECT ${selection(ref)};`:''} END;`);
 
   }
-  for(const [name,event,ref] of [['insert','INSERT','NEW'],['update','UPDATE OF body,kind,fetched_at','NEW'],['delete','DELETE',null]])db.exec(`CREATE TRIGGER IF NOT EXISTS fast_reads_${name} AFTER ${event} ON sources ${name==='insert'?'WHEN '+copyGuard:''} BEGIN
+  for(const [name,event,ref] of [['insert','INSERT','NEW'],['update','UPDATE OF body,kind,fetched_at','NEW'],['delete','DELETE',null]])execSourceSchema(db,`CREATE TRIGGER IF NOT EXISTS fast_reads_${name} AFTER ${event} ON sources ${name==='insert'?'WHEN '+copyGuard:''} BEGIN
     DELETE FROM source_reads WHERE generation=${ref||'OLD'}.generation AND key=${ref||'OLD'}.key;
     DELETE FROM question_reads WHERE generation=${ref||'OLD'}.generation AND key=${ref||'OLD'}.key;
     DELETE FROM procedure_event_reads WHERE generation=${ref||'OLD'}.generation AND source_key=${ref||'OLD'}.key;
@@ -105,8 +106,8 @@ export function backfillFastReads(store,generation,limit=32) {
   return store.transaction(()=>{
     store.assertWriter();
     let changed=false;
-    const amendments=amendmentStorage(store.db);
-    for(const [projection,table,column,body='body'] of [['sources','sources','key'],['outside','outside_contributions','speech'],['targets','amendment_targets','id'],['amendments',amendments.table,'id',amendments.body]]) {
+    const amendments=amendmentStorage(store.db),sources=sourceStorage(store.db);
+    for(const [projection,table,column,body='body'] of [['sources',sources.table,'key',sources.body],['outside','outside_contributions','speech'],['targets','amendment_targets','id'],['amendments',amendments.table,'id',amendments.body]]) {
       store.db.prepare('INSERT OR IGNORE INTO fast_read_progress(projection,generation) VALUES (?,?)').run(projection,generation);
       const progress=store.db.prepare('SELECT * FROM fast_read_progress WHERE projection=? AND generation=?').get(projection,generation);
       if(progress.ready)continue;

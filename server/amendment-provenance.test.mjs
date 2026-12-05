@@ -262,11 +262,11 @@ test('parser-upgrade cursor seeks to its saved date and reads one list body per 
   const put=store.db.prepare("INSERT INTO sources(generation,key,kind,body) VALUES (7,?,'amendment-list',?)");
   for(let i=0;i<40;i++)put.run('amendment:list:L'+String(i).padStart(2,'0'),JSON.stringify(i%5===0?{}:{document_date:'2026-0'+(1+i%3)+'-01'}));
   store.db.prepare("INSERT INTO sources(generation,key,kind,body) VALUES (7,'/doc','document',?)").run(JSON.stringify({document_date:'2026-12-01'}));
-  const plan=store.db.prepare('EXPLAIN QUERY PLAN '+nextParserUpgradeListSql).all(7,'amendment:list:L30','2026-02-01','amendment:list:L20').map(row=>row.detail).join('\n');
-  assert.match(plan,/USING INDEX amendment_list_date \(generation=\? AND <expr><\?\)/);
+  const plan=store.db.prepare("EXPLAIN QUERY PLAN "+nextParserUpgradeListSql(store.db)).all(7,'amendment:list:L30','2026-02-01','amendment:list:L20').map(row=>row.detail).join('\n');
+  assert.match(plan,/USING INDEX amendment_list_date \((generation|kind)=\? AND <expr><\?\)/);
   assert.doesNotMatch(plan,/TEMP B-TREE/);
   const visited=[];let date='\uffff',key='\uffff';
-  for(let row;(row=store.db.prepare(nextParserUpgradeListSql).get(7,'amendment:list:L30',date,key));){visited.push(row.key);({date,key}=row);}
+  for(let row;(row=store.db.prepare(nextParserUpgradeListSql(store.db)).get(7,'amendment:list:L30',date,key));){visited.push(row.key);({date,key}=row);}
   const expected=store.db.prepare("SELECT key FROM sources WHERE generation=7 AND kind='amendment-list' AND key<='amendment:list:L30' ORDER BY COALESCE(json_extract(body,'$.document_date'),'') DESC,key DESC").all().map(row=>row.key);
   assert.deepEqual(visited,expected);
 });

@@ -115,7 +115,7 @@ test('idle ticks use indexed metadata only and neither acquire a lease nor decod
   h.worker.due=()=>false;
   for(let i=0;i<50;i++)await h.worker.run();
   // Snapshot probes plus active/working projection-readiness probes stay bounded.
-  assert(queries.length<=450);assert(queries.every(sql=>!sql.includes('body')&&!/COUNT|SUM|json_|staging/i.test(sql)));
+  assert(queries.length<=450);assert(queries.every(sql=>!sql.replace(/\b\w+_body_gc\b/g,'').includes('body')&&!/COUNT|SUM|json_|staging/i.test(sql)));
   assert.equal(statSync(h.store.filename+'-wal').size,before);
 });
 

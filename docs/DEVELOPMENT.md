@@ -108,17 +108,18 @@ Disk budgets (MiB unless stated):
 
 When one of these budgets is full, collection pauses until it is raised; retained sources aren’t evicted. Portraits have their own 1.4 GB cap.
 
-### Shared amendment bodies pilot
+### Shared amendment and source bodies
 
-The application opens either activity-index layout. To share byte-identical bodies for the same amendment across generations, stop the app, wait for the writer lease to release or expire, and run:
+The application opens either activity-index layout for amendments and for sources. To share byte-identical bodies for the same amendment, or the same source key and kind, across generations, stop the app, wait for the writer lease to release or expire, and run:
 
 ```sh
 node server/migrate-amendment-bodies.mjs --activity-dir DIR
+node server/migrate-source-bodies.mjs --activity-dir DIR
 ```
 
-Keep the app stopped until the command finishes. After interruption, rerun the same command to continue from its last committed batch. Allow space for both amendment layouts, SQLite temporary files and the WAL during the conversion. The old table’s pages become available for SQLite to reuse. The command leaves the database file allocated, which counts toward the activity index’s disk budget.
+Keep the app stopped until each command finishes. After interruption, rerun the same command to continue from its last committed step. The source command also rebuilds the source indexes on the body table and installs fixed planner statistics for it. Allow space for both layouts, SQLite temporary files and the WAL during the conversion. The old table’s pages become available for SQLite to reuse. The commands leave the database file allocated, which counts toward the activity index’s disk budget; `VACUUM` returns the space.
 
-Before starting an older image that requires the legacy amendment table, stop the app and run the same command with `--reverse` using the migration-capable image or checkout. Wait for the reverse migration to finish before starting the older image.
+Before starting an older image that requires a legacy table, stop the app and run the matching command with `--reverse` using the migration-capable image or checkout. Wait for the reverse migration to finish before starting the older image. `ACTIVITY_SOURCE_LAYOUT=shared` makes new databases start in the shared source layout, which lets the test suite run against it.
 
 ## Operations
 

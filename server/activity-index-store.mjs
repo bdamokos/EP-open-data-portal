@@ -29,6 +29,7 @@ import { isMotion, motionOutcome, motionReference, motionSourceKey } from './mot
 import {committeeAmendmentIndexVersion,prepareCommitteeAmendmentIndexes,amendmentParserCursorIndexVersion,prepareAmendmentParserCursorIndex,amendmentContributorIdentityIndexVersion,prepareAmendmentContributorIdentityIndex} from './amendments-store.mjs';
 import { amendmentReadVersion, amendmentReadIndexes, amendmentLinkIndexVersion, amendmentLinkIndexes, amendmentParserSourceRevisionKey, amendmentsSchema, amendmentsCopy, amendmentsPrune, amendmentFailureSummary, amendmentGeneration } from './amendments-store.mjs';
 import {amendmentStorage} from './amendment-storage.mjs';
+import {collectSourceBodies,createInitialSources,execSourceSchema,sourceStorage} from './source-storage.mjs';
 import {AMENDMENT_EXTRACTION_VERSION} from './amendment-documents.mjs';
 import {outsideSchema,outsideCopy,outsideTasksCopy,outsidePrune} from './outside-store.mjs';
 import {observeSqlite,threadReadBytes} from './sqlite-observability.mjs';
@@ -102,7 +103,8 @@ export class ActivityStore {
         if(ACTIVITY_SCHEMA_GATES.some(gate=>gate.constructorGate!==false&&this.get(gate.key)!==gate.value))throw new Error('Unprepared activity indexes.');
       } catch {this.db.close();throw new Error('Activity indexes need preparation. Stop the app and run node server/migrate-indexes.mjs before starting it.');}
     }
-    if(this.initializeIndexes)this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;
+    if(this.initializeIndexes)createInitialSources(this.db);
+    if(this.initializeIndexes)execSourceSchema(this.db,`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS lease (id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS sources (generation INTEGER, key TEXT, kind TEXT, body TEXT, fetched_at TEXT, seen INTEGER DEFAULT 0, PRIMARY KEY(generation,key));
@@ -247,13 +249,13 @@ export class ActivityStore {
       'CREATE INDEX IF NOT EXISTS outside_directory_date ON outside_contributions(generation,date DESC,speech)',
       "CREATE INDEX IF NOT EXISTS outside_unresolved ON outside_contributions(generation,speech) WHERE json_extract(body,'$.header.name') IS NULL OR json_array_length(body,'$.parentIds')=0",
       "CREATE INDEX IF NOT EXISTS amendment_failure_status ON amendment_split_failures(json_extract(body,'$.status'))",
-    ])this.db.exec(sql);
+    ])execSourceSchema(this.db,sql);
     // Invert the exact multi-valued report relationship once, instead of
     // parsing every report body again for every procedure-detail task.
     this.db.exec('CREATE TABLE IF NOT EXISTS report_procedures(generation INTEGER,procedure_ref TEXT,source_key TEXT,PRIMARY KEY(generation,procedure_ref,source_key))');
     this.db.exec('CREATE INDEX IF NOT EXISTS report_procedure_source ON report_procedures(generation,source_key)');
     const links=source=>`SELECT ${source}.generation,${originalMotionRef},${source}.key FROM json_each(${source}.body,'$.inverse_created_a_realization_of') ref WHERE ${source}.kind='document' AND json_extract(${source}.body,'$.work_type') LIKE '%/REPORT_PLENARY'`;
-    for(const [event,reference] of [['INSERT','NEW'],['UPDATE OF body,kind','NEW'],['DELETE',null]])this.db.exec(`CREATE TRIGGER IF NOT EXISTS report_procedures_${event.split(' ')[0].toLowerCase()} AFTER ${event} ON sources BEGIN
+    for(const [event,reference] of [['INSERT','NEW'],['UPDATE OF body,kind','NEW'],['DELETE',null]])execSourceSchema(this.db,`CREATE TRIGGER IF NOT EXISTS report_procedures_${event.split(' ')[0].toLowerCase()} AFTER ${event} ON sources BEGIN
       DELETE FROM report_procedures WHERE generation=${reference||'OLD'}.generation AND source_key=${reference||'OLD'}.key;
       ${reference?'INSERT OR IGNORE INTO report_procedures '+links(reference)+';':''} END`);
     this.db.exec(`INSERT OR IGNORE INTO report_procedures SELECT source.generation,${originalMotionRef},source.key FROM sources source,json_each(source.body,'$.inverse_created_a_realization_of') ref WHERE source.kind='document' AND json_extract(source.body,'$.work_type') LIKE '%/REPORT_PLENARY'`);
@@ -262,7 +264,7 @@ export class ActivityStore {
     const references=(source,from='')=>`SELECT ${source}.generation,COALESCE(json_extract(${source}.body,'$.amendmentEvidence.amendmentVersion'),json_extract(${source}.body,'$.amendmentVersion')),${originalMotionRef},${source}.key
       FROM ${from}json_each(COALESCE(json_extract(${source}.body,'$.amendmentEvidence.decisions'),json_extract(${source}.body,'$.decisions'))) decision,
       json_each(decision.value,'$.decided_on_a_realization_of') ref WHERE ${source}.kind='motion-outcomes' AND ref.type='text'`;
-    for(const [event,ref] of [['INSERT','NEW'],['UPDATE OF body,kind','NEW'],['DELETE',null]])this.db.exec(`CREATE TRIGGER IF NOT EXISTS amendment_sitting_${event.split(' ')[0].toLowerCase()} AFTER ${event} ON sources BEGIN
+    for(const [event,ref] of [['INSERT','NEW'],['UPDATE OF body,kind','NEW'],['DELETE',null]])execSourceSchema(this.db,`CREATE TRIGGER IF NOT EXISTS amendment_sitting_${event.split(' ')[0].toLowerCase()} AFTER ${event} ON sources BEGIN
       DELETE FROM amendment_sitting_references WHERE generation=${ref||'OLD'}.generation AND source_key=${ref||'OLD'}.key;
       ${ref?'INSERT OR IGNORE INTO amendment_sitting_references '+references(ref)+';':''} END`);
     this.db.exec('INSERT OR IGNORE INTO amendment_sitting_references '+references('source','sources source,'));
@@ -341,7 +343,8 @@ export class ActivityStore {
       if (active) {
         timed('prune',()=>this.pruneGenerations(active));
         this.set('previous',null);
-        timed('sources',()=>copyProjectedGenerationRows(this.db,{table:'sources',key:'key',select:'INSERT INTO sources SELECT ?,key,kind,body,fetched_at,0 FROM sources'},generation,active));
+        const {table:sources,body}=sourceStorage(this.db);
+        timed('sources',()=>copyProjectedGenerationRows(this.db,{table:sources,key:'key',select:`INSERT INTO ${sources} SELECT ?,key,kind,${body},fetched_at,0 FROM ${sources}`},generation,active));
         timed('items',()=>this.db.prepare('INSERT INTO items SELECT ?,source_key,source_id,mep,category,date,body FROM items WHERE generation=?').run(generation,active));
         timed('questionFiles',()=>copyQuestionFiles(this.db,generation,active));
         this.copyGenerationMetadata(generation,active);
@@ -574,7 +577,9 @@ export class ActivityStore {
   }
   pruneGenerations(first,second=first) {
     this.invalidateMemberProfiles();
-    for(const table of ['sources','items','tasks','follow_summary','dossier_events','follow_generations','follow_touched','membership_snapshots','group_history_snapshots'])this.pruneGenerationTable(table,first,second);
+    for(const table of [sourceStorage(this.db).table,'items','tasks','follow_summary','dossier_events','follow_generations','follow_touched','membership_snapshots','group_history_snapshots'])this.pruneGenerationTable(table,first,second);
+    // Unreferenced bodies wait in their queue when no transaction is open.
+    if(this.db.isTransaction)collectSourceBodies(this.db);
   }
   pruneGenerationTable(table,first,second=first) {
     const low=Math.min(first,second),high=Math.max(first,second);
@@ -589,7 +594,8 @@ export class ActivityStore {
   }
   statusSnapshot() {
     const cycle=this.get('working'), active=this.get('active'), generation=active || cycle?.generation || 0;
-    const counts=this.db.prepare('SELECT kind,COUNT(*) AS count FROM sources WHERE generation=? GROUP BY kind').all(generation);
+    // Rows carry their kind in both layouts; counting them reads no bodies.
+    const counts=this.db.prepare(`SELECT kind,COUNT(*) AS count FROM ${sourceStorage(this.db).table} WHERE generation=? GROUP BY kind`).all(generation);
     const lease=this.db.prepare('SELECT expires FROM lease WHERE id=1').get();
     const recoveryGeneration=cycle?.generation || generation;
     const recoveryWhere="generation=? AND done=0 AND kind='speeches' AND json_extract(body,'$.recoveryId') IS NOT NULL";

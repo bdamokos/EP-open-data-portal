@@ -4,6 +4,7 @@ import {AMENDMENTS_VERSION,AMENDMENT_SITTING_PROJECTION_VERSION} from './amendme
 import {adoptedTextOwnedElsewhere,adoptedTextDeferredKeys} from './adopted-text-index.mjs';
 import {mutableDocumentCandidates,mutableBackfillCutoff,MUTABLE_LIMIT} from './mutable-document-recovery.mjs';
 import {amendmentListDocumentId,documentDetailEndpoint,documentRouteOwned,documentRouteDeferredOwners} from './document-detail-routing.mjs';
+import {execSourceSchema} from './source-storage.mjs';
 
 export {MUTABLE_LIMIT};
 export const DAY=86_400_000, GAP_LIMIT=25;
@@ -118,7 +119,7 @@ export function refreshPolicySchema(store) {
     SELECT ${ref}.generation,COALESCE(json_extract(entry.value,'$.sittingId'),json_extract(json_extract(entry.value,'$.body'),'$.sittingId')),'${bucket}',json_extract(entry.value,'$.key')
     FROM json_each(${ref}.body,'$.${bucket}') entry WHERE ${ref}.key='amendment:continuations' AND json_extract(entry.value,'$.kind')='motion-outcomes'
     AND COALESCE(json_extract(entry.value,'$.sittingId'),json_extract(json_extract(entry.value,'$.body'),'$.sittingId')) IS NOT NULL ${bucket==='tasks'?"AND COALESCE(json_extract(entry.value,'$.done'),0)<>1":''};`).join('\n');
-  for(const [event,ref] of [['INSERT','NEW'],['UPDATE OF body,kind,fetched_at','NEW'],['DELETE',null]])db.exec(`CREATE TRIGGER IF NOT EXISTS refresh_policy_${event.split(' ')[0].toLowerCase()} AFTER ${event} ON sources BEGIN
+  for(const [event,ref] of [['INSERT','NEW'],['UPDATE OF body,kind,fetched_at','NEW'],['DELETE',null]])execSourceSchema(db,`CREATE TRIGGER IF NOT EXISTS refresh_policy_${event.split(' ')[0].toLowerCase()} AFTER ${event} ON sources BEGIN
     ${ref?'':`DELETE FROM mutable_documents WHERE generation=OLD.generation AND key=OLD.key;`}
     DELETE FROM continuation_sittings WHERE generation=${ref||'OLD'}.generation AND ${ref||'OLD'}.key='amendment:continuations';
     ${ref?entries(ref):''} END`);

@@ -194,7 +194,7 @@ test('a source changed after its table finished is caught before the generation 
   try {
     assert.throws(()=>store.beginCycle({batch:2,pause:stopWhen(store,copied('items'))}),/stop/);
     store.db.prepare("INSERT INTO sources VALUES (2,'/plenary-documents/late','document','{}',?,1)").run(at);
-    assert.throws(()=>store.beginCycle({batch:2}),/sources does not match/);
+    assert.throws(()=>store.beginCycle({batch:2}),/(sources|source_rows) does not match/);
     assert.equal(store.get('working'),null);
     assert.equal(store.beginCycle({batch:2}).generation,4);
     assert.equal(rowCount(store,'sources',4),rowCount(store,'sources',2));
