@@ -168,7 +168,7 @@ test('the offline command fences writers, resumes both directions and preserves 
     assert.equal(layout(db),'table');
     assert.equal(store.get('sourceBodyLayout'),null);
     assert.deepEqual(dump(store),expected);
-    assert.deepEqual(db.prepare("SELECT name FROM sqlite_schema WHERE name GLOB 'source_bod*' OR name GLOB 'source_migration*' OR name GLOB 'source_view*' OR name='source_rows'").all(),[]);
+    assert.deepEqual(db.prepare("SELECT name FROM sqlite_schema WHERE name GLOB 'source_bod*' OR name GLOB 'source_migration*' OR name GLOB 'source_view*' OR name='source_rows' OR name GLOB 'sqlite_stat*'").all(),[]);
     assert.ok(db.prepare("SELECT COUNT(*) n FROM sqlite_schema WHERE type='trigger' AND tbl_name='sources'").get().n>=25);
     assert.ok(db.prepare("SELECT COUNT(*) n FROM sqlite_schema WHERE type='index' AND tbl_name='sources'").get().n>=12);
   } finally {store.close();}

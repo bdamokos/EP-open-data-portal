@@ -31,7 +31,9 @@ export function createSharedSourceTables(db) {
 }
 
 export function installSharedSources(db) {
+  // Row counts by kind (status) read this instead of every body.
   db.exec(`CREATE INDEX IF NOT EXISTS source_row_body ON source_rows(body_id);
+    CREATE INDEX IF NOT EXISTS source_row_kind ON source_rows(generation,kind);
     ${SHARED_SOURCES_VIEW};
     CREATE TABLE source_body_gc(body_id INTEGER PRIMARY KEY);
     CREATE TRIGGER source_body_gc_delete AFTER DELETE ON source_rows
@@ -176,6 +178,7 @@ export function sourcePlannerStatistics(db) {
   const put=db.prepare('INSERT INTO sqlite_stat1 VALUES (?,?,?)');
   put.run('source_rows','sqlite_autoindex_source_rows_1',`${STATS_ROWS} ${STATS_ROWS/2} 1`);
   put.run('source_rows','source_row_body',`${STATS_ROWS} 2`);
+  put.run('source_rows','source_row_kind',`${STATS_ROWS} ${STATS_ROWS/2} ${STATS_ROWS/20}`);
   for(const {name,sql} of db.prepare("SELECT name,sql FROM sqlite_schema WHERE type='index' AND tbl_name='source_bodies' AND sql IS NOT NULL").all()) {
     const columns=db.prepare('SELECT name FROM pragma_index_xinfo(?) WHERE key=1 ORDER BY seqno').all(name).map(column=>column.name);
     const size=/\bWHERE\b/i.test(sql.slice(closingParen(sql,sql.indexOf('('))))?STATS_PARTIAL:STATS_BODIES;
@@ -184,10 +187,13 @@ export function sourcePlannerStatistics(db) {
   // Load the figures into this connection's schema; others read them on open.
   db.exec('ANALYZE sqlite_schema');
 }
+// ANALYZE may also create the sample table; remove what the forward run added.
 export function dropSourcePlannerStatistics(db) {
-  if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='sqlite_stat1'").get())return;
-  db.exec("DELETE FROM sqlite_stat1 WHERE tbl IN ('source_rows','source_bodies','source_body_gc')");
-  if(!db.prepare('SELECT 1 FROM sqlite_stat1 LIMIT 1').get())db.exec('DROP TABLE sqlite_stat1');
+  for(const table of ['sqlite_stat1','sqlite_stat4']) {
+    if(!db.prepare('SELECT 1 FROM sqlite_schema WHERE name=?').get(table))continue;
+    db.exec(`DELETE FROM ${table} WHERE tbl IN ('source_rows','source_bodies','source_body_gc')`);
+    if(!db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get())db.exec('DROP TABLE '+table);
+  }
 }
 
 // A whole-generation read in key order, streamed from the row primary key as
