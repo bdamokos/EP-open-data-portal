@@ -91,7 +91,7 @@ function exercise(store,checkpoint) {
     db.exec("UPDATE sources SET body=body WHERE key='amendment:continuations'");
   });
   checkpoint('updates');
-  assert.ok(store.transaction(()=>invalidateAmendmentLinks(store,generation)).changes>=0);
+  assert.ok(store.transaction(()=>invalidateAmendmentLinks(store,generation)).changes>0,'the count matches the cleared markers in both layouts');
   checkpoint('link invalidation');
   store.transaction(()=>{db.prepare('DELETE FROM sources WHERE generation=? AND key=?').run(generation,draft);db.prepare("DELETE FROM fast_read_progress WHERE projection='sources'").run();});
   while(store.backfillFastReads(generation)){}

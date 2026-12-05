@@ -30,7 +30,9 @@ export function updateGenerationRows(db,{table,key,where='1',indexedBy='',from=`
   let keys=head.all(generation,batch),changes=0,lastInsertRowid=0;
   while(keys.length) {
     const end=keys.at(-1).value,result=update.run(generation,keys[0].value,end);
-    changes+=Number(result.changes);lastInsertRowid=result.lastInsertRowid;
+    // An UPDATE through a view's INSTEAD OF trigger reports no changes; the
+    // range matches exactly the keys just selected.
+    changes+=keys.length;lastInsertRowid=result.lastInsertRowid;
     keys=next.all(generation,end,batch);
   }
   return {changes,lastInsertRowid};
