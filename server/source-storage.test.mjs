@@ -9,7 +9,7 @@ import {invalidateAmendmentLinks,nextParserUpgradeListSql} from './amendments-st
 import {discardGenerationBegin} from './generation-begin.mjs';
 import {migrateSourceBodies} from './migrate-source-bodies.mjs';
 import {prepareIndexes} from './migrate-indexes.mjs';
-import {collectSourceBodies,sourceBodyGcPending,sourcesIndexedBy} from './source-storage.mjs';
+import {collectSourceBodies,execSourceSchema,sourceBodyGcPending,sourcesIndexedBy} from './source-storage.mjs';
 
 // Fixtures start in the legacy layout and migrate explicitly.
 delete process.env.ACTIVITY_SOURCE_LAYOUT;
@@ -285,6 +285,17 @@ for(const reverse of [false,true])test(`an in-progress generation resumes across
     assert.equal(store.get('generationBegin'),null);
     assert.deepEqual(store.db.prepare('SELECT key,kind,body,fetched_at FROM sources WHERE generation=3 ORDER BY key').all(),
       store.db.prepare('SELECT key,kind,body,fetched_at FROM sources WHERE generation=2 ORDER BY key').all());
+  } finally {store.close();}
+});
+
+test('a source index added on the shared layout gets fixed statistics',t=>{
+  const directory=fixture(t);
+  migrate(directory);
+  const store=open(directory),{db}=store;
+  try {
+    store.transaction(()=>execSourceSchema(db,"CREATE INDEX IF NOT EXISTS source_test_date ON sources(generation,kind,json_extract(body,'$.test')) WHERE kind='document'"));
+    assert.equal(db.prepare("SELECT tbl_name FROM sqlite_schema WHERE name='source_test_date'").get().tbl_name,'source_bodies');
+    assert.equal(db.prepare("SELECT stat FROM sqlite_stat1 WHERE idx='source_test_date'").get().stat,'5000 5000 1');
   } finally {store.close();}
 });
 

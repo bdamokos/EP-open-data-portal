@@ -155,7 +155,12 @@ export function sourceSchemaSql(db,sql) {
   if(!sourceStorage(db).shared)return sql;
   return statements(sql).map(statement=>sharedSourceTriggerSql(sharedSourceIndexSql(statement))).join('\n');
 }
-export const execSourceSchema=(db,sql)=>db.exec(sourceSchemaSql(db,sql));
+export function execSourceSchema(db,sql) {
+  const created=sourceStorage(db).shared&&db.prepare("SELECT COUNT(*) n FROM sqlite_schema WHERE type='index' AND tbl_name='source_bodies'").get().n;
+  db.exec(sourceSchemaSql(db,sql));
+  // A source index added after the migration gets the same fixed statistics.
+  if(created!==false&&db.prepare("SELECT COUNT(*) n FROM sqlite_schema WHERE type='index' AND tbl_name='source_bodies'").get().n!==created)sourcePlannerStatistics(db);
+}
 
 // A read that must use a named source index. On the shared layout the index
 // sits on one of the physical tables, so the join names it there instead.
