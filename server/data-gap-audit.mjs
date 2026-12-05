@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto';
 import {adoptedTextProjectionVersion,followupReferences,spId,validateTA,validateReply} from './commission-followups-model.mjs';
 import {mutableDocumentCandidates,mutableBackfillCutoff} from './mutable-document-recovery.mjs';
 import {speechSourceGapAudit} from './speech-source-gaps.mjs';
+import {leftJoinSources} from './source-storage.mjs';
 
 export function failureClass(message='') {
   const status=String(message).match(/(?:returned|HTTP|unavailable\s*\()\s*(404|410|429|5\d\d)/i)?.[1];
@@ -99,7 +100,7 @@ export function auditMutableDocuments(db,generation,now) {
   for(const row of db.prepare(`SELECT CASE
     WHEN json_type(s.body,'$.work_type.id')='text' THEN json_extract(s.body,'$.work_type.id')
     WHEN json_type(s.body,'$.work_type')='text' THEN json_extract(s.body,'$.work_type') END AS type
-    FROM mutable_documents m LEFT JOIN sources s ON s.generation=m.generation AND s.key=m.key
+    FROM mutable_documents m ${leftJoinSources(db,'s',s=>`${s}.generation=m.generation AND ${s}.key=m.key`).join}
     WHERE m.generation=? AND m.next_check<=?`).iterate(generation,now)) {
     if(!row.type)result.dueUnknownTypes++;
     else if(row.type.split('/').at(-1)==='TEXT_ADOPTED')result.dueAdoptedTexts++;

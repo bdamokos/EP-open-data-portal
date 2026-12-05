@@ -9,7 +9,17 @@ import {AMENDMENT_EXTRACTION_VERSION} from './amendment-documents.mjs';
 import {AMENDMENT_AUTHOR_NAMES_VERSION,listAuthorResolver,resolveParallelAuthors,authorNameVariants} from './amendment-author-names.mjs';
 import {createAmendmentAuthorResolver} from './amendment-authors.mjs';
 import {runAmendmentWorkSlice} from './amendment-work-slices.mjs';
-import {sourcesIndexedBy} from './source-storage.mjs';
+import {sourceStorage,sourcesIndexedBy} from './source-storage.mjs';
+// The shared index has no generation, so each candidate costs a row probe:
+// take the first key of each kind in index order instead of sorting the range.
+// A single kind does not imply the partial index condition, so each branch
+// seeks the (kind,key) index.
+const nextCommitteePreparationSql=db=>{
+  const range='generation=?1 AND key>?2 AND key<=?3';
+  if(!sourceStorage(db).shared)return `SELECT key,body,fetched_at FROM ${sourcesIndexedBy(db,'committee_preparation')} WHERE ${range} AND kind IN ('procedure','document') ORDER BY key LIMIT 1`;
+  const first=kind=>`SELECT * FROM (SELECT key,body,fetched_at FROM ${sourcesIndexedBy(db,'source_kind_key')} WHERE ${range} AND kind='${kind}' ORDER BY key LIMIT 1)`;
+  return `SELECT key,body,fetched_at FROM (${first('procedure')} UNION ALL ${first('document')}) ORDER BY key LIMIT 1`;
+};
 import {documentRouteOwned,documentRouteDeferredOwners} from './document-detail-routing.mjs';
 
 const DAY=86400000;
@@ -77,7 +87,7 @@ export async function committeeDiscoveryTask(worker,task,{rebuild}={}) {
   };
   if(task.kind==='amendment-committee-prepare') {
     const complete=await runAmendmentWorkSlice(worker,task,{
-      select:body=>store.db.prepare(`SELECT key,body,fetched_at FROM ${sourcesIndexedBy(store.db,'committee_preparation')} WHERE generation=? AND kind IN ('procedure','document') AND key>? AND key<=? ORDER BY key LIMIT 1`).get(generation,body.afterKey,body.throughKey),
+      select:body=>store.db.prepare(nextCommitteePreparationSql(store.db)).get(generation,body.afterKey,body.throughKey),
       action:yieldOnCapacity(row=>{
         const work=JSON.parse(row.body);
         if(row.key.startsWith('/procedures/')) {

@@ -165,7 +165,7 @@ export function sourcesIndexedBy(db,index,alias='sources') {
 
 // Without statistics SQLite assumes a generation selects a few rows and walks
 // it, reading every body. These fixed figures describe the retained shape
-// instead: a generation holds half of the rows, a kind a quarter of the
+// instead: a generation holds half of the rows, a kind a tenth of the
 // bodies, keys and body expressions few, and partial indexes a small share.
 // They depend on the definitions only, so every database plans alike.
 const STATS_ROWS=150000,STATS_BODIES=80000,STATS_PARTIAL=5000;
@@ -179,7 +179,7 @@ export function sourcePlannerStatistics(db) {
   for(const {name,sql} of db.prepare("SELECT name,sql FROM sqlite_schema WHERE type='index' AND tbl_name='source_bodies' AND sql IS NOT NULL").all()) {
     const columns=db.prepare('SELECT name FROM pragma_index_xinfo(?) WHERE key=1 ORDER BY seqno').all(name).map(column=>column.name);
     const size=/\bWHERE\b/i.test(sql.slice(closingParen(sql,sql.indexOf('('))))?STATS_PARTIAL:STATS_BODIES;
-    put.run('source_bodies',name,[size,...columns.map((column,i)=>column==='kind'?(size===STATS_PARTIAL?size:size/4):i===columns.length-1?1:2)].join(' '));
+    put.run('source_bodies',name,[size,...columns.map((column,i)=>i===0&&column==='kind'?(size===STATS_PARTIAL?size:size/10):i===columns.length-1?1:2)].join(' '));
   }
   // Load the figures into this connection's schema; others read them on open.
   db.exec('ANALYZE sqlite_schema');
@@ -188,6 +188,24 @@ export function dropSourcePlannerStatistics(db) {
   if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='sqlite_stat1'").get())return;
   db.exec("DELETE FROM sqlite_stat1 WHERE tbl IN ('source_rows','source_bodies','source_body_gc')");
   if(!db.prepare('SELECT 1 FROM sqlite_stat1 LIMIT 1').get())db.exec('DROP TABLE sqlite_stat1');
+}
+
+// A whole-generation read in key order, streamed from the row primary key as
+// the legacy table did, instead of sorting bodies found through a kind index.
+export function sourcesInKeyOrder(db,alias='sources') {
+  if(!sourceStorage(db).shared)return alias==='sources'?'sources':'sources '+alias;
+  return `(SELECT r.generation AS generation,r.key AS key,r.kind AS kind,b.body AS body,r.fetched_at AS fetched_at,r.seen AS seen
+    FROM source_rows r CROSS JOIN source_bodies b WHERE b.id=r.body_id) ${alias}`;
+}
+
+// SQLite cannot flatten a join view into the right side of a LEFT JOIN and
+// would materialize every body. The shared form joins the row, then its body:
+// `alias` names the body (key, kind, body) and `row` the row (generation,
+// fetched_at, seen). `condition` receives the alias that holds the row.
+export function leftJoinSources(db,alias,condition) {
+  if(!sourceStorage(db).shared)return {join:`LEFT JOIN sources ${alias} ON ${condition(alias)}`,row:alias};
+  const row=alias+'_row';
+  return {join:`LEFT JOIN source_rows ${row} ON ${condition(row)} LEFT JOIN source_bodies ${alias} ON ${alias}.id=${row}.body_id`,row};
 }
 
 export const sourceBodyGcPending=db=>sourceStorage(db).shared&&Boolean(db.prepare('SELECT 1 FROM source_body_gc LIMIT 1').get());

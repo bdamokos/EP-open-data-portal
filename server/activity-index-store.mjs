@@ -594,7 +594,8 @@ export class ActivityStore {
   }
   statusSnapshot() {
     const cycle=this.get('working'), active=this.get('active'), generation=active || cycle?.generation || 0;
-    const counts=this.db.prepare('SELECT kind,COUNT(*) AS count FROM sources WHERE generation=? GROUP BY kind').all(generation);
+    // Rows carry their kind in both layouts; counting them reads no bodies.
+    const counts=this.db.prepare(`SELECT kind,COUNT(*) AS count FROM ${sourceStorage(this.db).table} WHERE generation=? GROUP BY kind`).all(generation);
     const lease=this.db.prepare('SELECT expires FROM lease WHERE id=1').get();
     const recoveryGeneration=cycle?.generation || generation;
     const recoveryWhere="generation=? AND done=0 AND kind='speeches' AND json_extract(body,'$.recoveryId') IS NOT NULL";

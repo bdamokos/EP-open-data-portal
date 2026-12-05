@@ -11,6 +11,7 @@ import {topicObservationNodes,topicObservationSteps} from './record-topic-observ
 import {projectRecordTopics,projectTopicSteps,conceptIdentity,RECORD_TOPICS_VERSION} from './record-topics.mjs';
 import {topicTables,putTopicRecords,finishTopicProjectionBatched} from './topics-store.mjs';
 import {parseProcedurePage} from './official-context.mjs';
+import {sourcesInKeyOrder} from './source-storage.mjs';
 const sourceDate=value=>typeof value==='number'||/^\d{13}$/.test(String(value))?new Date(Number(value)).toISOString():value;
 const normalizeSource=source=>source?{...source,fetchedAt:sourceDate(source.fetchedAt)}:source;
 const fields=['id','identifier','activity_id','activity_date','activity_label','had_activity_type','work_type','document_date','title_dcterms','is_realized_by','creator','workHadParticipation','is_about','isAboutSubjectMatter','inverse_created_a_realization_of','inverse_based_on_a_realization_of','inverse_decided_on_a_realization_of','based_on_a_realization_of','inverse_consists_of','inverse_was_scheduled_in','executed','consists_of','process_type','process_title','label','outside','date','titles','source'];
@@ -113,7 +114,7 @@ export async function buildTopics(store,{generation=store.get('active'),sourceGe
  // Speeches dominate source volume. Stream them; never retain the whole speech catalogue.
 
  const parents={get:id=>{const r=projected.get(id);return r?.kind==='event'?r:null;}};
- const speechRows=store.db.prepare("SELECT key,body,fetched_at FROM sources WHERE generation=? AND kind IN ('speech','outside-speech') ORDER BY key");
+ const speechRows=store.db.prepare(`SELECT key,body,fetched_at FROM ${sourcesInKeyOrder(store.db)} WHERE generation=? AND kind IN ('speech','outside-speech') ORDER BY key`);
  let pendingSpeeches=[];
  for(const row of speechRows.iterate(sourceGeneration)){
   const w=readWork(row.body),source={url:w.website?.url||'https://data.europarl.europa.eu/api/v2'+row.key,fetchedAt:sourceDate(row.fetched_at)};stageStoryInput(store,w,w.outside?.source||source,{rank:2});pendingSpeeches.push(...topicObservationNodes([{work:w,source,projection:w.outside?'outside-speech':'speech'}]).filter(n=>n.kind==='speech'));
