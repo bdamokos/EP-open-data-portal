@@ -344,7 +344,7 @@ test('a dry run retains no lease row, no table and no record, even on an index t
 test('the row report reads every table through an index, scoped by generation',t=>{
   const {store,corpus,generation}=fixture(t);logged(t);
   const plan=(db,{sql,args})=>db.prepare('EXPLAIN QUERY PLAN '+sql).all(...args).map(row=>row.detail);
-  const queries=snapshotQueries(INDEX_TABLES,id,[generation,generation+1]);
+  const queries=snapshotQueries(INDEX_TABLES,id,[generation,generation+1],store.db);
   assert.equal(queries.filter(query=>query.table==='sources').length,2);
   for(const query of queries){const detail=plan(store.db,query);assert(!detail.some(line=>/^SCAN/.test(line)),query.table+': '+detail.join('; '));}
   for(const query of snapshotQueries(CORPUS_TABLES,id)){const detail=plan(corpus.db,query);assert(!detail.some(line=>/^SCAN/.test(line)),query.table+': '+detail.join('; '));}

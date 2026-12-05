@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {questionFiles} from './question-files.mjs';
+import {execSourceSchema} from './source-storage.mjs';
 
 export const activityReadVersion=3;
 export const activityOnly="COALESCE(json_extract(body,'$.recordKind'),'document')<>'answer'";
@@ -9,7 +10,7 @@ const motionType="COALESCE(json_extract(body,'$.work_type.id'),json_extract(body
 export const motionDocuments=`kind='document' AND (${motionType} IN ('RESOLUTION_MOTION','RESOLUTION_MOTION_JOINT') OR ${motionType} GLOB '*/RESOLUTION_MOTION' OR ${motionType} GLOB '*/RESOLUTION_MOTION_JOINT')`;
 
 export function initializeActivityReads(db) {
-  db.exec(`CREATE TABLE IF NOT EXISTS motion_sitting_summary (
+  execSourceSchema(db,`CREATE TABLE IF NOT EXISTS motion_sitting_summary (
     generation INTEGER,source_key TEXT,sitting_id TEXT,decisions_present INTEGER NOT NULL,
     source_url TEXT,retrieved_at TEXT,fetched_at TEXT,PRIMARY KEY(generation,source_key));
     CREATE INDEX IF NOT EXISTS motion_sitting_weeks ON motion_sitting_summary(generation,decisions_present,source_key DESC);
@@ -23,7 +24,7 @@ export function initializeActivityReads(db) {
       WHERE json_extract(decision.value,'$.id') LIKE 'eli/dl/event/' || substr(${source}.key,17) || '-DEC-%'),
     json_extract(${source}.body,'$.decisionsUrl'),json_extract(${source}.body,'$.decisionsFetchedAt'),${source}.fetched_at
     WHERE ${source}.kind='motion-outcomes'`;
-  for(const [name,event,ref] of [['insert','INSERT','NEW'],['update','UPDATE OF body,kind,fetched_at','NEW'],['delete','DELETE',null]])db.exec(`
+  for(const [name,event,ref] of [['insert','INSERT','NEW'],['update','UPDATE OF body,kind,fetched_at','NEW'],['delete','DELETE',null]])execSourceSchema(db,`
     CREATE TRIGGER IF NOT EXISTS motion_sitting_${name} AFTER ${event} ON sources BEGIN
       DELETE FROM motion_sitting_summary WHERE generation=${ref||'OLD'}.generation AND source_key=${ref||'OLD'}.key;
       ${ref?'INSERT INTO motion_sitting_summary '+summary(ref)+';':''} END;`);
@@ -33,7 +34,7 @@ export function initializeActivityReads(db) {
     json_extract(source.body,'$.decisionsUrl'),json_extract(source.body,'$.decisionsFetchedAt'),source.fetched_at
     FROM sources source WHERE source.kind='motion-outcomes'`);
   // REPLACE deletes fire too: putSource rebuilds the files in the same transaction.
-  db.exec(`CREATE TRIGGER IF NOT EXISTS question_files_delete AFTER DELETE ON sources BEGIN
+  execSourceSchema(db,`CREATE TRIGGER IF NOT EXISTS question_files_delete AFTER DELETE ON sources BEGIN
     DELETE FROM question_files WHERE generation=OLD.generation AND source_key=OLD.key;
     DELETE FROM question_file_sources WHERE generation=OLD.generation AND source_key=OLD.key; END;`);
 }

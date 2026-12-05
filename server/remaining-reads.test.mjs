@@ -17,6 +17,7 @@ import {discoverQuestionFiles,changedQuestionsSql,missingQuestionFilesSql} from 
 import {prepareIndexes} from './migrate-indexes.mjs';
 import {questionFiles,questionFileEdition} from './question-files.mjs';
 import {downloadDocxBuffer} from './document-text.mjs';
+import {sourcesIndexedBy} from './source-storage.mjs';
 
 const now=()=>Date.parse('2026-10-20T09:00:00Z'),fetched=new Date(now()).toISOString();
 const key='/parliamentary-questions/E-10-2026-000001';
@@ -197,7 +198,7 @@ test('motion summaries and motion preparation use generation-local indexes throu
   index.putSource(1,'object-motion','document',{work_type:{id:'x/RESOLUTION_MOTION_JOINT'},motionLinksVersion:1,document_date:'2026-01-01'},fetched);
   index.putSource(1,'lowercase','document',{work_type:'x/resolution_motion'},fetched);
   assert.deepEqual([...index.motionDocuments(1)].map(s=>s.key),['motion','object-motion']);
-  assert.match(plan(index.db,'SELECT key,body,fetched_at FROM sources INDEXED BY motion_documents WHERE generation=? AND '+motionDocuments,1),/SEARCH sources USING INDEX motion_documents/);
+  assert.match(plan(index.db,`SELECT key,body,fetched_at FROM ${sourcesIndexedBy(index.db,'motion_documents')} WHERE generation=? AND `+motionDocuments,1),/SEARCH (sources|b) USING INDEX motion_documents/);
   t.mock.method(index,'iterateSources',()=>assert.fail('full document scan'));
   new ActivityWorker(index,{clock:now}).prepareMotionOutcomes(1);
   index.putSource(1,'motion','document',{work_type:'x/REPORT_PLENARY'},fetched);

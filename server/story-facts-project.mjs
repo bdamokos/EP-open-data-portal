@@ -1,5 +1,6 @@
 import {projectOutsideSpeakers} from './story-outside-speakers.mjs';
 import {rootSourceValues,sourceByteChunks} from './topic-source-stream.mjs';
+import {sourceStorage} from './source-storage.mjs';
 import {TopicDiskMap,topicBatches} from './topic-disk-map.mjs';
 import {storyTables,stageStoryInput,storyInput,queueStoryRead,storyEventType,adoptHeldEventSnapshots} from './story-facts-storage.mjs';
 import {array,tail,unique,titles,storyReference,wholeTextOutcome,debateAgenda,debateFormat,debatePlaces,speakerEligible,proceduralAgenda,votingDebate} from './story-facts-model.mjs';
@@ -12,7 +13,7 @@ import {brusselsDay} from './story-facts-collector.mjs';
 export async function stageStoryOutcomes(store,sourceGeneration){
  // Existing whole-motion projections and the full sitting fallback share exact
  // result/decision identities. Stream each row, never the complete vote graph.
- for(const source of store.db.prepare("SELECT rowid,key,fetched_at FROM sources WHERE generation=? AND kind='motion-outcomes'").iterate(sourceGeneration)){
+ for(const source of store.db.prepare(`SELECT ${sourceStorage(store.db).shared?'body_id AS rowid':'rowid'},key,fetched_at FROM ${sourceStorage(store.db).table} WHERE generation=? AND kind='motion-outcomes'`).iterate(sourceGeneration)){
   const metadata=Object.fromEntries([...rootSourceValues(sourceByteChunks(store.db,source.rowid),{scalars:['resultsUrl','decisionsUrl','resultsFetchedAt','decisionsFetchedAt']})].map(x=>[x.field,x.value]));
   await topicBatches(store,(function*(){for(const {field,value} of rootSourceValues(sourceByteChunks(store.db,source.rowid),{arrays:['results','decisions']})){
    yield;stageStoryInput(store,value,{url:metadata[field+'Url']||'https://data.europarl.europa.eu/api/v2'+source.key,fetchedAt:metadata[field+'FetchedAt']||source.fetched_at},{rank:2});

@@ -5,6 +5,7 @@ import {isMotion,motionOutcome,motionSourceKey} from './motion-outcomes.mjs';
 import {procedureReference} from './official-context.mjs';
 import {HttpError} from './http-utils.mjs';
 import {procedureClassification} from './procedure-types.mjs';
+import {execSourceSchema} from './source-storage.mjs';
 
 export const FOLLOWING_DOSSIERS_VERSION=3;
 const key=(kind,id)=>createHash('sha256').update(JSON.stringify([kind,id])).digest('hex');
@@ -21,7 +22,7 @@ export function prepareDossierMarks(store) {
     CREATE TABLE IF NOT EXISTS dossier_events(generation INTEGER,procedure TEXT,kind TEXT,source_id TEXT,body TEXT,PRIMARY KEY(generation,procedure,kind,source_id)) WITHOUT ROWID;`);
   const links=source=>`SELECT ${source}.generation,substr(replace(CASE WHEN ref.type='object' THEN json_extract(ref.value,'$.id') ELSE ref.value END,'https://data.europarl.europa.eu/',''),13),${source}.key FROM json_each(${source}.body,'$.inverse_created_a_realization_of') ref WHERE ${source}.kind='document'`;
   // Reference validation is performed by procedureIds when the frozen view is built.
-  for(const [event,source] of [['INSERT','NEW'],['UPDATE OF body,kind','NEW'],['DELETE',null]])db.exec(`CREATE TRIGGER IF NOT EXISTS dossier_documents_${event.split(' ')[0].toLowerCase()} AFTER ${event} ON sources BEGIN
+  for(const [event,source] of [['INSERT','NEW'],['UPDATE OF body,kind','NEW'],['DELETE',null]])execSourceSchema(db,`CREATE TRIGGER IF NOT EXISTS dossier_documents_${event.split(' ')[0].toLowerCase()} AFTER ${event} ON sources BEGIN
     DELETE FROM dossier_documents WHERE generation=${source||'OLD'}.generation AND source_key=${source||'OLD'}.key;
     ${source?'INSERT OR IGNORE INTO dossier_documents '+links(source)+';':''} END`);
   db.exec('INSERT OR IGNORE INTO dossier_documents '+links('source').replace('FROM json_each','FROM sources source,json_each'));

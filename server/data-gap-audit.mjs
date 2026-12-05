@@ -30,7 +30,7 @@ export const RECOVERY_PATHS=Object.freeze([
   {family:'unverified categories and unresolved exact joins',owner:'maintainer',recovery:'source research or parser/code change; repeated downloads cannot establish a relationship'},
 ]);
 
-const has=(db,table)=>Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table));
+const has=(db,table)=>Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type IN ('table','view') AND name=?").get(table));
 const meta=(db,key)=>has(db,'meta')?JSON.parse(db.prepare('SELECT value FROM meta WHERE key=?').get(key)?.value??'null'):null;
 function queues(db,table,now,generation) {
   if(!has(db,table))return {state:'unavailable',reason:'table absent'};

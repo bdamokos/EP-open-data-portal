@@ -6,6 +6,7 @@ import {speechAgendaMembership} from './speech-agenda.mjs';
 import { HttpError } from './http-utils.mjs';
 import {languagePreference} from './language-order.mjs';
 import {copyProjectedGenerationRows} from './generation-copy.mjs';
+import {execSourceSchema} from './source-storage.mjs';
 
 export const OUTSIDE_COVERAGE_VERSION=3;
 // First sitting days of the terms Outside voices covers. The dated roster omits
@@ -42,7 +43,7 @@ export function initializeOutsideAgendaUpgrade(store,generation,fetchedAt) {
   store.putSource(generation,agendaUpgradeKey,'outside-state',{version:1,generation},fetchedAt);
 }
 export function outsideSchema(db) {
-  db.exec(`CREATE TABLE IF NOT EXISTS outside_contributions (generation INTEGER, speech TEXT, person TEXT, date TEXT, body TEXT, PRIMARY KEY(generation,speech,person));
+  execSourceSchema(db,`CREATE TABLE IF NOT EXISTS outside_contributions (generation INTEGER, speech TEXT, person TEXT, date TEXT, body TEXT, PRIMARY KEY(generation,speech,person));
     CREATE INDEX IF NOT EXISTS outside_person ON outside_contributions(generation,person,date DESC);
     CREATE INDEX IF NOT EXISTS outside_date ON outside_contributions(generation,date);
     CREATE INDEX IF NOT EXISTS outside_source_date ON sources(generation,kind,json_extract(body,'$.outside.date'));`);

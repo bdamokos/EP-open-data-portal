@@ -6,6 +6,7 @@ import {findReferences} from './legal-reference-text.mjs';
 import {integerFromEnvironment} from './config.mjs';
 import {drainOfficialHints} from './official-context-hints.mjs';
 import {procedurePageHints} from './topic-refresh.mjs';
+import {execSourceSchema} from './source-storage.mjs';
 const DAY=86400_000;
 export const CONTEXT_LANGUAGES='bg es cs da de et el en fr ga hr it lv lt hu mt nl pl pt ro sk sl fi sv'.split(' ');
 // Background warming prepares the default UI language; other languages load on demand.
@@ -90,7 +91,7 @@ export class OfficialContextWarmer {
   initialize() {
     if(this.initialized)return;
     this.store.assertWriter();
-    this.store.db.exec(`CREATE TABLE IF NOT EXISTS official_context_jobs(kind TEXT,value TEXT,language TEXT,date TEXT,next_check INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,PRIMARY KEY(kind,value,language));
+    execSourceSchema(this.store.db,`CREATE TABLE IF NOT EXISTS official_context_jobs(kind TEXT,value TEXT,language TEXT,date TEXT,next_check INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,PRIMARY KEY(kind,value,language));
       CREATE INDEX IF NOT EXISTS official_context_due ON official_context_jobs(next_check,date DESC);
       CREATE INDEX IF NOT EXISTS official_context_dispatch ON official_context_jobs((next_check=0) DESC,date DESC,next_check,kind,value,language);
       CREATE INDEX IF NOT EXISTS official_context_source_date ON sources(generation,COALESCE(json_extract(body,'$.document_date'),json_extract(body,'$.activity_date'),'') DESC,key DESC)`);

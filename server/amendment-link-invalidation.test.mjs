@@ -8,6 +8,7 @@ import {ActivityWorker} from './activity-index-worker.mjs';
 import {AMENDMENT_LINKS_VERSION} from './activity-index-model.mjs';
 import {enqueueAmendment,amendmentLinkIndexVersion} from './amendments-store.mjs';
 import {prepareIndexes} from './migrate-indexes.mjs';
+import {sourceStorage} from './source-storage.mjs';
 
 const stamp='2026-10-24T09:00:00.000Z';
 const checkpointKey='amendment:continuations';
@@ -31,7 +32,7 @@ function fixture(t) {
     put(checkpointKey,'amendment-continuations',{tasks});
   });
   // Count UPDATE trigger executions, including updates whose JSON is unchanged.
-  store.db.exec("CREATE TABLE document_writes (n INTEGER NOT NULL); INSERT INTO document_writes VALUES (0); CREATE TEMP TRIGGER count_document_writes AFTER UPDATE ON sources WHEN NEW.kind='document' BEGIN UPDATE document_writes SET n=n+1; END");
+  store.db.exec(`CREATE TABLE document_writes (n INTEGER NOT NULL); INSERT INTO document_writes VALUES (0); CREATE TEMP TRIGGER count_document_writes AFTER UPDATE ON ${sourceStorage(store.db).table} WHEN NEW.kind='document' BEGIN UPDATE document_writes SET n=n+1; END`);
   const plans=[],prepare=store.db.prepare.bind(store.db);
   t.mock.method(store.db,'prepare',sql=>{
     if(sql.startsWith('UPDATE sources')&&sql.includes('json_remove'))plans.push(prepare('EXPLAIN QUERY PLAN '+sql).all(generation,'','\uffff').map(row=>row.detail).join('; '));
@@ -41,7 +42,11 @@ function fixture(t) {
 }
 function assertIndexed(plans) {
   assert(plans.length>0);
-  for(const plan of plans){assert.match(plan,/SEARCH sources USING INDEX amendment_link_invalidation \(generation=\? AND key>\? AND key<\?\)/);assert.doesNotMatch(plan,/SCAN sources/);}
+  for(const plan of plans) {
+    // The shared layout's view update seeks bodies by kind and key range, then rows by key.
+    if(plan.includes('SEARCH b ')){assert.match(plan,/SEARCH b USING INDEX \w+ \(kind=\? AND key>\? AND key<\?\)/);assert.doesNotMatch(plan,/SCAN [rb]\b/);continue;}
+    assert.match(plan,/SEARCH sources USING INDEX amendment_link_invalidation \(generation=\? AND key>\? AND key<\?\)/);assert.doesNotMatch(plan,/SCAN sources/);
+  }
 }
 
 test('repeated admission overflow invalidates 1776 documents once, without repeating projection writes',t=>{

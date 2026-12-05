@@ -43,6 +43,8 @@ import { amendmentTask, rebuildAmendmentTarget, scheduleAmendments, scheduleSitt
 import { projectAmendmentDecisions, projectAmendmentSplits, AMENDMENT_SITTING_PROJECTION_VERSION } from './amendments.mjs';
 import { amendmentReadVersion, nextAmendmentTask, amendmentGeneration, amendmentsCopy, amendmentCompletionMarker, invalidateAmendmentLinks } from './amendments-store.mjs';
 import {amendmentBodyGcPending,collectAmendmentBodies} from './amendment-storage.mjs';
+import {collectSourceBodies,sourceBodyGcPending,sourceStorage} from './source-storage.mjs';
+const bodyGcPending=db=>amendmentBodyGcPending(db)||sourceBodyGcPending(db);
 import {spId,validateTA,validateReply,projectFollowup,projectFollowupReferences,followupReferences} from './commission-followups-model.mjs';
 import {mutableRecoveryDue} from './mutable-document-recovery.mjs';
 import {generationBeginPending} from './generation-begin.mjs';
@@ -720,7 +722,7 @@ export class ActivityWorker {
   finishOutsideGap(task) {
     this.store.transaction(()=>{
       this.store.assertWriter();
-      const removed=this.store.db.prepare("DELETE FROM sources WHERE generation=? AND key=? AND kind='outside-gap'").run(task.generation,'outside:gap:'+task.key).changes;
+      const removed=this.store.db.prepare(`DELETE FROM ${sourceStorage(this.store.db).table} WHERE generation=? AND key=? AND kind='outside-gap'`).run(task.generation,'outside:gap:'+task.key).changes;
       if(removed)finishAvailabilityWrite(this.store);
     });
   }
@@ -908,7 +910,7 @@ export class ActivityWorker {
     const officialDue=Boolean(this.officialContext?.due());
     const documentBodiesDue=this.documentBodies.due(),baseBackfillDue=this.baseBackfill?.due(),placementLogDue=this.placementLog?.due();
     const projectionDue=this.projectionGenerations().length>0||this.questionFileGenerations().length>0;
-    const bodyGcDue=amendmentBodyGcPending(this.store.db);
+    const bodyGcDue=bodyGcPending(this.store.db);
     if(!votingListsDue&&!due&&!pressDue&&!snapshotsDue&&!projectionDue&&!officialDue&&!documentBodiesDue&&!baseBackfillDue&&!placementLogDue&&!bodyGcDue || !this.store.acquire())return;
     // Lease loss cancels one iteration. Only stop() shuts down the service;
     // a later tick must acquire ownership again before it can resume work.
@@ -924,7 +926,7 @@ export class ActivityWorker {
         if(this.stopped)return;
         this.controller.signal.throwIfAborted();
       }
-      if(bodyGcDue)this.collectAmendmentBodyBatch();
+      if(bodyGcDue)this.collectBodyBatch();
       // Commits a finished list and starts the next on its own thread; never waits.
       this.placementLog?.step();
       for(const generation of this.questionFileGenerations()) {
@@ -967,8 +969,8 @@ export class ActivityWorker {
         const localDeadline=Math.min(this.runDeadline,this.monotonic()+1000);
         while(!this.stopped&&!this.controller.signal.aborted&&this.monotonic()<localDeadline) {
           if(this.projectionGenerations().length)await this.fillProjectionBatch();
-          else if(amendmentBodyGcPending(this.store.db)) {
-            this.collectAmendmentBodyBatch();
+          else if(bodyGcPending(this.store.db)) {
+            this.collectBodyBatch();
             await projectionYield(undefined,{signal:this.controller.signal});
           } else break;
         }
@@ -1086,7 +1088,7 @@ export class ActivityWorker {
           // bounded local batch per dispatch rather than waiting for its end.
           if(!amendmentDependenciesReady(this.store,generation))bootstrapAmendmentDependencies(this.store,generation);
           // A prune can queue tens of thousands of unreferenced bodies.
-          if(amendmentBodyGcPending(this.store.db))this.collectAmendmentBodyBatch();
+          if(bodyGcPending(this.store.db))this.collectBodyBatch();
           if(ruleVersionRecoveryDue(this.store,generation))reopenRuleVersions(this.store,generation);
           if(cycle&&amendmentDocumentRouteRepairPending(this.store,generation))reconcileAmendmentDocumentGaps(this,generation);
           if(cycle&&this.store.get('working')){this.scheduleRecovery(generation);scheduleDeclaredDebateRecovery(this,generation);scheduleWebsiteRechecks(this.store,generation);}
@@ -1142,8 +1144,8 @@ export class ActivityWorker {
       if(!this.stopped&&cycle&&this.store.get('working'))publishMissingHistory(this.store,generation);
     } finally {clearInterval(heartbeat);this.store.release();this.running=false;delete this.runDeadline;}
   }
-  collectAmendmentBodyBatch() {
-    this.store.transaction(()=>{this.store.assertWriter();collectAmendmentBodies(this.store.db);});
+  collectBodyBatch() {
+    this.store.transaction(()=>{this.store.assertWriter();collectAmendmentBodies(this.store.db);collectSourceBodies(this.store.db);});
   }
   stop(){this.stopped=true;this.controller.abort();this.placementLog?.stop();if(!this.running)this.store.release();}
 }

@@ -9,6 +9,7 @@ import {AMENDMENT_EXTRACTION_VERSION} from './amendment-documents.mjs';
 import {AMENDMENT_AUTHOR_NAMES_VERSION,listAuthorResolver,resolveParallelAuthors,authorNameVariants} from './amendment-author-names.mjs';
 import {createAmendmentAuthorResolver} from './amendment-authors.mjs';
 import {runAmendmentWorkSlice} from './amendment-work-slices.mjs';
+import {sourcesIndexedBy} from './source-storage.mjs';
 import {documentRouteOwned,documentRouteDeferredOwners} from './document-detail-routing.mjs';
 
 const DAY=86400000;
@@ -76,7 +77,7 @@ export async function committeeDiscoveryTask(worker,task,{rebuild}={}) {
   };
   if(task.kind==='amendment-committee-prepare') {
     const complete=await runAmendmentWorkSlice(worker,task,{
-      select:body=>store.db.prepare("SELECT key,body,fetched_at FROM sources INDEXED BY committee_preparation WHERE generation=? AND kind IN ('procedure','document') AND key>? AND key<=? ORDER BY key LIMIT 1").get(generation,body.afterKey,body.throughKey),
+      select:body=>store.db.prepare(`SELECT key,body,fetched_at FROM ${sourcesIndexedBy(store.db,'committee_preparation')} WHERE generation=? AND kind IN ('procedure','document') AND key>? AND key<=? ORDER BY key LIMIT 1`).get(generation,body.afterKey,body.throughKey),
       action:yieldOnCapacity(row=>{
         const work=JSON.parse(row.body);
         if(row.key.startsWith('/procedures/')) {

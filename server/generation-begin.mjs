@@ -5,6 +5,7 @@ import {groupVoiceSource} from './group-voices-store.mjs';
 import {questionFileBackfillDue} from './activity-read-projections.mjs';
 import {threadReadBytes} from './sqlite-observability.mjs';
 import {amendmentStorage,collectAmendmentBodies} from './amendment-storage.mjs';
+import {collectSourceBodies,sourceStorage} from './source-storage.mjs';
 
 // One transaction over a whole rotation spills its page cache again and again,
 // rewrites the WAL at COMMIT, and loses everything when the process stops. Readers
@@ -74,16 +75,17 @@ function pruneBatch(db,table,active,generation,batch) {
     if(changes>=batch)break;
   }
   if(table==='amendment_rows')collectAmendmentBodies(db);
+  if(table==='source_rows')collectSourceBodies(db);
   return changes<batch;
 }
 const allTables=[...new Set(STEPS.map(stage=>stage.table))].reverse(),GENERATION_DISCARD_BATCH=200;
-const physicalTable=(table,amendments)=>table==='amendments'?amendments:table;
+const physicalTable=(table,amendments,sources)=>table==='amendments'?amendments:table==='sources'?sources:table;
 // The marker keeps these rows out of amendment adoption and reads, so it goes only
 // in the commit that removes the last of them. Interrupted, this simply runs again.
 function discardPartialGeneration(store,{generation},pause) {
-  const {db}=store,active=store.get('active')||0,amendments=amendmentStorage(db).table;
+  const {db}=store,active=store.get('active')||0,amendments=amendmentStorage(db).table,sources=sourceStorage(db).table;
   if(generation!==active&&generation!==store.get('working')?.generation)for(const logicalTable of allTables) {
-    const table=physicalTable(logicalTable,amendments);
+    const table=physicalTable(logicalTable,amendments,sources);
     for(let changes=GENERATION_DISCARD_BATCH;changes>=GENERATION_DISCARD_BATCH;) {
       const started=performance.now();
       // Tables without a rowid hold only small projections; remove them in one step.
@@ -91,6 +93,7 @@ function discardPartialGeneration(store,{generation},pause) {
       changes=store.generationTransaction(()=>{
         const result=whole?db.prepare(`DELETE FROM ${table} WHERE generation=?`).run(generation):db.prepare(`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE generation=? LIMIT ?)`).run(generation,GENERATION_DISCARD_BATCH);
         if(table==='amendment_rows')collectAmendmentBodies(db);
+        if(table==='source_rows')collectSourceBodies(db);
         return Number(result.changes);
       });
       if(whole)break;
@@ -105,8 +108,8 @@ export function beginGenerationInBatches(store,{pause,batch,batchBytes=BATCH.byt
   const db=store.db,saved=store.get(MARKER);
   if(store.get('working')){if(saved)discardPartialGeneration(store,saved,pause);return null;}
   const sequence=store.get('sequence')||0,active=store.get('active')||0;
-  const voices=groupVoiceSource(db,active)!==null,amendments=amendmentStorage(db).table;
-  const stages=[...PRUNED,...STEPS.filter(stage=>!stage.voices||voices)].map(stage=>({...stage,table:physicalTable(stage.table,amendments)}));
+  const voices=groupVoiceSource(db,active)!==null,amendments=amendmentStorage(db).table,sources=sourceStorage(db).table;
+  const stages=[...PRUNED,...STEPS.filter(stage=>!stage.voices||voices)].map(stage=>({...stage,table:physicalTable(stage.table,amendments,sources)}));
   // A cursor is only meaningful to the plan that wrote it. Every iteration of any
   // image advances documentBodyTurn before it can write, and the writer resumes
   // before its own, so a changed turn means active rows may have changed since.

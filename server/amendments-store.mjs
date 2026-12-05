@@ -12,19 +12,20 @@ import { AMENDMENT_LINKS_VERSION } from './activity-index-model.mjs';
 import {committeeAmendmentReference,committeeScopeKey} from './committee-amendments.mjs';
 import {copyProjectedGenerationRows,updateGenerationRows} from './generation-copy.mjs';
 import {amendmentRowWriter,amendmentStorage,createAmendmentIndexes,createLegacyAmendments} from './amendment-storage.mjs';
+import {execSourceSchema,sourcesIndexedBy} from './source-storage.mjs';
 const parse=value=>JSON.parse(value);
 export const amendmentLinkIndexVersion=1;
 export const amendmentParserUpgradeKey='amendment:parser-upgrade';
 export const amendmentParserSourceRevisionKey='amendment:parser-source-revision';
 const amendmentLinkInvalidationWhere="json_type(body,'$.amendmentLinksVersion') IS NOT NULL AND kind='document' AND (json_extract(body,'$.work_type') LIKE '%/REPORT_PLENARY' OR json_extract(body,'$.work_type') LIKE '%/RESOLUTION_MOTION' OR json_extract(body,'$.work_type') LIKE '%/RESOLUTION_MOTION_JOINT')";
 export function amendmentLinkIndexes(db) {
-  db.exec('CREATE INDEX IF NOT EXISTS amendment_link_invalidation ON sources(generation,key) WHERE '+amendmentLinkInvalidationWhere);
+  execSourceSchema(db,'CREATE INDEX IF NOT EXISTS amendment_link_invalidation ON sources(generation,key) WHERE '+amendmentLinkInvalidationWhere);
 }
 export function invalidateAmendmentLinks(store,generation) {
   store.assertWriter();
   // Repeated overflow must seek only remaining markers, including any restored
   // by a source refresh, rather than reparsing every retained source body.
-  return updateGenerationRows(store.db,{table:'sources',key:'key',indexedBy:'amendment_link_invalidation',where:amendmentLinkInvalidationWhere,set:"body=json_remove(body,'$.amendmentLinksVersion')"},generation);
+  return updateGenerationRows(store.db,{table:'sources',key:'key',indexedBy:'amendment_link_invalidation',from:sourcesIndexedBy(store.db,'amendment_link_invalidation'),where:amendmentLinkInvalidationWhere,set:"body=json_remove(body,'$.amendmentLinksVersion')"},generation);
 }
 const wordingUpgradeGap='Amendment wording is unverified until the current document parser refreshes its source.';
 const proposerDateGap='The amendment proposer date is unavailable; author identities cannot be checked against a mandate.';
@@ -92,11 +93,11 @@ export const committeeAmendmentIndexVersion=1;
 export const amendmentParserCursorIndexVersion=1;
 const listDateSql="COALESCE(json_extract(body,'$.document_date'),'')";
 export function prepareAmendmentParserCursorIndex(db) {
-  db.exec(`CREATE INDEX IF NOT EXISTS amendment_list_date ON sources(generation,${listDateSql} DESC,key DESC) WHERE kind='amendment-list'`);
+  execSourceSchema(db,`CREATE INDEX IF NOT EXISTS amendment_list_date ON sources(generation,${listDateSql} DESC,key DESC) WHERE kind='amendment-list'`);
 }
 // The separate date bound lets SQLite seek to the cursor; the row-value
 // comparison alone is checked entry by entry from the top of the index.
-export const nextParserUpgradeListSql=`SELECT key,body,${listDateSql} AS date FROM sources INDEXED BY amendment_list_date
+export const nextParserUpgradeListSql=db=>`SELECT key,body,${listDateSql} AS date FROM ${sourcesIndexedBy(db,'amendment_list_date')}
   WHERE generation=?1 AND kind='amendment-list' AND key<=?2 AND ${listDateSql}<=?3 AND (${listDateSql},key)<(?3,?4)
   ORDER BY ${listDateSql} DESC,key DESC LIMIT 1`;
 // Added after version 1 shipped. Without it, each deleted or updated amendment
@@ -109,7 +110,7 @@ export function prepareAmendmentContributorIdentityIndex(db) {
 // These projections are populated under the ordinary writer lease. Reads seek
 // by exact dossier/person/date and never fan out through amendment bodies.
 export function prepareCommitteeAmendmentIndexes(db) {
-  db.exec(`CREATE TABLE IF NOT EXISTS amendment_contributors(generation INTEGER,amendment_id TEXT,person_id TEXT,scope TEXT,proposer_date TEXT,procedure_id TEXT,contribution_date TEXT,source TEXT,list_id TEXT,PRIMARY KEY(generation,procedure_id,person_id,amendment_id,proposer_date));
+  execSourceSchema(db,`CREATE TABLE IF NOT EXISTS amendment_contributors(generation INTEGER,amendment_id TEXT,person_id TEXT,scope TEXT,proposer_date TEXT,procedure_id TEXT,contribution_date TEXT,source TEXT,list_id TEXT,PRIMARY KEY(generation,procedure_id,person_id,amendment_id,proposer_date));
     CREATE INDEX IF NOT EXISTS amendment_contributor_identity ON amendment_contributors(generation,amendment_id,person_id);
     CREATE INDEX IF NOT EXISTS amendment_contributor_procedure ON amendment_contributors(generation,procedure_id,scope,proposer_date,amendment_id,person_id);
     CREATE TABLE IF NOT EXISTS amendment_procedure_targets(generation INTEGER,procedure_id TEXT,target TEXT,scope TEXT,list_id TEXT,PRIMARY KEY(generation,procedure_id,target));
@@ -133,7 +134,7 @@ export function prepareCommitteeAmendmentIndexes(db) {
     AND json_extract(${row}.body,'$.work_type') IN ('def/ep-document-types/REPORT_PARLIAMENTARY_COMMITTEE_DRAFT','def/ep-document-types/OPINION_PARLIAMENTARY_COMMITTEE_DRAFT')`;
   for(const event of ['INSERT','UPDATE','DELETE']) {
     const name='committee_document_'+event.toLowerCase();db.exec('DROP TRIGGER IF EXISTS '+name);
-    db.exec(`CREATE TRIGGER ${name} AFTER ${event} ON sources BEGIN DELETE FROM committee_document_procedures WHERE generation=${event==='INSERT'?'NEW':'OLD'}.generation AND source_key=${event==='INSERT'?'NEW':'OLD'}.key;
+    execSourceSchema(db,`CREATE TRIGGER ${name} AFTER ${event} ON sources BEGIN DELETE FROM committee_document_procedures WHERE generation=${event==='INSERT'?'NEW':'OLD'}.generation AND source_key=${event==='INSERT'?'NEW':'OLD'}.key;
       ${event==='DELETE'?'':'INSERT OR IGNORE INTO committee_document_procedures '+documents('NEW')+';'} END`);
   }
   db.exec('DELETE FROM committee_document_procedures');
@@ -204,7 +205,7 @@ export function amendmentsSchema(db) {
   const {table}=amendmentStorage(db);
   if(table==='amendments')createLegacyAmendments(db);
   createAmendmentIndexes(db,table);
-  db.exec(`CREATE TABLE IF NOT EXISTS amendment_jobs (generation INTEGER,key TEXT,kind TEXT,body TEXT,priority INTEGER,done INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,retry_at INTEGER DEFAULT 0,error TEXT,PRIMARY KEY(generation,key));
+  execSourceSchema(db,`CREATE TABLE IF NOT EXISTS amendment_jobs (generation INTEGER,key TEXT,kind TEXT,body TEXT,priority INTEGER,done INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,retry_at INTEGER DEFAULT 0,error TEXT,PRIMARY KEY(generation,key));
     CREATE TABLE IF NOT EXISTS amendment_author_targets (generation INTEGER,name TEXT,target TEXT,PRIMARY KEY(generation,name,target));
     CREATE TABLE IF NOT EXISTS amendment_member_dependencies (generation INTEGER,person_id TEXT,target TEXT,PRIMARY KEY(generation,person_id,target));
     CREATE TABLE IF NOT EXISTS amendment_dependency_bootstrap (generation INTEGER PRIMARY KEY,stage TEXT,after_key TEXT,ready INTEGER DEFAULT 0);
