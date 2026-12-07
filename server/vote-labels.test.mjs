@@ -15,6 +15,10 @@ test('French-only vote-day labels map to the English ODP publishes later',()=>{
   assert.equal(englishVoteLabel({fr:'Demande de renvoi (article 60, paragraphe 4, du \nrèglement)'}),'Request for referral back (Rule 60(4))');
   assert.equal(englishVoteLabel({mul:'A10-0211/2026 - Dainius Žalimas - Accord provisoire - Am 36'}),'A10-0211/2026 – Dainius Žalimas – Provisional agreement – Am 36');
   assert.equal(englishVoteLabel({fr:'Proposition de résolution commune RC-B10-0497/2026 \n(PPE, S&D, ECR, Renew, Verts/ALE, députés)'}),'Joint motion for a resolution RC-B10-0497/2026 (PPE, S&D, ECR, Renew, Verts/ALE, députés)');
+  assert.equal(englishVoteLabel({fr:'Projet de décision du Conseil '}),'Draft Council decision');
+  assert.equal(englishVoteLabel({fr:'Projet de recommandation au Conseil'}),'Draft recommendation to the Council');
+  assert.equal(englishVoteLabel({fr:'Procédure d’approbation'}),'Consent procedure');
+  assert.equal(englishVoteLabel({fr:'Accord provisoire (Proposition de la Commission - non modifiée)'}),'Provisional agreement (Commission proposal – unamended)');
   assert.equal(englishVoteLabel({fr:'§ 4'}),'§ 4','references pass unchanged');
   assert.equal(englishVoteLabel({mul:'RC-B10-0497/2026 - § 1'}),'RC-B10-0497/2026 - § 1');
   assert.equal(englishVoteLabel({fr:'Article 5, alinéa 1, point b'}),null,'unknown wording is not translated');

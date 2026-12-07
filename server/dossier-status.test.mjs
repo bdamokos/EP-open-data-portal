@@ -225,6 +225,24 @@ test('the main vote comes from the exact subject of the held vote event',async()
   const partial=await service(fixture,{votesRead:{days:[{...day,coverage:{state:'partial'}}]}}).status.query({reference,language:'en'});
   assert.equal(partial.slots.mainVote,null,'a partial sitting establishes no main vote');assert.equal(partial.stage,'unknown');
 });
+test('a consent file is settled by its vote on the draft Council decision; a negotiation mandate settles nothing',async()=>{
+  // EU/USA Galileo launch agreement, A10-0001/2024, held 19 September 2024.
+  const reference='2024/0046(NLE)',sitting='MTG-PL-2024-09-19',item=sitting+'-VOT-ITM-959498',id=sitting+'-DEC-169401';
+  const fixture={reference,indexEvents:[{activity_id:item,activity_date:'2024-09-19',had_activity_type:'def/ep-activities/PLENARY_VOTE_RESULTS'}]};
+  const status=referenceText=>{
+    const raw={id:'eli/dl/event/'+id,activity_id:id,activity_date:'2024-09-19',type:'Vote',had_activity_type:'def/ep-activities/PLENARY_OUTCOME',decision_method:'def/ep-decision-methods/VOTE_ELECTRONIC_ROLLCALL',decision_outcome:'def/ep-statuses/ADOPTED',activity_label:{en:'A10-0001/2024 – Borys Budka – Draft Council decision'},referenceText,number_of_votes_favor:582,number_of_votes_against:16,number_of_votes_abstention:17,inverse_consists_of:['eli/dl/event/'+item],recorded_in_a_realization_of:['eli/dl/doc/PV-10-2024-09-19-RCV-ITM-017'],had_voter_favor:['person/197581'],had_voter_against:[],had_voter_abstention:[]};
+    const day={sittingId:sitting,date:'2024-09-19',decisions:[raw],results:[{id:'eli/dl/event/'+item,activity_id:item,had_activity_type:'def/ep-activities/PLENARY_VOTE_RESULTS',consists_of:[raw.id],based_on_a_realization_of:['eli/dl/doc/A-10-2024-0001'],executed:[]}],agenda:[],requests:[],sources:{results:[],decisions:[]},coverage:{state:'complete'},chairing:null};
+    const activity={procedure:async()=>({work:work(fixture),procedure:{id:'2024-0046',reference,title:null,titleLanguage:null}})};
+    return new DossierStatus({activity,calendar:{catalogue:async()=>({nodes:[]})},votes:{snapshot:async query=>{assert.equal(query.sitting,sitting);return {days:[day]};}},readAgenda:async()=>{throw Object.assign(new Error('miss'),{code:'odp_cache_miss'});},clock:()=>Date.parse('2026-11-06T12:00:00Z')}).query({reference,language:'en'});
+  };
+  for(const referenceText of [{en:'Draft Council decision',fr:'Projet de décision du Conseil'},{fr:'Projet de décision du Conseil'}]) {
+    const result=await status(referenceText);
+    assert.equal(result.family,'NLE');assert.equal(result.slots.mainVote?.id,id);assert.equal(result.stage,'resolution-adopted');
+    assert.deepEqual(result.slots.mainVote.totals,{for:582,against:16,abstaining:17});
+  }
+  const mandate=await status({en:'Decision to enter into interinstitutional negotiations'});
+  assert.equal(mandate.slots.mainVote,null);assert.equal(mandate.stage,'unknown');
+});
 test('the default tally read makes no source request and queues no collection',async t=>{
   let fetched=0;t.mock.method(globalThis,'fetch',async()=>{fetched++;throw new Error('no upstream');});
   t.mock.method(https,'get',()=>{fetched++;throw new Error('no upstream');});

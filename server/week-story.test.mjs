@@ -30,6 +30,12 @@ test('mainVote fallback includes unclassified decisions and differing remains un
  const f=voteFixture();delete f.raw.decided_on_a_realization_of;f.raw.referenceText={en:'Commission proposal'};
  const projected=storySitting(f.day);assert(projected.votes.some(v=>v.id===f.raw.activity_id));assert.equal(projected.votes[0].differing,null);
 });
+test('a consent vote on a draft Council decision is the week story main vote; a negotiation mandate is not',()=>{
+ for(const [referenceText,main] of [[{en:'Draft Council decision'},true],[{fr:'Projet de décision du Conseil'},true],[{en:'Decision to enter into interinstitutional negotiations'},false]]) {
+  const f=voteFixture();delete f.raw.decided_on_a_realization_of;f.raw.referenceText=referenceText;
+  assert.equal(storySitting(f.day).votes.some(v=>v.id===f.raw.activity_id),main,JSON.stringify(referenceText));
+ }
+});
 const week='2026-10-05',date='2026-10-07',id='MTG-PL-'+date;
 const periods={collect:async()=>({weeks:[{week,sittings:[{sittingId:id,date}]}]})};
 const clock=()=>Date.parse('2026-11-06T12:00:00Z');

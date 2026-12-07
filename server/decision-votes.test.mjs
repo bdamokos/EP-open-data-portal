@@ -115,6 +115,11 @@ test('a referral label is never the main vote and a subject without a main vote 
  const f=subjectFixture();f.raw.referenceText={en:'Request for a separate vote'};f.day.decisions=f.day.decisions.filter(raw=>raw.activity_id!=='MTG-PL-2026-10-07-DEC-1');
  assert.equal((await f.read()).mainVoteId,null);
 });
+test('a consent vote on a draft Council decision is the final vote, in English or French; a negotiation mandate is not',async()=>{
+ const relabel=referenceText=>{const f=subjectFixture();f.raw.referenceText={en:'Request for a separate vote'};f.day.decisions.find(raw=>raw.activity_id==='MTG-PL-2026-10-07-DEC-1').referenceText=referenceText;return f;};
+ for(const label of [{en:'Draft Council decision',fr:'Projet de décision du Conseil'},{fr:'Projet de décision du Conseil'}])assert.equal((await relabel(label).read()).mainVoteId,'MTG-PL-2026-10-07-DEC-1');
+ assert.equal((await relabel({en:'Decision to enter into interinstitutional negotiations'}).read()).mainVoteId,null);
+});
 test('a partial sitting establishes no main vote',async()=>{
  const f=subjectFixture();f.day.coverage={state:'partial'};const data=await f.read();
  assert.equal(data.mainVoteId,null);assert.equal(data.siblings.length,3);
