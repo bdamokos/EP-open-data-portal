@@ -41,3 +41,48 @@ test('four held provisional agreements are main votes; amendment-qualified label
     for(const en of ['Provisional agreement - Am 123','Provisional agreement (part 1)','Provisional agreement and amendments'])assert.equal(mainVote([{...decision,referenceTexts:{en}}],subject),null);
   }
 });
+
+// Labels, identifiers and order as published in ODP sitting decisions (Term 10).
+const held=(id,subjectId,referenceTexts,outcome='ADOPTED')=>({id,subjectId,ballotStatus:'conducted',outcome,referenceTexts,scope:{kind:'unclassified'}});
+const fallback=(decisions)=>mainVote(decisions,{id:decisions[0].subjectId,wholeTextDecisions:[]});
+
+test('consent, consultation and budget final votes are main votes',()=>{
+  const cases=[
+    // EU/USA Galileo launch agreement, consent (A10-0001/2024).
+    held('MTG-PL-2024-09-19-DEC-169401','MTG-PL-2024-09-19-VOT-ITM-959498',{en:'Draft Council decision',fr:'Projet de décision du Conseil'}),
+    // EU-Morocco aviation agreement: ODP adds a trailing space.
+    held('MTG-PL-2026-07-08-DEC-194919','MTG-PL-2026-07-08-VOT-ITM-992912',{en:'Draft Council decision ',fr:'Projet de décision du Conseil '}),
+    held('MTG-PL-2025-11-13-DEC-180624','MTG-PL-2025-11-13-VOT-ITM-975408',{en:'Proposal for a Council decision'}),
+    held('MTG-PL-2025-11-26-DEC-181563','MTG-PL-2025-11-26-VOT-ITM-976279',{en:'Draft Council regulation'}),
+    held('MTG-PL-2024-11-27-DEC-170621','MTG-PL-2024-11-27-VOT-ITM-964975',{en:'Joint text',fr:'Projet commun'}),
+    held('MTG-PL-2025-05-06-DEC-175025','MTG-PL-2025-05-06-VOT-ITM-965508',{en:'Consent procedure',fr:"Procédure d'approbation"}),
+    held('MTG-PL-2024-12-18-DEC-171271','MTG-PL-2024-12-18-VOT-ITM-965098',{en:'Proposal for a decision (as a whole)'}),
+    held('MTG-PL-2026-03-11-DEC-186064','MTG-PL-2026-03-11-VOT-ITM-986073',{en:'Draft recommendation (as a whole)'}),
+    held('MTG-PL-2024-12-19-DEC-171157','MTG-PL-2024-12-19-VOT-ITM-965071',{en:'Draft recommendation to the Council'}),
+    held('MTG-PL-2025-11-27-DEC-181561','MTG-PL-2025-11-27-VOT-ITM-976290',{en:'Commission proposal and amendment'}),
+    held('MTG-PL-2024-12-17-DEC-171182','MTG-PL-2024-12-17-VOT-ITM-965076',{en:'Provisional agreement (Commission proposal – unamended)'}),
+  ];
+  for(const decision of cases)assert.equal(fallback([decision]),decision,decision.referenceTexts.en);
+});
+
+test('French-only vote-day labels select the same final votes',()=>{
+  for(const fr of ['Projet de décision du Conseil','Projet de décision du Conseil ','Proposition de décision du Conseil','Projet de règlement du Conseil','Projet du Conseil','Projet commun',"Procédure d'approbation",'Projet de recommandation au Conseil']) {
+    const decision=held('MTG-PL-2024-09-19-DEC-169401','MTG-PL-2024-09-19-VOT-ITM-959498',{fr});
+    assert.equal(fallback([decision]),decision,fr);
+  }
+});
+
+test('a Council draft follows the votes on its provisions and wins as the last one',()=>{
+  // Electoral rights of mobile Union citizens (A10-0090/2025), consultation.
+  const provision=held('MTG-PL-2025-06-17-DEC-177033','MTG-PL-2025-06-17-VOT-ITM-965669',{en:'§ 2'}),draft=held('MTG-PL-2025-06-17-DEC-177034','MTG-PL-2025-06-17-VOT-ITM-965669',{en:'Council draft'});
+  assert.equal(fallback([provision,draft]),draft);
+  assert.equal(fallback([provision]),null);
+});
+
+test('a mandate for interinstitutional negotiations is not a final vote',()=>{
+  // Safe third country concept (A10-0255/2025), Rule 72 decision.
+  const mandate=held('MTG-PL-2025-12-17-DEC-182896','MTG-PL-2025-12-17-VOT-ITM-978933',{en:'Decision to enter into interinstitutional negotiations'});
+  assert.equal(fallback([mandate]),null);
+  assert.equal(fallback([{...mandate,referenceTexts:{fr:"Décision d'engager des négociations interinstitutionnelles"}}]),null);
+  for(const en of ['Proposal for rejection','Draft Council decision – Am 3','Council draft (part 1)'])assert.equal(fallback([{...mandate,referenceTexts:{en}}]),null,en);
+});
