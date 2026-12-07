@@ -29,6 +29,7 @@ const PAIRS = [
   ['Projet de recommandation (ensemble du texte)', 'Draft recommendation (as a whole)'],
   ['Projet de recommandation au Conseil', 'Draft recommendation to the Council'],
   ["Procédure d'approbation", 'Consent procedure'],
+  ['Accord provisoire (Proposition de la Commission - non modifiée)', 'Provisional agreement (Commission proposal – unamended)'],
   ['Accord provisoire', 'Provisional agreement'],
   ['Ensemble du texte', 'Text as a whole'],
   ['Proposition de rejet', 'Proposal for rejection'],

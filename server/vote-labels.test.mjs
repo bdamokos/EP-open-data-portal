@@ -18,6 +18,7 @@ test('French-only vote-day labels map to the English ODP publishes later',()=>{
   assert.equal(englishVoteLabel({fr:'Projet de décision du Conseil '}),'Draft Council decision');
   assert.equal(englishVoteLabel({fr:'Projet de recommandation au Conseil'}),'Draft recommendation to the Council');
   assert.equal(englishVoteLabel({fr:'Procédure d’approbation'}),'Consent procedure');
+  assert.equal(englishVoteLabel({fr:'Accord provisoire (Proposition de la Commission - non modifiée)'}),'Provisional agreement (Commission proposal – unamended)');
   assert.equal(englishVoteLabel({fr:'§ 4'}),'§ 4','references pass unchanged');
   assert.equal(englishVoteLabel({mul:'RC-B10-0497/2026 - § 1'}),'RC-B10-0497/2026 - § 1');
   assert.equal(englishVoteLabel({fr:'Article 5, alinéa 1, point b'}),null,'unknown wording is not translated');

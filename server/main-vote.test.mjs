@@ -66,7 +66,7 @@ test('consent, consultation and budget final votes are main votes',()=>{
 });
 
 test('French-only vote-day labels select the same final votes',()=>{
-  for(const fr of ['Projet de décision du Conseil','Projet de décision du Conseil ','Proposition de décision du Conseil','Projet de règlement du Conseil','Projet du Conseil','Projet commun',"Procédure d'approbation",'Projet de recommandation au Conseil']) {
+  for(const fr of ['Projet de décision du Conseil','Projet de décision du Conseil ','Proposition de décision du Conseil','Projet de règlement du Conseil','Projet du Conseil','Projet commun',"Procédure d'approbation",'Projet de recommandation au Conseil','Accord provisoire (Proposition de la Commission - non modifiée)']) {
     const decision=held('MTG-PL-2024-09-19-DEC-169401','MTG-PL-2024-09-19-VOT-ITM-959498',{fr});
     assert.equal(fallback([decision]),decision,fr);
   }
