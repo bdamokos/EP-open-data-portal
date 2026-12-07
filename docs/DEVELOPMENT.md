@@ -25,7 +25,7 @@ The unfinished amendment catalogue is hidden by `publicAmendmentsEnabled` in `sr
 ## Architecture
 
 - The frontend (`src/main.tsx`) is a single page; navigation uses query parameters at the root. The server serves only the root page, `index.html` and `assets/`, plus flat JSON routes under `/api/`.
-- The HTTP thread answers visitors from read-only SQLite connections and bounded caches. It owns the shared upstream request queue. SQLite connections keep a 2 MiB page cache, except activity-index writers (the writer thread and its generation threads), which use `ACTIVITY_INDEX_WRITER_CACHE_MIB` (default 32, 2–512). Memory mapping stays off: on the Raspberry host it multiplied disk reads.
+- The HTTP thread answers visitors from read-only SQLite connections and bounded caches. It owns the shared upstream request queue. Activity-index writers use a larger SQLite page cache (`ACTIVITY_INDEX_WRITER_CACHE_MIB`, default 32). Keep memory mapping off: on the Raspberry host it multiplied disk reads.
 - One worker thread hosts the source writers: the activity-index writer, the corpus writer when enabled, and the background collectors (documents, official context, sitting snapshots, press, topics). Each writer holds a lease in its database, so a second process can’t write by accident. Requests from visitors never write.
 - Documents (amendment lists, Commission and Council texts, document bodies) are parsed off the HTTP thread, and the results are cached by source hash and parser version in `document-parse-v1` under `ODP_CACHE_DIR`. Bump the parser version whenever a parser’s output changes.
 - The index is published in generations: the writer builds a working generation and switches readers to it atomically.
@@ -75,9 +75,9 @@ Fingerprinted assets and content-addressed document images are immutable for a y
 
 ### Compression Dictionary Transport
 
-Optional Compression Dictionary Transport (`dcz`) covers the Vite entry script and eligible fingerprinted JS/CSS chunks (`>= 16 KiB`). After building a release, run `node scripts/prepare-entry-dictionary.mjs DIST [PREVIOUS_DIST...] --history-dir HISTORY_DIR [--retention-days 7]` (or set `ENTRY_DICTIONARY_HISTORY_DIR`). The generator records each release's eligible chunks into `HISTORY_DIR`, retains every predecessor version from at least the last 7 days (enforcing `--retention-days >= 7`) plus the immediately preceding distinct version even if older, and prunes expired blobs. For each retained predecessor whose verified `dcz` delta materially beats Brotli-11, it writes a `.vite/dictionaries/<sha256>.dcz` sidecar and replaces `DIST/.vite/entry-dictionary.json` atomically (manifest capped at 256 KiB, total loaded variants capped at 16 MiB). Omit `--history-dir` and `PREVIOUS_DIST` to register a first release's `Use-As-Dictionary` headers or return to ordinary compression; disable dictionary transport by starting with no sidecar. Keep the sidecar directory outside release backups by staging it separately and mounting it read-only.
+Optional Compression Dictionary Transport (`dcz`) lets browsers download the entry script and large JS/CSS chunks as deltas against the previous release. After building a release, run `node scripts/prepare-entry-dictionary.mjs DIST --history-dir HISTORY_DIR` (or set `ENTRY_DICTIONARY_HISTORY_DIR`); it keeps a week of earlier releases in the history directory and writes the delta files into `DIST/.vite/dictionaries/`. Without those files the server uses ordinary compression. Keep the generated dictionary files out of release backups: stage them separately and mount them read-only.
 
-Use an HTTPS origin and a private backend. The gateway must set the forwarded scheme, pass negotiation headers for fingerprinted asset paths, and preserve `Use-As-Dictionary`, `Vary` and the selected response's `Content-Encoding` and body. Bypass shared caches for requests that offer a dictionary on those paths. Keep ordinary compression (`zstd`/`br`/`gzip`) and caching for the rest. Verify the advertised hash, decoded asset digest and transferred bytes in Chrome and Firefox across multiple releases within the 7-day window, plus a cold profile and Safari using ordinary compression. Compare requests with an expired hash, no hash and `dcz;q=0` against ordinary compression, and verify that ordinary cache hits serve the same bytes after a dictionary response.
+It needs an HTTPS origin. The gateway must set the forwarded scheme, pass the negotiation headers on fingerprinted asset paths, preserve `Use-As-Dictionary`, `Vary`, `Content-Encoding` and the body, and bypass shared caches for requests that offer a dictionary. Check a release in Chrome and Firefox, and Safari with ordinary compression, before relying on it.
 
 ## Container and deployment
 
@@ -110,16 +110,16 @@ When one of these budgets is full, collection pauses until it is raised; retaine
 
 ### Shared amendment and source bodies
 
-The application opens either activity-index layout for amendments and for sources. To share byte-identical bodies for the same amendment, or the same source key and kind, across generations, stop the app, wait for the writer lease to release or expire, and run:
+The activity index can store identical amendment and source bodies once across generations instead of once per generation. The app reads either layout. To convert, stop the app, wait for the writer lease to release or expire, and run:
 
 ```sh
 node server/migrate-amendment-bodies.mjs --activity-dir DIR
 node server/migrate-source-bodies.mjs --activity-dir DIR
 ```
 
-Keep the app stopped until each command finishes. After interruption, rerun the same command to continue from its last committed step. The source command also rebuilds the source indexes on the body table and installs fixed planner statistics for it. Allow space for both layouts, SQLite temporary files and the WAL during the conversion. The old table’s pages become available for SQLite to reuse. The commands leave the database file allocated, which counts toward the activity index’s disk budget; `VACUUM` returns the space.
+Keep the app stopped until each command finishes; after an interruption, rerun it to continue. The conversion needs room for both layouts plus SQLite’s temporary files and WAL. The file stays the same size afterwards and counts toward the disk budget until `VACUUM`.
 
-Before starting an older image that requires a legacy table, stop the app and run the matching command with `--reverse` using the migration-capable image or checkout. Wait for the reverse migration to finish before starting the older image. `ACTIVITY_SOURCE_LAYOUT=shared` makes new databases start in the shared source layout, which lets the test suite run against it.
+**Before rolling back to an older image**, stop the app and run the same commands with `--reverse` from the newer image, and wait for them to finish. `ACTIVITY_SOURCE_LAYOUT=shared` starts new databases in the shared layout (used by the tests).
 
 ## Operations
 
