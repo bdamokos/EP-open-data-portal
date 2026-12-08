@@ -73,9 +73,9 @@ import {ProcedureContext,procedureContextQuery,REFERENCE_SUMMARY_ORDER} from './
 import {LegalReferences,referencesQuery} from './legal-references.mjs';
 import {ProcedureProgress,procedureProgressQuery} from './procedure-progress.mjs';
 import {PressMentions,pressMentionsQuery} from './press-releases.mjs';
-import {collectAfterBurst,watchServerHeap} from './memory-release.mjs';
+import {afterServerQuiet,collectAfterBurst,watchServerHeap} from './memory-release.mjs';
 const interventions=new SpeechInterventions();
-let stopWriters=()=>Promise.resolve();let stopBodyWarmup=()=>{};let stopMonitoring=()=>{};let stopPlenaryWarmup=()=>{};let insightService,pressMentions;
+let stopWriters=()=>Promise.resolve();let stopQuietWarmups=()=>{};let stopBodyWarmup=()=>{};let stopMonitoring=()=>{};let stopPlenaryWarmup=()=>{};let insightService,pressMentions;
 // One owner per official-source cache directory, shared by insights and reading-time references.
 let officialContext;
 function official() {
@@ -521,6 +521,7 @@ function shutDown(signal) {
   if(shuttingDown)return;
   shuttingDown=true;
   void stopWriters().catch(error=>console.error('[source-writers]',error.message));
+  stopQuietWarmups();
   stopBodyWarmup();
   stopPlenaryWarmup();
   stopMonitoring();
@@ -605,7 +606,8 @@ export function runApiProcess() {
   // The front is the only client; without it this process has no purpose.
   process.on('disconnect',()=>shutDown('disconnect'));
   server.once('listening',()=>{
-    startWarmups();startBackgroundWarmups();
+    // The front starts this process for a visitor, often with a burst of requests behind them.
+    stopQuietWarmups=afterServerQuiet(server,()=>{startWarmups();startBackgroundWarmups();},{ignore:healthProbe});
     control.postMessage({type:'listening',port:server.address().port});
   });
   eventLoopDelay ??= measureEventLoopDelay();

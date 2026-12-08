@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {EventEmitter} from 'node:events';
 import v8 from 'node:v8';
-import {MEMORY_RELEASE,cancelCollection,collectAfterBurst,releasePages,resetCollectionInterval,scheduleCollection,watchHeapGrowth,watchServerHeap} from './memory-release.mjs';
+import {MEMORY_RELEASE,afterServerQuiet,cancelCollection,collectAfterBurst,releasePages,resetCollectionInterval,scheduleCollection,watchHeapGrowth,watchServerHeap} from './memory-release.mjs';
 
 afterEach(()=>{cancelCollection();resetCollectionInterval();});
 const MIB=1024*1024;
@@ -146,4 +146,43 @@ test('releasing pages shrinks the committed heap',async()=>{
   const before=committed();
   releasePages();
   assert.ok(committed()<before,`${committed()} < ${before}`);
+});
+
+test('warm-ups start once the server is quiet, ignoring health probes, and only once',async()=>{
+  const server=new EventEmitter();let clock=0,starts=0;
+  afterServerQuiet(server,()=>{starts++;},{quietMs:100,maxDelayMs:10_000,checkMs:5,now:()=>clock,ignore:request=>request.url==='/healthz'});
+  const visit=new EventEmitter();server.emit('request',{url:'/api/directory'},visit);
+  clock=500;await sleep(30);
+  assert.equal(starts,0,'a request is in flight');
+  visit.emit('close');
+  const probe=new EventEmitter();server.emit('request',{url:'/healthz'},probe);
+  clock=550;await sleep(30);
+  assert.equal(starts,0,'quiet for less than quietMs');
+  clock=600;await sleep(30);
+  assert.equal(starts,1,'a pending health probe does not hold it back');
+  clock=5000;await sleep(30);
+  assert.equal(starts,1);
+  assert.equal(server.listenerCount('request'),0);assert.equal(server.listenerCount('close'),0);
+});
+
+test('steady traffic delays warm-ups by at most maxDelayMs, and a closed server never starts them',async()=>{
+  const busy=new EventEmitter();let clock=0,starts=0;
+  afterServerQuiet(busy,()=>{starts++;},{quietMs:100,maxDelayMs:1000,checkMs:5,now:()=>clock});
+  busy.emit('request',{},new EventEmitter());
+  clock=999;await sleep(30);assert.equal(starts,0);
+  clock=1000;await sleep(30);assert.equal(starts,1);
+  const closing=new EventEmitter();let late=0;
+  afterServerQuiet(closing,()=>{late++;},{quietMs:0,checkMs:5,now:()=>clock});
+  closing.emit('close');clock=99_999;await sleep(30);
+  assert.equal(late,0);assert.equal(closing.listenerCount('request'),0);
+});
+
+test('shutdown while a request drains cancels warm-ups that have not started',async()=>{
+  const server=new EventEmitter();let clock=0,starts=0;
+  const cancel=afterServerQuiet(server,()=>{starts++;},{quietMs:100,maxDelayMs:1000,checkMs:5,now:()=>clock});
+  const draining=new EventEmitter();server.emit('request',{},draining);
+  clock=990;await sleep(20);
+  cancel();
+  clock=2000;draining.emit('close');await sleep(30);
+  assert.equal(starts,0);assert.equal(server.listenerCount('request'),0);assert.equal(server.listenerCount('close'),0);
 });

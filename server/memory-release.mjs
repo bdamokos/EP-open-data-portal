@@ -95,3 +95,21 @@ export function watchServerHeap(server,{quietMs=HEAP_WATCH.quietMs,now=()=>perfo
   server.once('close',close);
   return Object.assign(()=>{server.off('close',close);close();},{stats:stop.stats});
 }
+
+// Runs `start` once no request has been in flight for `quietMs`, counted from
+// the call, or after `maxDelayMs` at the latest. An on-demand API process starts
+// with a burst of visitor requests; background warm-ups run after it rather than
+// adding their memory to the burst's peak.
+export function afterServerQuiet(server,start,{quietMs=10_000,maxDelayMs=120_000,checkMs=1000,ignore=()=>false,now=()=>performance.now()}={}) {
+  let active=0,lastEnd=now(),done=false;
+  const began=lastEnd;
+  const track=(request,response)=>{if(ignore(request))return;active++;response.once('close',()=>{active--;lastEnd=now();});};
+  const stop=()=>{done=true;clearInterval(check);server.off('request',track);server.off('close',stop);};
+  const check=setInterval(()=>{
+    if(done||(active>0||now()-lastEnd<quietMs)&&now()-began<maxDelayMs)return;
+    stop();start();
+  },checkMs);
+  check.unref();
+  server.on('request',track);server.once('close',stop);
+  return stop;
+}
