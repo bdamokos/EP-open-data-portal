@@ -79,10 +79,11 @@ test('the heap watch collects once the heap has grown past the smallest size see
 
 test('the heap watch keeps its minimum interval and reports each collection',async()=>{
   let used=0,clock=0;const reports=[];
-  const stop=watchHeapGrowth({intervalMs:5,growthBytes:10,minIntervalMs:1000,heapUsed:()=>used,now:()=>clock,collect:()=>{clock+=7;used=0;},onCollect:report=>reports.push(report)});
+  let total=80;
+  const stop=watchHeapGrowth({intervalMs:5,growthBytes:10,minIntervalMs:1000,heapUsed:()=>used,committed:()=>total,now:()=>clock,collect:()=>{clock+=7;used=0;total=20;},onCollect:report=>reports.push(report)});
   try {
     used=50;await sleep(30);
-    assert.deepEqual(reports,[{pauseMs:7,beforeBytes:50,afterBytes:0}]);
+    assert.deepEqual(reports,[{pauseMs:7,beforeBytes:50,afterBytes:0,committedBeforeBytes:80,committedAfterBytes:20}]);
     used=50;await sleep(30);
     assert.equal(reports.length,1,'within the minimum interval');
     clock+=1000;await sleep(30);

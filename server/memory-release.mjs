@@ -62,22 +62,22 @@ export function collectAfterBurst({heapGrowth,rssGrowth},options) {
 
 // Checks every `intervalMs` and, when `idle()` allows, collects once the heap has
 // grown `growthBytes` past the smallest size seen since the last collection.
-// `onCollect` receives the pause and the heap sizes around it. Returns a stop
+// `onCollect` receives the pause and the used and committed heap around it. Returns a stop
 // function whose `stats()` sums the collections so far.
 export function watchHeapGrowth({intervalMs=HEAP_WATCH.intervalMs,growthBytes=HEAP_WATCH.growthBytes,minIntervalMs=HEAP_WATCH.minIntervalMs,idle=()=>true,collect=releasePages,onCollect=()=>{},
-  heapUsed=()=>v8.getHeapStatistics().used_heap_size,now=()=>performance.now()}={}) {
+  heapUsed=()=>v8.getHeapStatistics().used_heap_size,committed=()=>v8.getHeapStatistics().total_heap_size,now=()=>performance.now()}={}) {
   let floor=heapUsed(),last=-Infinity;
   const totals={collections:0,pauseMs:0,maxPauseMs:0};
   const check=setInterval(()=>{
     const used=heapUsed();
     floor=Math.min(floor,used);
     if(used-floor<growthBytes||now()-last<minIntervalMs||!idle())return;
-    const started=now();
+    const committedBefore=committed(),started=now();
     try {collect();} catch {/* V8 collects on its own schedule instead. */}
     last=now();floor=heapUsed();
     const pauseMs=last-started;
     totals.collections++;totals.pauseMs+=pauseMs;totals.maxPauseMs=Math.max(totals.maxPauseMs,pauseMs);
-    try {onCollect({pauseMs,beforeBytes:used,afterBytes:floor});} catch {/* Reporting cannot stop the watch. */}
+    try {onCollect({pauseMs,beforeBytes:used,afterBytes:floor,committedBeforeBytes:committedBefore,committedAfterBytes:committed()});} catch {/* Reporting cannot stop the watch. */}
   },intervalMs);
   check.unref();
   return Object.assign(()=>clearInterval(check),{stats:()=>({...totals})});

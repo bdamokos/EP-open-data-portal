@@ -134,7 +134,7 @@ Keep the app stopped until each command finishes; after an interruption, rerun i
 | `[odp-throttle]` | An upstream 429/503 and the pause applied |
 | `[odp-monitor]` | Per-minute request summary: status counts, route families, quota headroom, the HTTP thread's response cache |
 | `[writer-memory]` | At start and every 10 minutes: the writer thread's own memory (not its nested threads), response cache and forced collections so far |
-| `[heap-release]` | The HTTP thread collected its garbage after 30 s without requests: pause and heap before and after |
+| `[heap-release]` | The HTTP thread collected its garbage after 30 s without requests: pause, and used and committed heap before and after |
 | `[event-loop-delay]` | HTTP thread delay over 100 ms (p99) or 250 ms (max) |
 | `[request-slow]` | An API request that took 1 s or more: route (no query), status, elapsed time, main-thread CPU and memory change |
 | `[sqlite-slow]` | A main-thread SQLite statement that took 250 ms or more |

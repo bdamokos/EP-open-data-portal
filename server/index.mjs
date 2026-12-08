@@ -505,8 +505,8 @@ server.maxRequestsPerSocket = 1000;
 // Many ordinary requests leave garbage that no single burst accounts for.
 // Health probes arrive every 30 s and would otherwise never leave the thread quiet.
 const healthProbe=request=>/^\/(?:api\/)?healthz(?:\?|$)/.test(request.url||'');
-const watchHttpHeap=()=>watchServerHeap(server,{ignore:healthProbe,onCollect:({pauseMs,beforeBytes,afterBytes})=>
-  console.warn('[heap-release]',JSON.stringify({pauseMs:Math.round(pauseMs),heapUsedBeforeMiB:Math.round(beforeBytes/MIB),heapUsedAfterMiB:Math.round(afterBytes/MIB)}))});
+const watchHttpHeap=()=>watchServerHeap(server,{ignore:healthProbe,onCollect:({pauseMs,beforeBytes,afterBytes,committedBeforeBytes,committedAfterBytes})=>
+  console.warn('[heap-release]',JSON.stringify({pauseMs:Math.round(pauseMs),heapUsedBeforeMiB:Math.round(beforeBytes/MIB),heapUsedAfterMiB:Math.round(afterBytes/MIB),heapTotalBeforeMiB:Math.round(committedBeforeBytes/MIB),heapTotalAfterMiB:Math.round(committedAfterBytes/MIB)}))});
 export function startServer() {
   eventLoopDelay ??= measureEventLoopDelay();
   server.once('close',()=>{eventLoopDelay?.stop();eventLoopDelay=undefined;});
