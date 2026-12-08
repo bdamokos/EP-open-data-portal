@@ -33,8 +33,13 @@ let apiVersionPromise;
 const apiVersion=()=>apiVersionPromise??=Promise.resolve(stampedDigest()?.slice(0,12)??import('./api-version.mjs').then(module=>module.API_VERSION));
 const apiEntry=fileURLToPath(new URL('./api-child.mjs',import.meta.url));
 
+// Semi-spaces of 8 MiB instead of V8's default 32: the young generation alone
+// otherwise stays at 64 MiB in a busy API process.
+export const API_PROCESS_FLAGS=Object.freeze(['--max-semi-space-size=8']);
 function forkApi() {
   return fork(apiEntry,[],{
+    // Listed first, so a flag the front was started with wins.
+    execArgv:[...API_PROCESS_FLAGS,...process.execArgv],
     env:{...process.env,EXPLORER_PROCESS_ROLE:'api'},
     // 'advanced' keeps retained source bodies as bytes across the link.
     serialization:'advanced',

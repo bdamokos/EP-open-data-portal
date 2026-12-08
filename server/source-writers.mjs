@@ -11,6 +11,10 @@ import {forwardSittingSnapshotHints} from './sitting-snapshot-hints-rpc.mjs';
 
 // One worker owns both existing loops. A replacement starts only after exit;
 // durable SQLite leases still fence any unfinished generation task.
+// The writer is busy most of the time, so V8 kept its young generation at the
+// default maximum (64 MiB) for good. A small one means more scavenges and earlier
+// promotion of objects that live across a batch, which the heap watch collects.
+export const SOURCE_WRITER_HEAP=Object.freeze({maxOldGenerationSizeMb:512,maxYoungGenerationSizeMb:16});
 export function startSourceWriters({
   enabled=booleanFromEnvironment('ACTIVITY_INDEX_ENABLED')||booleanFromEnvironment('CORPUS_ENABLED'),
   createWorker=(url,options)=>new Worker(url,options),
@@ -26,7 +30,7 @@ export function startSourceWriters({
     setRetentionForwarder(client.send);disposeRetention=()=>{setRetentionForwarder(null);client.close();};
     disposePort=serveUpstreamPort(port1,services);
     const started=Date.now(),leaseOwners={activity:randomUUID(),corpus:randomUUID()},leaseFiles=new Map();
-    try {worker=createWorker(workerUrl,{workerData:{...workerData,sourceWriter:true,retentionPort:capture.port2,leaseOwners,upstreamPort:port2},transferList:[port2,capture.port2],resourceLimits:{maxOldGenerationSizeMb:512}});}
+    try {worker=createWorker(workerUrl,{workerData:{...workerData,sourceWriter:true,retentionPort:capture.port2,leaseOwners,upstreamPort:port2},transferList:[port2,capture.port2],resourceLimits:{...SOURCE_WRITER_HEAP}});}
     catch(error){disposeRetention();capture.port2.close();disposePort();port2.close();log('[source-writers]',error.message);schedule();return;}
     const stopHints=forwardSittingSnapshotHints(worker),stopOfficialHints=forwardOfficialHints(worker),stopBodyHints=forwardDocumentBodyHints(worker);
     exited=new Promise(resolve=>{

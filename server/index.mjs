@@ -73,7 +73,7 @@ import {ProcedureContext,procedureContextQuery,REFERENCE_SUMMARY_ORDER} from './
 import {LegalReferences,referencesQuery} from './legal-references.mjs';
 import {ProcedureProgress,procedureProgressQuery} from './procedure-progress.mjs';
 import {PressMentions,pressMentionsQuery} from './press-releases.mjs';
-import {collectAfterBurst} from './memory-release.mjs';
+import {collectAfterBurst,watchServerHeap} from './memory-release.mjs';
 const interventions=new SpeechInterventions();
 let stopWriters=()=>Promise.resolve();let stopBodyWarmup=()=>{};let stopMonitoring=()=>{};let stopPlenaryWarmup=()=>{};let insightService,pressMentions;
 // One owner per official-source cache directory, shared by insights and reading-time references.
@@ -502,9 +502,15 @@ server.headersTimeout = 10_000;
 server.keepAliveTimeout = 5_000;
 server.maxRequestsPerSocket = 1000;
 
+// Many ordinary requests leave garbage that no single burst accounts for.
+// Health probes arrive every 30 s and would otherwise never leave the thread quiet.
+const healthProbe=request=>/^\/(?:api\/)?healthz(?:\?|$)/.test(request.url||'');
+const watchHttpHeap=()=>watchServerHeap(server,{ignore:healthProbe,onCollect:({pauseMs,beforeBytes,afterBytes,committedBeforeBytes,committedAfterBytes})=>
+  console.warn('[heap-release]',JSON.stringify({pauseMs:Math.round(pauseMs),heapUsedBeforeMiB:Math.round(beforeBytes/MIB),heapUsedAfterMiB:Math.round(afterBytes/MIB),heapTotalBeforeMiB:Math.round(committedBeforeBytes/MIB),heapTotalAfterMiB:Math.round(committedAfterBytes/MIB)}))});
 export function startServer() {
   eventLoopDelay ??= measureEventLoopDelay();
   server.once('close',()=>{eventLoopDelay?.stop();eventLoopDelay=undefined;});
+  watchHttpHeap();
   server.listen(config.port, config.host, () => {
     console.log(`[parliament-explorer] listening on http://${config.host}:${config.port}`);
   });
@@ -604,6 +610,7 @@ export function runApiProcess() {
   });
   eventLoopDelay ??= measureEventLoopDelay();
   server.once('close',()=>{eventLoopDelay?.stop();eventLoopDelay=undefined;});
+  watchHttpHeap();
   server.listen(0,'127.0.0.1');
 }
 

@@ -9,7 +9,7 @@ import path from 'node:path';
 import {tmpdir} from 'node:os';
 import http from 'node:http';
 import {setTimeout as delay} from 'node:timers/promises';
-import {startSourceWriters} from './source-writers.mjs';
+import {SOURCE_WRITER_HEAP,startSourceWriters} from './source-writers.mjs';
 import {ActivityStore} from './activity-index-store.mjs';
 import {CorpusStore} from './corpus-store.mjs';
 import {prepareIndexes} from './migrate-indexes.mjs';
@@ -26,6 +26,14 @@ const workerUrl=new URL('./test-support/source-writer-fixture.mjs',import.meta.u
 const services=()=>({queueFor:()=>new UpstreamQueue(),observations:new OdpObservations({log:()=>{}})});
 test('disabled source writers allocate no worker',async()=>{
   const stop=startSourceWriters({enabled:false,createWorker:()=>{throw new Error('Unexpected worker.');}});await stop();
+});
+test('the writer thread runs with limits on both heap generations',async t=>{
+  let worker;
+  const stop=startSourceWriters({enabled:true,workerUrl,services:services(),log:()=>{},createWorker:(url,settings)=>worker=new Worker(url,settings)});
+  t.after(stop);
+  await once(worker,'online');
+  assert.equal(worker.resourceLimits.maxOldGenerationSizeMb,SOURCE_WRITER_HEAP.maxOldGenerationSizeMb);
+  assert.equal(worker.resourceLimits.maxYoungGenerationSizeMb,16);
 });
 test('sitting hint transport coalesces bounded tuples with one batch in flight and restores unacknowledged IDs',async()=>{
   const hints=new SittingSnapshotHints(),received=new SittingSnapshotHints(),worker=new EventEmitter(),sent=[];
