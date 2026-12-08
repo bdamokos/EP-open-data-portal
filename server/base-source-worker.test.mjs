@@ -43,6 +43,16 @@ test('capture transport bounds pending bytes and resolves on close without upstr
  assert.equal(await client.send({observation,body:Buffer.alloc(5*1024*1024)}),false);
  client.close();port2.close();assert.equal(await pending,false);
 });
+test('a slow acknowledgement fails only its own request and the channel stays open',async()=>{
+ const {port1,port2}=new MessageChannel(),client=retentionClient(port1,{timeoutMs:30});
+ const seen=[];port2.on('message',message=>seen.push(message.id));
+ assert.equal(await client.send({observation,body:Buffer.from('slow')}),false,'no reply within the timeout');
+ const next=client.send({observation,body:Buffer.from('next')});
+ await new Promise(resolve=>setTimeout(resolve,5));
+ port2.postMessage({id:seen[0],value:true});port2.postMessage({id:seen[1],value:true});
+ assert.equal(await next,true,'a late reply to the first request does not disturb the next');
+ client.close();port2.close();
+});
 test('publication uses asynchronous filesystem operations without fsync',async()=>{
  for(const file of ['base-source-store.mjs','cache-publication.mjs']){
   const code=await readFile(new URL(file,import.meta.url),'utf8');assert(!/fsync|fdatasync|Sync\(/.test(code));assert(code.includes("'node:fs/promises'"));
