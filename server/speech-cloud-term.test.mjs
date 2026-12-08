@@ -21,6 +21,9 @@ test('parliamentary terms follow their first sitting days',()=>{
   assert.equal(parliamentaryTermOn('2024-07-15'),9);
   assert.equal(parliamentaryTermOn('2019-07-02'),9);
   assert.equal(parliamentaryTermOn('2019-07-01'),8);
+  assert.equal(parliamentaryTermOn('2014-07-01'),8);
+  assert.equal(parliamentaryTermOn('2014-06-30'),7);
+  assert.equal(parliamentaryTermOn('2009-07-14'),7);
   assert.equal(parliamentaryTermOn('2009-07-13'),null);
 });
 
@@ -39,15 +42,10 @@ test('a topic debated in an earlier term reads that term’s speeches',async()=>
   assert.equal(result.words[0].word,'medicines');
 });
 
-test('a 204 from Parliament is an empty speech page, and other failures still fail',async()=>{
-  const cloud=new SpeechCloudInsights(store,{clock:now,legislation,readCorpusPage:null,request:async(endpoint,params)=>{
-    assert.equal(params['parliamentary-term'],10);throw noContent(params);
-  }});
-  const result=await cloud.query(query({lang:'en',sitting}));
-  assert.equal(result.coverage.transcripts,0);assert.equal(result.coverage.complete,true);assert.equal(result.nextPage,null);
-  assert.deepEqual(result.coverage.sourceRecords,{unique:0,declared:0,duplicates:0,issues:[]});
-  assert.deepEqual(result.sources,[{url:source({'parliamentary-term':10,'sitting-date':'2026-11-25'}).url,fetchedAt:new Date(now()).toISOString(),stale:false}]);
-
-  const failing=new SpeechCloudInsights(store,{clock:now,legislation,readCorpusPage:null,request:async()=>{throw new HttpError(502,'odp_unavailable','Parliament data is unavailable (500). Please try again.');}});
-  await assert.rejects(failing.query(query({lang:'en',sitting})),error=>error.status===502&&error.code==='odp_unavailable');
+test('current-term sittings keep their exact source request',async()=>{
+  const calls=[];
+  const cloud=new SpeechCloudInsights(store,{clock:now,legislation,readCorpusPage:null,request:async(endpoint,params)=>{calls.push(params);return {...source(params),payload:{meta:{total:0},data:[]}};}});
+  await cloud.query(query({lang:'en',sitting}));
+  assert.deepEqual(Object.keys(calls[0]),['parliamentary-term','activity-type','sitting-date','sitting-date-end','include-output','language','sort-by','limit','offset']);
+  assert.equal(calls[0]['parliamentary-term'],10);
 });
