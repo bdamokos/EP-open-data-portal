@@ -82,7 +82,9 @@ test('memory keeps blob references only; URL and selection lookups read descript
   await (current.ready??=current.reconcile());
   for(const value of current.records.values())assert.deepEqual(Object.keys(value).sort(),['bytes','sha256']);
   const found=await Promise.all(current.keysForUrl(url).map(key=>current.descriptor(key)));
-  assert.deepEqual(found.map(r=>r.request.accept),['application/xhtml+xml','*/*']);
+  // Save order holds within a run; after a restart it follows the directory listing.
+  const accepts=found.map(r=>r.request.accept);
+  assert.deepEqual(current===store?accepts:accepts.sort(),current===store?['application/xhtml+xml','*/*']:['*/*','application/xhtml+xml']);
   assert.deepEqual(current.keysForUrl('https://example.test/missing'),[]);
   const [key]=current.selectionKeys('proposal','{"reportId":"A-10-2026-0001","workId":"w"}');
   assert.deepEqual((await current.descriptor(key)).selection,selection);
