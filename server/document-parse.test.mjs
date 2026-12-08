@@ -291,7 +291,9 @@ test('a reader that arrives after the last one left joins a running parse but st
   const started=thread.calls.length;
   const joined=instance.proposal('proposal',big,proposalOptions,{limitBytes:LIMIT});
   const again=instance.proposal('proposal',small,proposalOptions,{limitBytes:LIMIT});
-  await sleep(10);
+  // Wait for the resubmission rather than a fixed delay; a slow runner can take longer than 10 ms.
+  for(let waited=0;thread.calls.length<started+1&&waited<5000;waited+=5)await sleep(5);
+  await sleep(50);
   assert.equal(thread.calls.length,started+1,'only the dropped parse was submitted again');
   assert.equal((await joined).paragraphs.length,3000);assert.equal((await again).paragraphs.length,4);
 });

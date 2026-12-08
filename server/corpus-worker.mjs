@@ -211,7 +211,9 @@ export class CorpusWorker {
         else if(recent&&now-(task.done_at||0)>=DAY)this.store.reopen(key,{...body,start:recentStart>range.start?recentStart:range.start,recentWindow:true,fullAt},PRIORITY.speeches);
       }
     }
-    this.store.set('speechLanguages',this.languages);
+    // The week-cloud inputs watch this key: rewriting an unchanged value would
+    // mark every week cloud stale on each hourly discovery.
+    if(this.store.get('speechLanguages')!==this.languages)this.store.set('speechLanguages',this.languages);
     const index=this.store.indexState();
     if(index.generation==null){this.store.set('discoveryCheckedAt',now);return;}
     this.handOffResolvedSpeeches();
