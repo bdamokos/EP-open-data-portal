@@ -272,3 +272,10 @@ test('a speech write elsewhere keeps the week ready and stamps the current role 
   let legacy=await fresh.query(query());while(legacy.nextPage!==null)legacy=await fresh.query({...query(),page:legacy.nextPage});
   assert.deepEqual(projected.speeches,legacy.speeches);
 });
+test('acquire restores scoped triggers after the texts table is rebuilt',async t=>{
+  const f=weekCloudFixture(8);t.after(()=>f.close());await fillAll(f);
+  f.store.db.exec('DROP TRIGGER week_cloud_scope_texts_UPDATE');f.store.release();
+  assert(f.store.acquire());
+  f.store.db.prepare("UPDATE texts SET checked_at='2026-11-02T11:00:00.000Z' WHERE id=(SELECT MIN(id) FROM texts)").run();
+  assert.equal(f.store.weekCloud(params(f)),null);
+});

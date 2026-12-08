@@ -226,7 +226,8 @@ export class CorpusStore {
         this.db.exec('CREATE TABLE IF NOT EXISTS question_discovery (source_key TEXT PRIMARY KEY,signature TEXT NOT NULL,policy TEXT NOT NULL)');
         this.set('questionDiscoveryVersion',1);initialized=true;
       }
-      if(this.get('weekCloudSchema')!==WEEK_CLOUD_SCHEMA){prepareWeekClouds(this.db);this.set('weekCloudSchema',WEEK_CLOUD_SCHEMA);initialized=true;}
+      // Rebuilding texts (prepareCorpusTexts) drops its triggers; restore them.
+      if(this.get('weekCloudSchema')!==WEEK_CLOUD_SCHEMA||!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='week_cloud_scope_texts_UPDATE'").get()){prepareWeekClouds(this.db);this.set('weekCloudSchema',WEEK_CLOUD_SCHEMA);initialized=true;}
       // The writer reservation prevents takeover even if initialization exceeds
       // its original TTL. Renew ownership before publishing the transaction.
       if(this.db.prepare('UPDATE lease SET expires=? WHERE id=1 AND owner=?').run(this.clock()+ttl,this.owner).changes!==1)throw new Error('Corpus writer lease was lost.');
