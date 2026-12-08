@@ -89,7 +89,6 @@ const mutations=[
   ['unclassified historical row',f=>f.store.db.prepare("INSERT INTO speech_catalog(source_id,date) VALUES ('MTG-PL-2026-10-07-OTH-99','2026-10-07')").run()],
   ['pending metadata repair',f=>f.store.db.prepare("INSERT INTO speech_catalog_dirty VALUES ('MTG-PL-2026-10-07-OTH-99')").run()],
   ['language retention policy',f=>f.store.set('speechLanguages','primary')],
-  ['role evidence revision',f=>f.store.set('speechReadRevision',f.store.get('speechReadRevision')+1)],
   ['catalogue readiness',f=>f.store.set('resourceIndexes',0)],
   ['roster names and groups without a generation change',f=>f.index.setMembers([{id:'42',name:'Corrected Speaker',group:'RENEW'}])],
 ];
@@ -147,10 +146,10 @@ test('corpus correction during analysis cannot publish a mixed projection',async
 test('old projection schemas fall back until preparation and worker refill',async t=>{
   const {prepareIndexes}=await import('./migrate-indexes.mjs');
   const f=weekCloudFixture(8);t.after(()=>f.close());await fillWeekCloud(f.store,async()=>f.store.assertWriter());
-  f.store.db.exec('ALTER TABLE week_clouds DROP COLUMN inputs');f.store.set('weekCloudSchema',1);f.store.release();
+  f.store.db.exec('DROP INDEX week_cloud_ready; ALTER TABLE week_clouds DROP COLUMN inputs');f.store.set('weekCloudSchema',1);f.store.release();
   assert.equal(f.store.weekCloud(params(f)),null);
   prepareIndexes({corpusDirectory:f.directory+'/corpus',clock:f.clock,log:()=>{}});
-  assert.equal(f.store.get('weekCloudSchema'),3);assert(f.store.acquire());assert.equal(f.store.weekCloud(params(f)),null);
+  assert.equal(f.store.get('weekCloudSchema'),weekCloudProjection.WEEK_CLOUD_SCHEMA);assert(f.store.acquire());assert.equal(f.store.weekCloud(params(f)),null);
   await fillWeekCloud(f.store,async()=>f.store.assertWriter());assert.equal(f.store.weekCloud(params(f)).coverage.transcripts,8);
 });
 test('concurrent week fallback requests retain one shared build',async t=>{
@@ -197,11 +196,13 @@ test('startup preparation replaces deployed meta-writing triggers without scanni
   await fillWeekCloud(f.store,async()=>f.store.assertWriter());
   const documents=f.store.db.prepare('SELECT COUNT(*) n FROM documents').get().n;
   const triggers=f.store.db.prepare("SELECT name,tbl_name,sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'week_cloud_inputs_%'").all();
-  assert.equal(triggers.length,18);
+  assert.equal(triggers.length,6);
   for(const {name,sql} of triggers) {
     f.store.db.exec(`DROP TRIGGER ${name}`);
     f.store.db.exec(sql.replace('UPDATE week_cloud_inputs SET revision=revision+1 WHERE id=1;',"INSERT INTO meta(key,value) VALUES ('weekCloudInputRevision','1') ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1;"));
   }
+  // v3 fenced every text write through the global counter.
+  f.store.db.exec("DROP TRIGGER week_cloud_scope_texts_UPDATE; CREATE TRIGGER week_cloud_inputs_texts_UPDATE AFTER UPDATE ON texts BEGIN UPDATE week_cloud_inputs SET revision=revision+1 WHERE id=1; END;");
   f.store.set('weekCloudSchema',2);f.store.set('speechLanguages','all');
   f.store.db.exec("DELETE FROM meta WHERE key='weekCloudInputRevision'; DROP TABLE week_cloud_inputs");
   f.store.release();
@@ -211,7 +212,8 @@ test('startup preparation replaces deployed meta-writing triggers without scanni
   const reopened=new CorpusStore(f.directory+'/corpus',{clock:f.clock});
   try {
     assert(reopened.acquire());reopened.set('speechLanguages','all');
-    assert.equal(reopened.get('weekCloudSchema'),3);
+    assert.equal(reopened.get('weekCloudSchema'),weekCloudProjection.WEEK_CLOUD_SCHEMA);
+    assert.equal(reopened.db.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE type='trigger' AND tbl_name IN ('texts','documents','speech_metadata','speech_catalog_dirty') AND sql LIKE '%week_cloud_inputs%'").get().n,0);
     assert.equal(reopened.db.prepare('SELECT COUNT(*) n FROM documents').get().n,documents);
     assert(reopened.db.prepare('SELECT revision FROM week_cloud_inputs').get().revision>0);
     assert(reopened.db.prepare("SELECT sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'week_cloud_inputs_%'").all().every(row=>!row.sql.includes('INSERT INTO meta')));
@@ -221,4 +223,52 @@ test('startup preparation replaces deployed meta-writing triggers without scanni
   assert.equal(f.store.weekCloud(params(f)),null,'v2 projections require refill');
   await fillWeekCloud(f.store,async()=>f.store.assertWriter());
   assert.equal(f.store.weekCloud(params(f)).coverage.transcripts,8);
+});
+
+const fillAll=async f=>{for(let n=0;n<50&&weekCloudWorkDue(f.store);n++)await fillWeekCloud(f.store,async()=>f.store.assertWriter());assert.equal(weekCloudWorkDue(f.store),false);};
+const inputRevision=f=>f.store.db.prepare('SELECT revision FROM week_cloud_inputs WHERE id=1').get().revision;
+test('routine text rechecks invalidate only their own week',async t=>{
+  const f=weekCloudFixture(8);t.after(()=>f.close());
+  const other=roleSpeech(f,'2026-10-07',1,{});await retainRole(f,other);await fillAll(f);
+  assert(f.store.weekCloud(params(f)));const before=inputRevision(f);
+  // The confirmation path of a recheck: same text, newer check time.
+  const {speechTexts}=await import('./corpus-worker.mjs');
+  const text=speechTexts(other,'https://data.europarl.europa.eu/api/v2/speeches','2026-11-02T10:00:00.000Z');f.store.putDocument(text.document,text.texts);
+  assert(f.store.weekCloud(params(f)),'another week\'s recheck keeps this week ready');
+  assert.equal(inputRevision(f),before);
+  assert.equal(weekCloudWorkDue(f.store),true,'the rechecked week refills');
+  await fillAll(f);assert(f.store.weekCloud(params(f)));
+  f.store.db.prepare("UPDATE texts SET checked_at='2026-11-02T11:00:00.000Z' WHERE document_id=(SELECT d.id FROM documents d JOIN speech_catalog c USING(source_id) WHERE c.date='2026-10-20' LIMIT 1)").run();
+  assert.equal(f.store.weekCloud(params(f)),null,'stored sources carry the check time');
+});
+test('role evidence changes invalidate only weeks within the role history window',async t=>{
+  const f=weekCloudFixture(8);t.after(()=>f.close());
+  const old=roleSpeech(f,'2026-10-07',1,{});await retainRole(f,old);
+  // 513 later plenary rows fill every role history window of the fixture week.
+  const insert=f.store.db.prepare("INSERT INTO speech_catalog(source_id,date,kind) VALUES (?,'2026-10-14','PLENARY_DEBATE_WRITTEN_STATEMENT')");
+  for(let n=0;n<513;n++)insert.run('MTG-PL-2026-10-14-OTH-'+(1000+n));
+  await fillAll(f);assert(f.store.weekCloud(params(f)));
+  old.had_participation[0].participation_in_name_of=['org/RENEW'];await retainRole(f,old);
+  assert(f.store.weekCloud(params(f)),'evidence outside every history window cannot change this week');
+  await retainRole(f,roleSpeech(f,'2026-10-26',3,{}));
+  assert(f.store.weekCloud(params(f)),'a later week cannot change an earlier one');
+  f.store.db.prepare("DELETE FROM speech_catalog WHERE source_id='MTG-PL-2026-10-14-OTH-1000'").run();
+  assert.equal(f.store.weekCloud(params(f)),null,'one fewer row brings the earlier evidence into reach');
+});
+test('readiness checks read the covering index, not stored bodies',async t=>{
+  const f=weekCloudFixture(8);t.after(()=>f.close());await fillAll(f);
+  const plan=f.store.db.prepare('EXPLAIN QUERY PLAN SELECT language FROM week_clouds WHERE week=? AND revision=? AND version=? AND generation IS ? AND demographics=? AND inputs=? AND dates=?').all('2026-10-19',1,3,1,0,'[]','[]');
+  assert.match(plan.map(row=>row.detail).join(' '),/COVERING INDEX week_cloud_ready/);
+});
+test('a speech write elsewhere keeps the week ready and stamps the current role evidence revision',async t=>{
+  const f=weekCloudFixture(0);t.after(()=>f.close());
+  const current=roleSpeech(f,'2026-10-19',2,{bg:'член на Комисията'});await retainRole(f,current);await fillAll(f);
+  const p={...params(f),dates:['2026-10-19']},stored=f.store.weekCloud(p).speeches[0].people[0].roleSource.evidenceRevision;
+  await retainRole(f,roleSpeech(f,'2026-11-02',4,{}));
+  const revision=f.store.get('speechReadRevision');assert(revision>stored);
+  const projected=f.store.weekCloud(p);assert(projected,'a later write outside the role window keeps the row');
+  assert.equal(projected.speeches[0].people[0].roleSource.evidenceRevision,revision);
+  const fresh=localCloud(f);fresh.scope=async()=>({kind:'week',dates:[{start:'2026-10-19',end:'2026-10-19'}],ids:null,phase:'past',title:null,titleLanguage:null});
+  let legacy=await fresh.query(query());while(legacy.nextPage!==null)legacy=await fresh.query({...query(),page:legacy.nextPage});
+  assert.deepEqual(projected.speeches,legacy.speeches);
 });
