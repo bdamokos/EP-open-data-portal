@@ -15,6 +15,7 @@ import {phraseModelSteps} from './insights-phrases.mjs';
 import {finishWork,cooperativeWork} from './cooperative-work.mjs';
 import {requestSignal,sharedRequest,waitForRequest} from './request-budget.mjs';
 import {retainedWeekCloud,retainedSpeechPage} from './corpus-speeches.mjs';
+import {parliamentaryTermOn} from './analysis-period.mjs';
 
 // A finished walk only serves its published result; keep no speech text in memory.
 const releaseTexts=state=>{if(!state.cursor)for(const record of state.records.values())record.text=null;};
@@ -146,7 +147,10 @@ export class SpeechCloudInsights {
     if(!state.scope.dates.length)state.cursor=null;
     while(state.cursor&&state.page<page) {
       const {date,offset}=state.cursor,window=state.scope.dates[date];
-      const params={...(query.member?{'person-id':query.member}:{}),'parliamentary-term':10,'activity-type':'PLENARY_DEBATE_SPEECH','sitting-date':window.start,'sitting-date-end':window.end,'include-output':'xml_fragment',language:query.language,'sort-by':CLOUD_SORT,limit:CLOUD_LIMITS.pageSize,offset};
+      // A topic's debate can precede the current term. Parliament filters by
+      // term and answers 204 for a date outside it, so name the window's term.
+      const term=parliamentaryTermOn(window.start);
+      const params={...(query.member?{'person-id':query.member}:{}),...(term&&term===parliamentaryTermOn(window.end)?{'parliamentary-term':term}:{}),'activity-type':'PLENARY_DEBATE_SPEECH','sitting-date':window.start,'sitting-date-end':window.end,'include-output':'xml_fragment',language:query.language,'sort-by':CLOUD_SORT,limit:CLOUD_LIMITS.pageSize,offset};
       const record=await this.request('/speeches',params,{priority:'interactive',staleWhileRevalidate:true});
       requestSignal()?.throwIfAborted();
       if(!Array.isArray(record.payload?.data))throw new HttpError(502,'speech_source_shape','Parliament returned unreadable speech text.');
