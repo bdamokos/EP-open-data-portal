@@ -176,6 +176,18 @@ test('worker discovery replaces retained languages before any projection input c
   assert.equal(f.store.get('speechLanguages'),'all');
   assert.equal(f.store.get('discoveryCheckedAt'),f.clock());
 });
+test('repeated discovery with the same language policy keeps week clouds current',async t=>{
+  const {CorpusWorker}=await import('./corpus-worker.mjs');
+  const f=weekCloudFixture(3);t.after(()=>f.close());
+  const worker=new CorpusWorker(f.store,{clock:f.clock,budget:0,diskLimit:0,fetchRecord:async()=>{throw Error('unexpected network');}});
+  await worker.discover();
+  const revision=()=>f.store.db.prepare('SELECT revision FROM week_cloud_inputs WHERE id=1').get().revision,before=revision();
+  await worker.discover();await worker.discover();
+  assert.equal(revision(),before);
+  worker.languages=worker.languages==='all'?'primary':'all';
+  await worker.discover();
+  assert(revision()>before,'a changed policy still invalidates the clouds');
+});
 
 test('startup preparation replaces deployed meta-writing triggers without scanning retained data',async t=>{
   const {prepareIndexes}=await import('./migrate-indexes.mjs');
