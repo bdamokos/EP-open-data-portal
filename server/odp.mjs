@@ -17,6 +17,7 @@ import {ODP_RATE_LIMIT,createUpstreamServices,adoptUpstreamServices} from './ups
 import {speechSpeakerDetails} from './speech-speakers.mjs';
 import {SpeakerIdentities} from './speaker-identity.mjs';
 import {PortraitCache} from './portrait-cache.mjs';
+import {admit as admitMemory,touch as touchMemory,release as releaseMemory} from './memory-budget.mjs';
 import {createCommitteeMembershipReader} from './committee-memberships.mjs';
 import {parliamentaryService} from './parliamentary-service.mjs';
 import {profileMemberships,createProfileMembershipReader,reference} from './profile-memberships.mjs';
@@ -171,6 +172,13 @@ function filename(key,cacheGroup=null) {
   );
 }
 // Records loaded from disk and upstream share this in-memory budget.
+// Records the disk cache can hold also join the thread's shared memory budget.
+const memoryOwner={budgetRefs:new Map(),drop(key){const held=cache.get(key);if(held){cacheBytes-=held.bytes;cache.delete(key);}}};
+function heldSource(key) {
+  const held=cache.get(key);
+  if(held)touchMemory(memoryOwner,key);
+  return held;
+}
 function rememberSource(key, record, serialized = JSON.stringify(record),cacheGroup=null) {
   rememberOrganizationBody(key,record);
   const bytes = Buffer.byteLength(serialized);
@@ -178,6 +186,7 @@ function rememberSource(key, record, serialized = JSON.stringify(record),cacheGr
   if (previous) {
     cacheBytes -= previous.bytes;
     cache.delete(key);
+    releaseMemory(memoryOwner,key);
   }
   if (bytes > MAX_CACHE_BYTES) return;
   cache.set(key, {record, bytes,cacheGroup});
@@ -186,7 +195,9 @@ function rememberSource(key, record, serialized = JSON.stringify(record),cacheGr
     const oldest = cache.keys().next().value;
     cacheBytes -= cache.get(oldest).bytes;
     cache.delete(oldest);
+    releaseMemory(memoryOwner,oldest);
   }
+  if(cacheDir&&bytes<=MAX_DISK_RECORD_BYTES)admitMemory(memoryOwner,key,bytes);
 }
 // Single reads and batch seeds may publish the same key concurrently. Each
 // key's compare-and-publish runs alone and compares against the record on
@@ -335,7 +346,7 @@ export async function odp(
     url.searchParams.set(key, String(value));
   const key = url.href;
   cacheGroup=cacheGroup==='plenary'?'plenary':cache.get(key)?.cacheGroup||null;
-  let stored = cache.get(key)?.record;
+  let stored = heldSource(key)?.record;
   if (!stored && cacheDir && !force) {
     try {
       const saved=await readSourceFile(key,signal);
@@ -472,12 +483,14 @@ export async function odp(
           const onDisk=persist&&cacheDir&&Buffer.byteLength(serialized)<=MAX_DISK_RECORD_BYTES;
           const diskOnly=retain&&onDisk&&!entry.memory&&!cache.has(key);
           if (retain) {if(!diskOnly)rememberSource(key, record, serialized,entry.cacheGroup);else rememberOrganizationBody(key,record);}
-          if(!persist)return false;
+          // Only a record that reached disk joins the shared budget: evicting it
+          // must fall back to the same record, not an older file or a refetch.
+          if(!persist){releaseMemory(memoryOwner,key);return false;}
           if(retain&&cacheDir) {
             // A failed write must not leave the record nowhere.
             let published=false;
             try {published=Buffer.byteLength(serialized)<=MAX_DISK_RECORD_BYTES&&await publishSourceFile(key,record,serialized,budget.signal,entry.cacheGroup);}
-            finally {if(!published&&diskOnly)rememberSource(key, record, serialized,entry.cacheGroup);}
+            finally {if(!published){if(diskOnly)rememberSource(key, record, serialized,entry.cacheGroup);releaseMemory(memoryOwner,key);}}
             return published;
           }
           return true;
@@ -558,7 +571,7 @@ const sourceKey = endpoint => {
 // Reads a retained record. Only a profile's own bodies are promoted into the
 // memory cache; a warmup over every body must not evict profile and roster records.
 async function peekSource(key, signal, remember = false) {
-  const held = cache.get(key)?.record;
+  const held = heldSource(key)?.record;
   if (held) return held;
   const record = newestSource(key, await readDiskSource(key, signal));
   if (remember && record && !cache.has(key)) rememberSource(key, record);
