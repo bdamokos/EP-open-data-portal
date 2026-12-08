@@ -18,8 +18,10 @@ const stopRetention=serveRetention(workerData.retentionPort,retainBaseObservatio
 const rpc=new UpstreamRpcClient(workerData.upstreamPort);
 setUpstreamBridge(rpc);
 let stopActivity=()=>{},stopCorpus=()=>{},closing=false;
-// The writer is rarely idle, so V8 would otherwise keep its garbage.
-const heapWatch=watchHeapGrowth();
+// The writer is rarely idle, so V8 would otherwise keep its garbage. Its live
+// heap is ~50 MiB, so it collects after half that again, at most once a minute;
+// the pauses stop only this background thread.
+const heapWatch=watchHeapGrowth({growthBytes:24*1024*1024,minIntervalMs:60_000});
 // The writer's own share of memory, which the process-wide figures hide.
 const MIB=1024*1024;
 const logMemory=()=>{

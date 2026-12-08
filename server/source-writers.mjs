@@ -14,7 +14,7 @@ import {forwardSittingSnapshotHints} from './sitting-snapshot-hints-rpc.mjs';
 // The writer is busy most of the time, so V8 kept its young generation at the
 // default maximum (64 MiB) for good. A small one means more scavenges and earlier
 // promotion of objects that live across a batch, which the heap watch collects.
-export const SOURCE_WRITER_HEAP=Object.freeze({maxOldGenerationSizeMb:512,maxYoungGenerationSizeMb:16});
+export const SOURCE_WRITER_HEAP=Object.freeze({maxOldGenerationSizeMb:512,maxYoungGenerationSizeMb:8});
 export function startSourceWriters({
   enabled=booleanFromEnvironment('ACTIVITY_INDEX_ENABLED')||booleanFromEnvironment('CORPUS_ENABLED'),
   createWorker=(url,options)=>new Worker(url,options),
