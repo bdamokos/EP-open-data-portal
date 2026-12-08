@@ -4,8 +4,8 @@ import {groupHistorySnapshot} from './group-history.mjs';
 import {summariseVoteSitting,voteSittingStatus,memberVoteRecordRevision} from './member-vote-record-model.mjs';
 import {topicsGeneration,decisionTags} from './member-vote-record-topics.mjs';
 
-// Increment when projection semantics change; held snapshots then rebuild once.
-export const MEMBER_VOTE_RECORD_PROJECTION_VERSION=2;
+import {MEMBER_VOTE_RECORD_PROJECTION_VERSION} from './member-vote-record-schema.mjs';
+export {MEMBER_VOTE_RECORD_PROJECTION_VERSION};
 
 export {prepareMemberVoteRecord} from './member-vote-record-schema.mjs';
 
