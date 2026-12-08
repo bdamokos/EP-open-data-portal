@@ -169,7 +169,8 @@ test('concurrent week fallback requests retain one shared build',async t=>{
 test('worker discovery replaces retained languages before any projection input counter exists',async t=>{
   const {CorpusWorker}=await import('./corpus-worker.mjs');
   const f=weekCloudFixture(0);t.after(()=>f.close());
-  f.store.set('speechLanguages','all');
+  // A different stored policy, so discovery really replaces the key.
+  f.store.set('speechLanguages','primary');
   f.store.db.exec("DELETE FROM meta WHERE key='weekCloudInputRevision'");
   const worker=new CorpusWorker(f.store,{clock:f.clock,budget:0,diskLimit:0,fetchRecord:async()=>{throw Error('unexpected network');}});
   await worker.discover();
