@@ -5,17 +5,19 @@ import vm from 'node:vm';
 // collects it when allocation pressure returns, and an idle process has none,
 // so the memory would stay resident until the next heavy request. One full
 // collection shortly after such a burst returns it. The collector is reached
-// without a process flag. V8 reads --expose-gc only when it creates a context,
-// so setting it at run time affects just the one context made here, whose gc()
-// collects the whole isolate. A full collection pauses the HTTP thread, so at
-// most one runs per `minIntervalMs`.
+// without a process flag: --expose-gc is set at run time and read when a context
+// is created, so the context made here gets a gc() that collects the whole
+// isolate. The flag stays set, so contexts and worker threads created later in
+// the process also see a global gc. A full collection pauses the HTTP thread,
+// so at most one runs per `minIntervalMs`.
 export const MEMORY_RELEASE=Object.freeze({heapBytes:48*1024*1024,rssBytes:128*1024*1024,delayMs:2000,minIntervalMs:60_000});
 // A thread that allocates steadily, such as the source writer, has no burst to
-// react to. V8 lets its old generation grow towards the thread's limit before a
-// full collection, so most of what it holds is garbage. Collecting whenever the
-// heap has grown this much since the last collection keeps it near its live size.
-// The HTTP thread collects only after `quietMs` without a request.
-export const HEAP_WATCH=Object.freeze({intervalMs:30_000,growthBytes:48*1024*1024,quietMs:5000});
+// react to. V8 lets a busy thread's old generation fill with garbage before it
+// collects, and its memory reducer only shrinks an idle one. Collecting once the
+// heap has grown `growthBytes` since the last collection keeps it near its live
+// size, at most once per `minIntervalMs`. The HTTP thread also waits until no
+// request has been served for `quietMs`, so a visitor never waits on it.
+export const HEAP_WATCH=Object.freeze({intervalMs:30_000,growthBytes:48*1024*1024,minIntervalMs:120_000,quietMs:30_000});
 
 function exposedCollector() {
   if(typeof globalThis.gc==='function')return globalThis.gc;
@@ -30,7 +32,7 @@ const defaultCollector=()=>collector===undefined?(collector=exposedCollector()):
 // the resident size hardly changes. The last-resort flavour collects until
 // nothing more is freed and returns the empty pages. It runs several full
 // collections, so it is kept off the HTTP thread while requests are being served.
-const releasePages=()=>defaultCollector()?.({type:'major',execution:'sync',flavor:'last-resort'});
+export const releasePages=()=>defaultCollector()?.({type:'major',execution:'sync',flavor:'last-resort'});
 // Collect once, `delayMs` after the last call and no sooner than `minIntervalMs`
 // after the previous collection. The timer never keeps the process alive.
 export function scheduleCollection({delayMs=MEMORY_RELEASE.delayMs,minIntervalMs=MEMORY_RELEASE.minIntervalMs,collect,now=()=>performance.now()}={}) {
@@ -60,16 +62,35 @@ export function collectAfterBurst({heapGrowth,rssGrowth},options) {
 
 // Checks every `intervalMs` and, when `idle()` allows, collects once the heap has
 // grown `growthBytes` past the smallest size seen since the last collection.
-// Returns a stop function.
-export function watchHeapGrowth({intervalMs=HEAP_WATCH.intervalMs,growthBytes=HEAP_WATCH.growthBytes,idle=()=>true,collect=releasePages,heapUsed=()=>v8.getHeapStatistics().used_heap_size}={}) {
-  let floor=heapUsed();
+// `onCollect` receives the pause and the heap sizes around it. Returns a stop
+// function whose `stats()` sums the collections so far.
+export function watchHeapGrowth({intervalMs=HEAP_WATCH.intervalMs,growthBytes=HEAP_WATCH.growthBytes,minIntervalMs=HEAP_WATCH.minIntervalMs,idle=()=>true,collect=releasePages,onCollect=()=>{},
+  heapUsed=()=>v8.getHeapStatistics().used_heap_size,now=()=>performance.now()}={}) {
+  let floor=heapUsed(),last=-Infinity;
+  const totals={collections:0,pauseMs:0,maxPauseMs:0};
   const check=setInterval(()=>{
     const used=heapUsed();
     floor=Math.min(floor,used);
-    if(used-floor<growthBytes||!idle())return;
+    if(used-floor<growthBytes||now()-last<minIntervalMs||!idle())return;
+    const started=now();
     try {collect();} catch {/* V8 collects on its own schedule instead. */}
-    floor=heapUsed();
+    last=now();floor=heapUsed();
+    const pauseMs=last-started;
+    totals.collections++;totals.pauseMs+=pauseMs;totals.maxPauseMs=Math.max(totals.maxPauseMs,pauseMs);
+    try {onCollect({pauseMs,beforeBytes:used,afterBytes:floor});} catch {/* Reporting cannot stop the watch. */}
   },intervalMs);
   check.unref();
-  return ()=>clearInterval(check);
+  return Object.assign(()=>clearInterval(check),{stats:()=>({...totals})});
+}
+
+// The HTTP thread's watch: it counts requests from arrival until their response
+// closes (finished or aborted) and collects only after `quietMs` without one.
+export function watchServerHeap(server,{quietMs=HEAP_WATCH.quietMs,now=()=>performance.now(),...options}={}) {
+  let active=0,lastEnd=-Infinity;
+  const track=(request,response)=>{active++;response.once('close',()=>{active--;lastEnd=now();});};
+  server.on('request',track);
+  const stop=watchHeapGrowth({...options,now,idle:()=>active===0&&now()-lastEnd>=quietMs});
+  const close=()=>{stop();server.off('request',track);};
+  server.once('close',close);
+  return Object.assign(()=>{server.off('close',close);close();},{stats:stop.stats});
 }

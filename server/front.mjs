@@ -38,7 +38,8 @@ const apiEntry=fileURLToPath(new URL('./api-child.mjs',import.meta.url));
 export const API_PROCESS_FLAGS=Object.freeze(['--max-semi-space-size=8']);
 function forkApi() {
   return fork(apiEntry,[],{
-    execArgv:[...process.execArgv,...API_PROCESS_FLAGS],
+    // Listed first, so a flag the front was started with wins.
+    execArgv:[...API_PROCESS_FLAGS,...process.execArgv],
     env:{...process.env,EXPLORER_PROCESS_ROLE:'api'},
     // 'advanced' keeps retained source bodies as bytes across the link.
     serialization:'advanced',

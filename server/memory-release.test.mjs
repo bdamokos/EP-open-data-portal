@@ -1,7 +1,9 @@
 import {test,afterEach} from 'node:test';
 import assert from 'node:assert/strict';
 import {setTimeout as sleep} from 'node:timers/promises';
-import {MEMORY_RELEASE,cancelCollection,collectAfterBurst,resetCollectionInterval,scheduleCollection,watchHeapGrowth} from './memory-release.mjs';
+import {EventEmitter} from 'node:events';
+import v8 from 'node:v8';
+import {MEMORY_RELEASE,cancelCollection,collectAfterBurst,releasePages,resetCollectionInterval,scheduleCollection,watchHeapGrowth,watchServerHeap} from './memory-release.mjs';
 
 afterEach(()=>{cancelCollection();resetCollectionInterval();});
 const MIB=1024*1024;
@@ -58,7 +60,7 @@ test('the default collector frees unreachable memory without a process flag',asy
 
 test('the heap watch collects once the heap has grown past the smallest size seen',async()=>{
   let used=100*MIB,runs=0;
-  const stop=watchHeapGrowth({intervalMs:10,growthBytes:48*MIB,heapUsed:()=>used,collect:()=>{runs++;used=110*MIB;}});
+  const stop=watchHeapGrowth({intervalMs:10,growthBytes:48*MIB,minIntervalMs:0,heapUsed:()=>used,collect:()=>{runs++;used=110*MIB;}});
   try {
     // V8's own collection lowers the floor; growth counts from there.
     used=60*MIB;await sleep(40);
@@ -71,36 +73,63 @@ test('the heap watch collects once the heap has grown past the smallest size see
     assert.equal(runs,1);
     used=158*MIB;await sleep(40);
     assert.equal(runs,2);
+    assert.equal(stop.stats().collections,2);
+  } finally {stop();}
+});
+
+test('the heap watch keeps its minimum interval and reports each collection',async()=>{
+  let used=0,clock=0;const reports=[];
+  const stop=watchHeapGrowth({intervalMs:5,growthBytes:10,minIntervalMs:1000,heapUsed:()=>used,now:()=>clock,collect:()=>{clock+=7;used=0;},onCollect:report=>reports.push(report)});
+  try {
+    used=50;await sleep(30);
+    assert.deepEqual(reports,[{pauseMs:7,beforeBytes:50,afterBytes:0}]);
+    used=50;await sleep(30);
+    assert.equal(reports.length,1,'within the minimum interval');
+    clock+=1000;await sleep(30);
+    assert.equal(reports.length,2);
   } finally {stop();}
 });
 
 test('a stopped heap watch never collects, and a throwing collector does not raise',async()=>{
   let used=0,runs=0;
-  const stop=watchHeapGrowth({intervalMs:10,growthBytes:1,heapUsed:()=>used,collect:()=>{runs++;throw new Error('no gc');}});
+  const stop=watchHeapGrowth({intervalMs:10,growthBytes:1,minIntervalMs:0,heapUsed:()=>used,collect:()=>{runs++;throw new Error('no gc');}});
   used=10;await sleep(40);
   assert.ok(runs>=1);
   stop();const seen=runs;used=1e9;await sleep(40);
   assert.equal(runs,seen);
 });
 
-test('the heap watch waits until the thread is idle',async()=>{
-  let used=0,runs=0,idle=false;
-  const stop=watchHeapGrowth({intervalMs:10,growthBytes:10,heapUsed:()=>used,idle:()=>idle,collect:()=>{runs++;used=0;}});
+test('the server heap watch waits for quiet, and an aborted response counts as finished',async()=>{
+  const server=new EventEmitter();let used=0,runs=0,clock=0;
+  const stop=watchServerHeap(server,{intervalMs:5,growthBytes:10,minIntervalMs:0,quietMs:100,now:()=>clock,heapUsed:()=>used,collect:()=>{runs++;used=0;}});
   try {
-    used=100;await sleep(50);
-    assert.equal(runs,0);
-    idle=true;await sleep(50);
+    const first=new EventEmitter(),second=new EventEmitter();
+    server.emit('request',{},first);server.emit('request',{},second);
+    used=50;clock=1000;await sleep(30);
+    assert.equal(runs,0,'requests in flight');
+    first.emit('close');second.emit('close');
+    clock=1050;await sleep(30);
+    assert.equal(runs,0,'quiet for less than quietMs');
+    clock=1100;await sleep(30);
     assert.equal(runs,1);
   } finally {stop();}
+  assert.equal(server.listenerCount('request'),0);
+  assert.equal(server.listenerCount('close'),0);
 });
 
-test('the default heap watch collector returns pages to the system',async()=>{
-  let ran=false;
-  const probe=new FinalizationRegistry(()=>{ran=true;});
-  (()=>{probe.register({},'x');})();
-  let used=0;
-  const stop=watchHeapGrowth({intervalMs:5,growthBytes:1,heapUsed:()=>used++});
-  try {for(let waited=0;!ran&&waited<3000;waited+=25)await sleep(25);}
-  finally {stop();}
-  assert.equal(ran,true);
+test('closing the server stops its heap watch',async()=>{
+  const server=new EventEmitter();let runs=0,used=0;
+  watchServerHeap(server,{intervalMs:5,growthBytes:1,minIntervalMs:0,quietMs:0,heapUsed:()=>used,collect:()=>{runs++;}});
+  server.emit('close');used=100;await sleep(30);
+  assert.equal(runs,0);
+  assert.equal(server.listenerCount('request'),0);
+});
+
+test('releasing pages shrinks the committed heap',async()=>{
+  let garbage=Array.from({length:4e5},(_,i)=>({i,text:'x'+i}));
+  const committed=()=>v8.getHeapStatistics().total_heap_size;
+  garbage=null;
+  const before=committed();
+  releasePages();
+  assert.ok(committed()<before,`${committed()} < ${before}`);
 });

@@ -73,7 +73,7 @@ import {ProcedureContext,procedureContextQuery,REFERENCE_SUMMARY_ORDER} from './
 import {LegalReferences,referencesQuery} from './legal-references.mjs';
 import {ProcedureProgress,procedureProgressQuery} from './procedure-progress.mjs';
 import {PressMentions,pressMentionsQuery} from './press-releases.mjs';
-import {HEAP_WATCH,collectAfterBurst,watchHeapGrowth} from './memory-release.mjs';
+import {collectAfterBurst,watchServerHeap} from './memory-release.mjs';
 const interventions=new SpeechInterventions();
 let stopWriters=()=>Promise.resolve();let stopBodyWarmup=()=>{};let stopMonitoring=()=>{};let stopPlenaryWarmup=()=>{};let insightService,pressMentions;
 // One owner per official-source cache directory, shared by insights and reading-time references.
@@ -503,14 +503,8 @@ server.keepAliveTimeout = 5_000;
 server.maxRequestsPerSocket = 1000;
 
 // Many ordinary requests leave garbage that no single burst accounts for.
-// Collect it once the thread has been quiet for a moment, never mid-request.
-function watchHttpHeap() {
-  let active=0,lastEnd=-Infinity;
-  const track=(request,response)=>{active++;response.once('close',()=>{active--;lastEnd=performance.now();});};
-  server.on('request',track);
-  const stop=watchHeapGrowth({idle:()=>active===0&&performance.now()-lastEnd>=HEAP_WATCH.quietMs});
-  server.once('close',()=>{stop();server.off('request',track);});
-}
+const watchHttpHeap=()=>watchServerHeap(server,{onCollect:({pauseMs,beforeBytes,afterBytes})=>
+  console.warn('[heap-release]',JSON.stringify({pauseMs:Math.round(pauseMs),heapUsedBeforeMiB:Math.round(beforeBytes/MIB),heapUsedAfterMiB:Math.round(afterBytes/MIB)}))});
 export function startServer() {
   eventLoopDelay ??= measureEventLoopDelay();
   server.once('close',()=>{eventLoopDelay?.stop();eventLoopDelay=undefined;});

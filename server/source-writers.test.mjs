@@ -27,12 +27,13 @@ const services=()=>({queueFor:()=>new UpstreamQueue(),observations:new OdpObserv
 test('disabled source writers allocate no worker',async()=>{
   const stop=startSourceWriters({enabled:false,createWorker:()=>{throw new Error('Unexpected worker.');}});await stop();
 });
-test('the writer thread gets limits for both heap generations',async t=>{
-  let options;
-  const stop=startSourceWriters({enabled:true,workerUrl,services:services(),log:()=>{},createWorker:(url,settings)=>{options=settings;return new Worker(url,settings);}});
+test('the writer thread runs with limits on both heap generations',async t=>{
+  let worker;
+  const stop=startSourceWriters({enabled:true,workerUrl,services:services(),log:()=>{},createWorker:(url,settings)=>worker=new Worker(url,settings)});
   t.after(stop);
-  assert.deepEqual(options.resourceLimits,SOURCE_WRITER_HEAP);
-  assert.ok(SOURCE_WRITER_HEAP.maxYoungGenerationSizeMb<=16);
+  await once(worker,'online');
+  assert.equal(worker.resourceLimits.maxOldGenerationSizeMb,SOURCE_WRITER_HEAP.maxOldGenerationSizeMb);
+  assert.equal(worker.resourceLimits.maxYoungGenerationSizeMb,16);
 });
 test('sitting hint transport coalesces bounded tuples with one batch in flight and restores unacknowledged IDs',async()=>{
   const hints=new SittingSnapshotHints(),received=new SittingSnapshotHints(),worker=new EventEmitter(),sent=[];
