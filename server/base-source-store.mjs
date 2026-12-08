@@ -8,7 +8,7 @@ import path from 'node:path';
 import {writeCacheFile} from './cache-publication.mjs';
 import {integerFromEnvironment} from './config.mjs';
 const hash=value=>createHash('sha256').update(value).digest('hex');
-const urlDigest=url=>createHash('sha256').update(String(url)).digest('base64url').slice(0,16);
+const digest=value=>createHash('sha256').update(String(value)).digest('base64url').slice(0,16);
 const queues=new Map();
 export const BASE_SOURCE_DEFAULT_MIB=128;
 // Unlike a reproducible cache, current observations are never evicted. Refuse
@@ -23,21 +23,22 @@ export class BaseSourceStore {
   // Lookups read the matching descriptors back from disk.
   bind(key,record,bytes) {
     if(!this.records.has(key)) {
-      const digest=urlDigest(record.url),keys=this.byUrl.get(digest);
-      if(keys===undefined)this.byUrl.set(digest,key);else if(Array.isArray(keys))keys.push(key);else this.byUrl.set(digest,[keys,key]);
+      const url=digest(record.url),keys=this.byUrl.get(url);
+      if(keys===undefined)this.byUrl.set(url,key);else if(Array.isArray(keys))keys.push(key);else this.byUrl.set(url,[keys,key]);
     }
     this.records.set(key,{sha256:record.sha256,bytes});
-    if(record.selection)this.selections.set(key,{type:record.selection.type,inputKey:baseSelectionInputKey(record.selection.input)});
+    if(record.selection)this.selections.set(key,{type:record.selection.type,input:digest(baseSelectionInputKey(record.selection.input))});
     else this.selections.delete(key);
   }
   // Binding keys for a source URL, oldest first. A digest collision only adds
   // a candidate; callers match the descriptor itself.
   keysForUrl(url) {
-    const keys=this.byUrl.get(urlDigest(url));
+    const keys=this.byUrl.get(digest(url));
     return keys===undefined?[]:Array.isArray(keys)?keys:[keys];
   }
   selectionKeys(type,inputKey) {
-    return [...this.selections].filter(([,selection])=>selection.type===type&&selection.inputKey===inputKey).map(([key])=>key);
+    const input=digest(inputKey);
+    return [...this.selections].filter(([,selection])=>selection.type===type&&selection.input===input).map(([key])=>key);
   }
   async descriptor(key) {
     if(!this.records.has(key))return null;

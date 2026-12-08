@@ -66,7 +66,9 @@ export class BaseSourceBackfill {
   async held({url,accept,language,descriptor}){
     await (this.retention.ready??=this.retention.reconcile());
     for(const key of this.retention.keysForUrl(url)){const record=await this.retention.descriptor(key);if(record?.status===200&&record.url===url&&(!accept||(record.request?.accept===accept||accept==='application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml'&&record.request?.accept==='application/zip;type=akn4eu'))&&(!language||record.request?.language===language)&&(!descriptor||sameDocxDescriptor(record.descriptor,descriptor)&&(!descriptor.issued||Date.parse(record.fetchedAt)>=Date.parse(descriptor.issued)))){
-      const buffer=await readFile(path.join(this.retention.directory,record.sha256+'.blob'));if(buffer.length===record.bytes&&hash(buffer)===record.sha256){this.hits++;return {record,buffer};}
+      // A concurrent publish can replace this binding and remove its blob.
+      let buffer;try{buffer=await readFile(path.join(this.retention.directory,record.sha256+'.blob'));}catch(error){if(error.code==='ENOENT')continue;throw error;}
+      if(buffer.length===record.bytes&&hash(buffer)===record.sha256){this.hits++;return {record,buffer};}
     }}
     return null;
   }

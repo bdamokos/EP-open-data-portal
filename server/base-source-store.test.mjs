@@ -18,6 +18,7 @@ test('superseded bindings evict only unreferenced blobs, including shared bytes'
  const {dir,store}=await fixture(t,4000);
  await store.save(obs(),Buffer.from('old'));await store.save(obs('https://example.test/b'),Buffer.from('old'));
  await store.save(obs(),Buffer.from('new'));
+ assert.equal(store.keysForUrl('https://example.test/a').length,1);
  assert.equal((await readdir(dir)).filter(n=>n.endsWith('.blob')).length,2);
  await store.save(obs('https://example.test/b'),Buffer.from('new'));
  assert.equal((await readdir(dir)).filter(n=>n.endsWith('.blob')).length,1);
