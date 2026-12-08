@@ -18,6 +18,7 @@ test('superseded bindings evict only unreferenced blobs, including shared bytes'
  const {dir,store}=await fixture(t,4000);
  await store.save(obs(),Buffer.from('old'));await store.save(obs('https://example.test/b'),Buffer.from('old'));
  await store.save(obs(),Buffer.from('new'));
+ assert.equal(store.keysForUrl('https://example.test/a').length,1);
  assert.equal((await readdir(dir)).filter(n=>n.endsWith('.blob')).length,2);
  await store.save(obs('https://example.test/b'),Buffer.from('new'));
  assert.equal((await readdir(dir)).filter(n=>n.endsWith('.blob')).length,1);
@@ -61,7 +62,7 @@ test('failed descriptor publication preserves old binding and charges failed orp
  const original=store.write;store.write=async(file,...args)=>{if(file.endsWith('.json'))throw new Error('fixture failure');return original(file,...args);};
  const remove=store.io.unlink;store.io={...store.io,unlink:async()=>{throw new Error('fixture busy');}};
  await assert.rejects(store.save(obs(),Buffer.from('replacement')),/fixture failure/);
- assert.equal([...store.records.values()][0].record.bytes,3);
+ assert.deepEqual([...store.records.values()].map(r=>store.blobs.get(r.sha256).bytes),[3]);
  assert.equal(store.blobs.size,2);assert.equal([...store.blobs.values()].filter(b=>b.refs===0).length,1);
  const before=store.totalBytes;store.io={...store.io,unlink:remove};store.write=original;
  const restarted=new BaseSourceStore(dir,{maxBytes:4000});await restarted.save(obs(),Buffer.from('old'));
@@ -70,4 +71,24 @@ test('failed descriptor publication preserves old binding and charges failed orp
 test('known interrupted temporary bytes remain charged without repeated scans',async t=>{
  const {dir,store}=await fixture(t,700);await writeFile(path.join(dir,'interrupted.tmp'),Buffer.alloc(500));
  assert.equal(await store.save(obs(),Buffer.from('small')),false);assert.equal(store.totalBytes,500);
+});
+test('memory keeps blob references only; URL and selection lookups read descriptors from disk, also after restart',async t=>{
+ const {dir,store}=await fixture(t,8000),url='https://example.test/a',selection={type:'proposal',input:{reportId:'A-10-2026-0001',workId:'w'}};
+ await store.save(obs(url),Buffer.from('one'));
+ await store.save({...obs(url),request:{accept:'*/*',language:'fr'}},Buffer.from('two'));
+ await store.save(obs('https://example.test/b'),Buffer.from('three'));
+ await store.save({url:'base-selection:proposal:x',status:200,fetchedAt:'2026-11-01T12:00:00.000Z',selection},Buffer.from('{}'));
+ for(const current of [store,new BaseSourceStore(dir,{maxBytes:8000})]) {
+  await (current.ready??=current.reconcile());
+  for(const value of current.records.values())assert.deepEqual(Object.keys(value).sort(),['bytes','sha256']);
+  const found=await Promise.all(current.keysForUrl(url).map(key=>current.descriptor(key)));
+  // Save order holds within a run; after a restart it follows the directory listing.
+  const accepts=found.map(r=>r.request.accept);
+  assert.deepEqual(current===store?accepts:accepts.sort(),current===store?['application/xhtml+xml','*/*']:['*/*','application/xhtml+xml']);
+  assert.deepEqual(current.keysForUrl('https://example.test/missing'),[]);
+  const [key]=current.selectionKeys('proposal','{"reportId":"A-10-2026-0001","workId":"w"}');
+  assert.deepEqual((await current.descriptor(key)).selection,selection);
+  assert.deepEqual(current.selectionKeys('council','{"reportId":"A-10-2026-0001","workId":"w"}'),[]);
+ }
+ assert.equal(await store.descriptor('f'.repeat(64)),null);
 });

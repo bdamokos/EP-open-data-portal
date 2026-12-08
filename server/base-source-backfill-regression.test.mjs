@@ -18,6 +18,9 @@ import {createHash} from 'node:crypto';
 const baseSourceKey=(url,request={})=>createHash('sha256').update(JSON.stringify([url,request.accept??null,request.language??null])).digest('hex');
 import {amendmentSourceStore} from './amendment-source-store.mjs';
 import {boundedUpstream,upstreamResponseError,upstreamPortServices} from './odp.mjs';
+// The store keeps only blob references in memory; descriptors are read back from disk.
+const descriptor=async(store,key)=>store.records.has(key)?JSON.parse(await readFile(path.join(store.directory,key+'.json'),'utf8')):undefined;
+const descriptors=store=>Promise.all([...store.records.keys()].map(key=>descriptor(store,key)));
 const CELLAR_RDF_ACCEPT='application/rdf+xml;notice=tree';
 const at='2026-10-30T12:00:00.000Z',target='A-10-2026-0202';
 const work='http://publications.europa.eu/resource/cellar/731e787f-f4fb-11ef-b7db-01aa75ed71a1';
@@ -60,7 +63,7 @@ test('verified amendment source bytes are adopted with their retrieval provenanc
  f.worker.read=async()=>({payload:{data:[{id:'eli/dl/doc/'+target,is_realized_by:[{language:'en',is_embodied_by:[{format:'DOCX',is_exemplified_by:descriptor.url,byteSize:buffer.length}]}]}]}});
  f.worker.download=()=>assert.fail('held bytes must not be fetched');
  await runBaseBackfill(f.context,()=>f.worker.collect({kind:'document',target,language:'en'}));
- const record=[...f.retention.records.values()][0]?.record;assert(record);assert.equal(record.fetchedAt,at);assert.equal(record.descriptor.format,'DOCX');
+ const record=(await descriptors(f.retention))[0];assert(record);assert.equal(record.fetchedAt,at);assert.equal(record.descriptor.format,'DOCX');
  const reader=await RetainedInputs.open(f.root);t.after(()=>reader.close());
  const value=await reader.get(descriptor.url,{accept:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',language:'en'});assert.equal(value.ok,true);assert.deepEqual(value.body,buffer);
  f.worker.retention=new BaseSourceStore(path.join(f.directory,'full-base'),{maxBytes:1});f.context.full=false;
@@ -74,7 +77,7 @@ for(const format of ['DOCX','XHTML'])test(`cached Cellar ${format} bytes are ado
  const source={...item,schemaVersion:1,key,identity,format,url:item.itemId.replace('http:','https:'),resolvedSourceUrl:item.itemId.replace('http:','https:'),accept:mime,contentType:mime,fetchedAt:at,checkedAt:at,sha256:(await import('node:crypto')).createHash('sha256').update(buffer).digest('hex')};
  await mkdir(documents.directory,{recursive:true});await writeFile(path.join(documents.directory,key+'.json'),JSON.stringify(source));await writeFile(path.join(documents.directory,source.sha256+'.blob'),buffer);
  await runBaseBackfill(f.context,()=>documents.content({...item,format}));
- assert.equal(f.retention.records.size,1);assert.equal([...f.retention.records.values()][0].record.fetchedAt,at);
+ assert.equal(f.retention.records.size,1);assert.equal((await descriptors(f.retention))[0].fetchedAt,at);
  const reader=await RetainedInputs.open(f.root);t.after(()=>reader.close());assert.deepEqual((await reader.get(source.url,{accept:mime,language:'eng'})).body,buffer);
  const full=new BaseSourceStore(path.join(f.directory,'full-cellar'),{maxBytes:1});f.worker.retention=full;setRetentionForwarder(({observation,body})=>full.save(observation,body));await assert.rejects(runBaseBackfill(f.context,()=>documents.content({...item,format})),/storage full/);assert.equal(f.context.full,true);
 });
@@ -103,7 +106,7 @@ for(const [reportId,celex,count] of [['A-10-2026-0202','52025PC0990',108],['A-10
  const reader=await RetainedInputs.open(f.root);t.after(()=>reader.close());assert.deepEqual(reader.inventoryGaps,[]);
  const candidateResponse=await reader.get(candidatesUrl.href,{accept:'application/sparql-results+json'});assert.equal(candidateResponse.ok,true);assert.deepEqual(JSON.parse(candidateResponse.body),candidates);assert.equal(candidateResponse.retainedSource.provenance.representation,'cached-json-serialization');
  for(const url of [rdfUrl,finalUrl]){
-  const key=baseSourceKey(url,{accept:CELLAR_RDF_ACCEPT});assert.equal(f.retention.records.get(key)?.record.request.language,undefined);
+  const key=baseSourceKey(url,{accept:CELLAR_RDF_ACCEPT});assert.equal((await descriptor(f.retention,key))?.request.language,undefined);
   assert.equal((await reader.get(url,{accept:CELLAR_RDF_ACCEPT})).body.toString(),xml);
   assert.equal((await reader.get(url,{accept:CELLAR_RDF_ACCEPT,language:'eng'})).acquisitionUnavailable,true);
  }
@@ -112,7 +115,7 @@ for(const [reportId,celex,count] of [['A-10-2026-0202','52025PC0990',108],['A-10
  // another RDF request or language-specific notice binding.
  documents.fetchSource=()=>assert.fail('held native candidate fetched');
  assert.equal((await runBaseBackfill(f.context,()=>f.worker.collect(job))).status,'available');
- assert.equal([...f.retention.records.values()].filter(r=>r.record.request.accept===CELLAR_RDF_ACCEPT).length,2);
+ assert.equal((await descriptors(f.retention)).filter(r=>r.request.accept===CELLAR_RDF_ACCEPT).length,2);
  f.context.selection={...identity,items:[{...identity.items[0],expressionId:work+'.9999'}]};
  assert.deepEqual((await runBaseBackfill(f.context,()=>route(job))).gaps,['retained-selection-conflict']);
 });
@@ -138,5 +141,5 @@ test('cached work-keyed RDF is adopted under its exact URL and language-free not
  await runBaseBackfill(f.context,()=>documents.metadataByWork(work,{celex}));
  const reader=await RetainedInputs.open(f.root);t.after(()=>reader.close());
  assert.equal((await reader.get(url,{accept:CELLAR_RDF_ACCEPT})).body.toString(),xml);
- assert.equal(f.retention.records.get(baseSourceKey(url,{accept:CELLAR_RDF_ACCEPT})).record.fetchedAt,at);
+ assert.equal((await descriptor(f.retention,baseSourceKey(url,{accept:CELLAR_RDF_ACCEPT}))).fetchedAt,at);
 });

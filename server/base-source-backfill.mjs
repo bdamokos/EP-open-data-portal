@@ -65,9 +65,11 @@ export class BaseSourceBackfill {
   }
   async held({url,accept,language,descriptor}){
     await (this.retention.ready??=this.retention.reconcile());
-    for(const {record} of this.retention.records.values())if(record.status===200&&record.url===url&&(!accept||(record.request?.accept===accept||accept==='application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml'&&record.request?.accept==='application/zip;type=akn4eu'))&&(!language||record.request?.language===language)&&(!descriptor||sameDocxDescriptor(record.descriptor,descriptor)&&(!descriptor.issued||Date.parse(record.fetchedAt)>=Date.parse(descriptor.issued)))){
-      const buffer=await readFile(path.join(this.retention.directory,record.sha256+'.blob'));if(buffer.length===record.bytes&&hash(buffer)===record.sha256){this.hits++;return {record,buffer};}
-    }
+    for(const key of this.retention.keysForUrl(url)){const record=await this.retention.descriptor(key);if(record?.status===200&&record.url===url&&(!accept||(record.request?.accept===accept||accept==='application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml'&&record.request?.accept==='application/zip;type=akn4eu'))&&(!language||record.request?.language===language)&&(!descriptor||sameDocxDescriptor(record.descriptor,descriptor)&&(!descriptor.issued||Date.parse(record.fetchedAt)>=Date.parse(descriptor.issued)))){
+      // A concurrent publish can replace this binding and remove its blob.
+      let buffer;try{buffer=await readFile(path.join(this.retention.directory,record.sha256+'.blob'));}catch(error){if(error.code==='ENOENT')continue;throw error;}
+      if(buffer.length===record.bytes&&hash(buffer)===record.sha256){this.hits++;return {record,buffer};}
+    }}
     return null;
   }
   nativePointer(job){
@@ -184,7 +186,8 @@ export class BaseSourceBackfill {
       if(job.kind==='proposal')job=await this.prepareProposal(job,signal);
       const input=this.requestInput(job),inputKey=baseSelectionInputKey(baseSelectionInput(input));
       await (this.retention.ready??=this.retention.reconcile());
-      const selections=[...this.retention.records.values()].map(v=>v.record).filter(r=>r.selection?.type==={proposal:'proposal',council:'council',law:'existing-law'}[job.kind]&&baseSelectionInputKey(r.selection.input)===inputKey);
+      const type={proposal:'proposal',council:'council',law:'existing-law'}[job.kind];
+      const selections=(await Promise.all(this.retention.selectionKeys(type,inputKey).map(key=>this.retention.descriptor(key)))).filter(r=>r?.selection?.type===type&&baseSelectionInputKey(r.selection.input)===inputKey);
       const decisions=[];
       for(const record of selections){
         const buffer=await readFile(path.join(this.retention.directory,record.sha256+'.blob'));
