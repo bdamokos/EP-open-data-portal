@@ -3,11 +3,8 @@ import {questionFiles} from './question-files.mjs';
 import {execSourceSchema} from './source-storage.mjs';
 
 export const activityReadVersion=3;
-export const activityOnly="COALESCE(json_extract(body,'$.recordKind'),'document')<>'answer'";
-export const answersOnly="json_extract(body,'$.recordKind')='answer'";
-// Match isMotion(), including the unqualified vocabulary value.
-const motionType="COALESCE(json_extract(body,'$.work_type.id'),json_extract(body,'$.work_type'))";
-export const motionDocuments=`kind='document' AND (${motionType} IN ('RESOLUTION_MOTION','RESOLUTION_MOTION_JOINT') OR ${motionType} GLOB '*/RESOLUTION_MOTION' OR ${motionType} GLOB '*/RESOLUTION_MOTION_JOINT')`;
+import {activityOnly,answersOnly,motionDocuments} from './activity-read-filters.mjs';
+export {activityOnly,answersOnly,motionDocuments};
 
 export function initializeActivityReads(db) {
   execSourceSchema(db,`CREATE TABLE IF NOT EXISTS motion_sitting_summary (

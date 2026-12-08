@@ -1,7 +1,6 @@
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { CorpusStore } from './corpus-store.mjs';
 import { HttpError } from './http-utils.mjs';
-import {cachedSpeakerIdentities} from './odp.mjs';
 
 const CORPUS_READER_WORKER='corpus-reader';
 
@@ -42,7 +41,10 @@ export class CorpusReader {
 
 // Identity enrichment is optional. Leave time for returning the retained text
 // even when a cached roster/profile read is slow or unavailable.
-export async function retainedSpeechMetadata(result,{deadlineMs=Date.now()+1000,enrich=(...args)=>cachedSpeakerIdentities.enrich(...args)}={}) {
+// odp.mjs starts upstream services at import, so reader workers load it only
+// for the transcript operation that enriches identities.
+export async function retainedSpeechMetadata(result,{deadlineMs=Date.now()+1000,enrich}={}) {
+  if(!enrich){const {cachedSpeakerIdentities}=await import('./odp.mjs');enrich=(...args)=>cachedSpeakerIdentities.enrich(...args);}
   const {summary,speakers:people,sourceUrl,fetchedAt,headerSources,availableTextLanguages=[]}=result.metadataRecord;
   const waitMs=Math.max(0,Math.min(250,deadlineMs-Date.now()-100));
   let speakers=people,timer;

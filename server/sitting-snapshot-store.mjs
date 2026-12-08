@@ -5,7 +5,7 @@ import path from 'node:path';
 import {gzipSync,gunzipSync} from 'node:zlib';
 import {absolutePathFromEnvironment,integerFromEnvironment} from './config.mjs';
 import {observeSqlite} from './sqlite-observability.mjs';
-import {prepareMemberVoteRecord} from './member-vote-record-store.mjs';
+import {prepareMemberVoteRecord} from './member-vote-record-schema.mjs';
 
 export const SITTING_SNAPSHOT_SCHEMA=4, SITTING_CALENDAR_VERSION=1;
 export const SNAPSHOT_MAX_BYTES=32*1024*1024;
