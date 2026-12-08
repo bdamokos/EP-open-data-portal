@@ -33,7 +33,7 @@ test('the writer thread runs with limits on both heap generations',async t=>{
   t.after(stop);
   await once(worker,'online');
   assert.equal(worker.resourceLimits.maxOldGenerationSizeMb,SOURCE_WRITER_HEAP.maxOldGenerationSizeMb);
-  assert.equal(worker.resourceLimits.maxYoungGenerationSizeMb,16);
+  assert.equal(worker.resourceLimits.maxYoungGenerationSizeMb,8);
 });
 test('sitting hint transport coalesces bounded tuples with one batch in flight and restores unacknowledged IDs',async()=>{
   const hints=new SittingSnapshotHints(),received=new SittingSnapshotHints(),worker=new EventEmitter(),sent=[];
