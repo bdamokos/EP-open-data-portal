@@ -82,3 +82,25 @@ test('a stopped heap watch never collects, and a throwing collector does not rai
   stop();const seen=runs;used=1e9;await sleep(40);
   assert.equal(runs,seen);
 });
+
+test('the heap watch waits until the thread is idle',async()=>{
+  let used=0,runs=0,idle=false;
+  const stop=watchHeapGrowth({intervalMs:10,growthBytes:10,heapUsed:()=>used,idle:()=>idle,collect:()=>{runs++;used=0;}});
+  try {
+    used=100;await sleep(50);
+    assert.equal(runs,0);
+    idle=true;await sleep(50);
+    assert.equal(runs,1);
+  } finally {stop();}
+});
+
+test('the default heap watch collector returns pages to the system',async()=>{
+  let ran=false;
+  const probe=new FinalizationRegistry(()=>{ran=true;});
+  (()=>{probe.register({},'x');})();
+  let used=0;
+  const stop=watchHeapGrowth({intervalMs:5,growthBytes:1,heapUsed:()=>used++});
+  try {for(let waited=0;!ran&&waited<3000;waited+=25)await sleep(25);}
+  finally {stop();}
+  assert.equal(ran,true);
+});
