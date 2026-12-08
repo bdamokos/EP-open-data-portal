@@ -19,7 +19,7 @@ export class InsightViewCache {
       const name=path.join(this.directory,key+'.json'),info=await stat(name);if(info.size>this.maxRecordBytes)return null;
       const record=JSON.parse(await readFile(name,'utf8'));requestSignal()?.throwIfAborted();
       // A publication while this read was pending wins even if memory evicted it.
-      if(read.superseded)return this.cache.get(key)||null;
+      if(read.superseded)return this.cache.get(key)||read.record||null;
       if(record.key!==key||!Number.isFinite(record.at)||!record.value||!this.cacheable(record.value))return null;
       if(remember)this.remember(key,record);return record;
     }catch{return null;}
@@ -37,12 +37,15 @@ export class InsightViewCache {
     const record={key,at:this.clock(),value};
     if(!this.cacheable(value))return record;
     const toDisk=this.writable&&this.directory&&Buffer.byteLength(JSON.stringify(record))<=this.maxRecordBytes&&(!persist||await persist());
-    // A background refresh that reaches disk replaces only a record visitors already hold.
-    if(!background||!toDisk||this.cache.has(key))this.remember(key,record);
+    // A background refresh that reaches disk replaces only a record visitors already
+    // hold. Disk reads already in flight get the new record instead of the old file.
+    const skip=background&&toDisk&&!this.cache.has(key);
+    if(!skip)this.remember(key,record);
+    else for(const read of this.diskReads.get(key)||[]){read.superseded=true;read.record=record;}
     if(!toDisk)return record;
     this.assertWriter();
     const name=path.join(this.directory,key+'.json');
-    try {if(this.retainDisk)await this.saveRetained(key,record);else {await writeCacheFile(name,JSON.stringify(record));if(this.writes++%this.pruneEvery===0)await this.prune();}}catch{/* Disk cache is reproducible; a write failure must not hide available data. */}
+    try {if(this.retainDisk)await this.saveRetained(key,record);else {await writeCacheFile(name,JSON.stringify(record));if(this.writes++%this.pruneEvery===0)await this.prune();}}catch{if(skip)this.remember(key,record);/* Disk cache is reproducible; a write failure must not hide available data. */}
     requestSignal()?.throwIfAborted();
     return record;
   }

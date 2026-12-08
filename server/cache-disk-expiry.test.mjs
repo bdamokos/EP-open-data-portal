@@ -77,3 +77,16 @@ test('an expired portrait disk reader cannot overwrite a newer portrait',async t
   finish();await turn();await turn();
   assert.equal((await cache.get(id,()=>assert.fail('retain replacement'))).body.toString(),'replacement');
 });
+
+test('a background save during a visitor disk read hands the reader the new view, not the old file',async t=>{
+  const directory=await fs.mkdtemp(path.join(os.tmpdir(),'view-disk-background-'));t.after(()=>fs.rm(directory,{recursive:true,force:true}));
+  const cache=new InsightViewCache({directory}),key=cache.key(['background-race']),old={key,at:Date.now(),value:{items:['old']}};
+  const file=path.join(directory,key+'.json');await fs.writeFile(file,JSON.stringify(old));
+  let finish,reachedRead;const started=new Promise(resolve=>reachedRead=resolve),realRead=fs.readFile;
+  const mock=t.mock.method(fs,'readFile',(name,...args)=>String(name)===file&&!finish?new Promise(resolve=>{finish=()=>resolve(JSON.stringify(old));reachedRead();}):realRead(name,...args));
+  syncBuiltinESMExports();t.after(()=>{mock.mock.restore();syncBuiltinESMExports();});
+  const visitor=cache.stored(key);await started;
+  await cache.save(key,{items:['replacement']},{background:true});finish();
+  assert.deepEqual((await visitor).value.items,['replacement']);
+  assert.notDeepEqual(cache.cache.get(key)?.value.items,['old'],'the old file never reaches memory');
+});
