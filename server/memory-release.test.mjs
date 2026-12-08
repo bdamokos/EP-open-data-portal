@@ -176,3 +176,13 @@ test('steady traffic delays warm-ups by at most maxDelayMs, and a closed server 
   closing.emit('close');clock=99_999;await sleep(30);
   assert.equal(late,0);assert.equal(closing.listenerCount('request'),0);
 });
+
+test('shutdown while a request drains cancels warm-ups that have not started',async()=>{
+  const server=new EventEmitter();let clock=0,starts=0;
+  const cancel=afterServerQuiet(server,()=>{starts++;},{quietMs:100,maxDelayMs:1000,checkMs:5,now:()=>clock});
+  const draining=new EventEmitter();server.emit('request',{},draining);
+  clock=990;await sleep(20);
+  cancel();
+  clock=2000;draining.emit('close');await sleep(30);
+  assert.equal(starts,0);assert.equal(server.listenerCount('request'),0);assert.equal(server.listenerCount('close'),0);
+});
