@@ -117,6 +117,19 @@ test('the server heap watch waits for quiet, and an aborted response counts as f
   assert.equal(server.listenerCount('close'),0);
 });
 
+test('ignored requests, such as health probes, do not delay the collection',async()=>{
+  const server=new EventEmitter();let used=0,runs=0,clock=0;
+  const stop=watchServerHeap(server,{intervalMs:5,growthBytes:10,minIntervalMs:0,quietMs:100,now:()=>clock,heapUsed:()=>used,collect:()=>{runs++;used=0;},ignore:request=>request.url==='/healthz'});
+  try {
+    const visit=new EventEmitter();server.emit('request',{url:'/api/directory'},visit);visit.emit('close');
+    used=50;
+    for(clock=10;clock<100;clock+=30){const probe=new EventEmitter();server.emit('request',{url:'/healthz'},probe);probe.emit('close');await sleep(15);}
+    assert.equal(runs,0,'quiet for less than quietMs since the visit');
+    clock=110;await sleep(30);
+    assert.equal(runs,1);
+  } finally {stop();}
+});
+
 test('closing the server stops its heap watch',async()=>{
   const server=new EventEmitter();let runs=0,used=0;
   watchServerHeap(server,{intervalMs:5,growthBytes:1,minIntervalMs:0,quietMs:0,heapUsed:()=>used,collect:()=>{runs++;}});

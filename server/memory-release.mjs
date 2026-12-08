@@ -85,9 +85,10 @@ export function watchHeapGrowth({intervalMs=HEAP_WATCH.intervalMs,growthBytes=HE
 
 // The HTTP thread's watch: it counts requests from arrival until their response
 // closes (finished or aborted) and collects only after `quietMs` without one.
-export function watchServerHeap(server,{quietMs=HEAP_WATCH.quietMs,now=()=>performance.now(),...options}={}) {
+// Requests that `ignore` matches, such as health probes, do not count.
+export function watchServerHeap(server,{quietMs=HEAP_WATCH.quietMs,now=()=>performance.now(),ignore=()=>false,...options}={}) {
   let active=0,lastEnd=-Infinity;
-  const track=(request,response)=>{active++;response.once('close',()=>{active--;lastEnd=now();});};
+  const track=(request,response)=>{if(ignore(request))return;active++;response.once('close',()=>{active--;lastEnd=now();});};
   server.on('request',track);
   const stop=watchHeapGrowth({...options,now,idle:()=>active===0&&now()-lastEnd>=quietMs});
   const close=()=>{stop();server.off('request',track);};
