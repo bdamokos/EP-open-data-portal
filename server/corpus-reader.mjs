@@ -44,7 +44,11 @@ export class CorpusReader {
 // odp.mjs starts upstream services at import, so reader workers load it only
 // for the transcript operation that enriches identities.
 export async function retainedSpeechMetadata(result,{deadlineMs=Date.now()+1000,enrich}={}) {
-  if(!enrich){const {cachedSpeakerIdentities}=await import('./odp.mjs');enrich=(...args)=>cachedSpeakerIdentities.enrich(...args);}
+  if(!enrich){
+    // A failed import only loses identity enrichment, not the retained header.
+    try{const {cachedSpeakerIdentities}=await import('./odp.mjs');enrich=(...args)=>cachedSpeakerIdentities.enrich(...args);}
+    catch{enrich=people=>people;}
+  }
   const {summary,speakers:people,sourceUrl,fetchedAt,headerSources,availableTextLanguages=[]}=result.metadataRecord;
   const waitMs=Math.max(0,Math.min(250,deadlineMs-Date.now()-100));
   let speakers=people,timer;
