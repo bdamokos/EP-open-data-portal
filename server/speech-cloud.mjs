@@ -15,6 +15,7 @@ import {phraseModelSteps} from './insights-phrases.mjs';
 import {finishWork,cooperativeWork} from './cooperative-work.mjs';
 import {requestSignal,sharedRequest,waitForRequest} from './request-budget.mjs';
 import {retainedWeekCloud,retainedSpeechPage} from './corpus-speeches.mjs';
+import {parliamentaryTermOn} from './analysis-period.mjs';
 
 // A finished walk only serves its published result; keep no speech text in memory.
 const releaseTexts=state=>{if(!state.cursor)for(const record of state.records.values())record.text=null;};
@@ -146,8 +147,11 @@ export class SpeechCloudInsights {
     if(!state.scope.dates.length)state.cursor=null;
     while(state.cursor&&state.page<page) {
       const {date,offset}=state.cursor,window=state.scope.dates[date];
-      const params={...(query.member?{'person-id':query.member}:{}),'parliamentary-term':10,'activity-type':'PLENARY_DEBATE_SPEECH','sitting-date':window.start,'sitting-date-end':window.end,'include-output':'xml_fragment',language:query.language,'sort-by':CLOUD_SORT,limit:CLOUD_LIMITS.pageSize,offset};
-      const record=await this.request('/speeches',params,{priority:'interactive',staleWhileRevalidate:true});
+      // A topic's debate can precede the current term. Parliament filters by
+      // term and answers 204 for a date outside it, so name the window's term.
+      const term=parliamentaryTermOn(window.start);
+      const params={...(query.member?{'person-id':query.member}:{}),...(term&&term===parliamentaryTermOn(window.end)?{'parliamentary-term':term}:{}),'activity-type':'PLENARY_DEBATE_SPEECH','sitting-date':window.start,'sitting-date-end':window.end,'include-output':'xml_fragment',language:query.language,'sort-by':CLOUD_SORT,limit:CLOUD_LIMITS.pageSize,offset};
+      const record=await this.speechPage(params);
       requestSignal()?.throwIfAborted();
       if(!Array.isArray(record.payload?.data))throw new HttpError(502,'speech_source_shape','Parliament returned unreadable speech text.');
       if(Buffer.byteLength(JSON.stringify(record.payload))>12*1024*1024)throw new HttpError(502,'speech_source_size','Parliament’s speech response is too large.');
@@ -210,6 +214,14 @@ export class SpeechCloudInsights {
     state.result={view:'speech-cloud',availability:state.availability||sourceAvailability({sourceKey:'speech-text',family:'speeches',stage:'text',language:query.language,start:state.scope.dates[0]?.start,end:state.scope.dates.at(-1)?.end,limited:true,route:'public-api',observedRecords:records.length,checkedAt:state.sources.map(source=>source.fetchedAt).filter(Boolean).sort().at(-1),retention:state.corpusFirst?.missingRetainedLanguage?{reason:'language-not-retained',policy:state.corpusFirst.coverage?.availability?.text?.retention||null}:null}),scope:{kind:state.scope.kind,member:query.member,sitting:query.sitting,week:query.week,topic:query.topic,title:state.scope.title,titleLanguage:state.scope.titleLanguage,phase:state.scope.phase},language:query.language,availableAnalysisLanguages:speechWordLanguages,window:{start:state.scope.dates[0]?.start||null,end:state.scope.dates.at(-1)?.end||null,days:query.days},country:query.country,words,speeches:records.map(publicSpeech),coverage:{...calendarEvidence(state.scope),transcripts:records.length,matchedSpeechRecords:state.rawRecords,missingLanguage:state.missingLanguage,missingLanguageAlternatives:alternativeLanguages(state),unreadableText:state.invalidText,complete:state.cursor===null&&!state.truncated&&state.scope.catalogueComplete!==false,truncated:state.truncated,sourceRecords,associationUnavailable:state.scope.kind==='topic'&&!state.scope.dates.length,xmlBytes:state.xmlBytes,textBytes:state.textBytes},nextPage:state.cursor?state.page+1:null,sources:state.sources,computedAt:new Date(this.clock()).toISOString()};
     state.dirty=false;releaseTexts(state);
     return state.result;
+  }
+  // Parliament answers 204 when no speech matches: an empty page, not a failure.
+  async speechPage(params) {
+    try {return await this.request('/speeches',params,{priority:'interactive',staleWhileRevalidate:true});}
+    catch(error) {
+      if(error?.code!=='odp_no_content'||!error.source?.url)throw error;
+      return {url:error.source.url,fetchedAt:error.source.fetchedAt,payload:{meta:{total:0},data:[]}};
+    }
   }
   corpusSelection(state,query,offset,coverage=true) {
     return {member:query.member,from:state.scope.dates[0].start,to:state.scope.dates.at(-1).end,
