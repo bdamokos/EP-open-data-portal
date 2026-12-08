@@ -36,8 +36,14 @@ const apiEntry=fileURLToPath(new URL('./api-child.mjs',import.meta.url));
 // Semi-spaces of 8 MiB instead of V8's default 32: the young generation alone
 // otherwise stays at 64 MiB in a busy API process.
 export const API_PROCESS_FLAGS=Object.freeze(['--max-semi-space-size=8']);
+// EXPLORER_API_NODE names another Node binary for the API process only, such as
+// a pointer-compressed build whose V8 heap needs fewer bytes per object.
+export function apiExecPath(environment=process.env) {
+  return environment.EXPLORER_API_NODE||process.execPath;
+}
 function forkApi() {
   return fork(apiEntry,[],{
+    execPath:apiExecPath(),
     // Listed first, so a flag the front was started with wins.
     execArgv:[...API_PROCESS_FLAGS,...process.execArgv],
     env:{...process.env,EXPLORER_PROCESS_ROLE:'api'},
