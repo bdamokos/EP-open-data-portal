@@ -73,7 +73,7 @@ import {ProcedureContext,procedureContextQuery,REFERENCE_SUMMARY_ORDER} from './
 import {LegalReferences,referencesQuery} from './legal-references.mjs';
 import {ProcedureProgress,procedureProgressQuery} from './procedure-progress.mjs';
 import {PressMentions,pressMentionsQuery} from './press-releases.mjs';
-import {collectAfterBurst} from './memory-release.mjs';
+import {collectAfterBurst,scheduleCollection,watchHeapGrowth} from './memory-release.mjs';
 const interventions=new SpeechInterventions();
 let stopWriters=()=>Promise.resolve();let stopBodyWarmup=()=>{};let stopMonitoring=()=>{};let stopPlenaryWarmup=()=>{};let insightService,pressMentions;
 // One owner per official-source cache directory, shared by insights and reading-time references.
@@ -502,9 +502,16 @@ server.headersTimeout = 10_000;
 server.keepAliveTimeout = 5_000;
 server.maxRequestsPerSocket = 1000;
 
+// Many ordinary requests leave garbage that no single burst accounts for. The
+// collection waits for a quiet moment, as after a burst, since it pauses this thread.
+function watchHttpHeap() {
+  const stop=watchHeapGrowth({collect:()=>scheduleCollection()});
+  server.once('close',stop);
+}
 export function startServer() {
   eventLoopDelay ??= measureEventLoopDelay();
   server.once('close',()=>{eventLoopDelay?.stop();eventLoopDelay=undefined;});
+  watchHttpHeap();
   server.listen(config.port, config.host, () => {
     console.log(`[parliament-explorer] listening on http://${config.host}:${config.port}`);
   });
@@ -604,6 +611,7 @@ export function runApiProcess() {
   });
   eventLoopDelay ??= measureEventLoopDelay();
   server.once('close',()=>{eventLoopDelay?.stop();eventLoopDelay=undefined;});
+  watchHttpHeap();
   server.listen(0,'127.0.0.1');
 }
 

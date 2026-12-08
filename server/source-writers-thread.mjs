@@ -12,6 +12,7 @@ import {corpus,startCorpus} from './corpus-worker.mjs';
 import {observePublications} from './source-publications.mjs';
 import {booleanFromEnvironment} from './config.mjs';
 import {acceptSittingSnapshotHints} from './sitting-snapshot-hints-rpc.mjs';
+import {watchHeapGrowth} from './memory-release.mjs';
 
 const stopRetention=serveRetention(workerData.retentionPort,retainBaseObservation);
 const rpc=new UpstreamRpcClient(workerData.upstreamPort);
@@ -26,6 +27,8 @@ const logMemory=()=>{
 logMemory();
 const memoryTimer=setInterval(logMemory,10*60_000);
 memoryTimer.unref();
+// Without this the writer's heap grew to 330-380 MiB on the Raspberry host, most of it garbage.
+const stopHeapWatch=watchHeapGrowth();
 const stores=[];
 const unobserve=[];
 function identifyLease(service,source) {
@@ -39,7 +42,7 @@ parentPort.on('message',message=>{
     parentPort.postMessage({type:'sitting-hints-received'});return;
   }
   if(message?.type!=='shutdown'||closing)return;
-  closing=true;clearInterval(memoryTimer);
+  closing=true;clearInterval(memoryTimer);stopHeapWatch();
   void (async()=>{
     await Promise.all([stopActivity(),stopCorpus()]);
     await stopRetention();

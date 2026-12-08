@@ -1,7 +1,7 @@
 import {test,afterEach} from 'node:test';
 import assert from 'node:assert/strict';
 import {setTimeout as sleep} from 'node:timers/promises';
-import {MEMORY_RELEASE,cancelCollection,collectAfterBurst,resetCollectionInterval,scheduleCollection} from './memory-release.mjs';
+import {MEMORY_RELEASE,cancelCollection,collectAfterBurst,resetCollectionInterval,scheduleCollection,watchHeapGrowth} from './memory-release.mjs';
 
 afterEach(()=>{cancelCollection();resetCollectionInterval();});
 const MIB=1024*1024;
@@ -54,4 +54,31 @@ test('the default collector frees unreachable memory without a process flag',asy
   scheduleCollection({delayMs:5});
   for(let waited=0;!ran&&waited<3000;waited+=25)await sleep(25);
   assert.equal(ran,true);
+});
+
+test('the heap watch collects once the heap has grown past the smallest size seen',async()=>{
+  let used=100*MIB,runs=0;
+  const stop=watchHeapGrowth({intervalMs:10,growthBytes:48*MIB,heapUsed:()=>used,collect:()=>{runs++;used=110*MIB;}});
+  try {
+    // V8's own collection lowers the floor; growth counts from there.
+    used=60*MIB;await sleep(40);
+    used=107*MIB;await sleep(40);
+    assert.equal(runs,0,'47 MiB above the floor');
+    used=108*MIB;await sleep(40);
+    assert.equal(runs,1);
+    // The floor is now the size after the collection.
+    used=157*MIB;await sleep(40);
+    assert.equal(runs,1);
+    used=158*MIB;await sleep(40);
+    assert.equal(runs,2);
+  } finally {stop();}
+});
+
+test('a stopped heap watch never collects, and a throwing collector does not raise',async()=>{
+  let used=0,runs=0;
+  const stop=watchHeapGrowth({intervalMs:10,growthBytes:1,heapUsed:()=>used,collect:()=>{runs++;throw new Error('no gc');}});
+  used=10;await sleep(40);
+  assert.ok(runs>=1);
+  stop();const seen=runs;used=1e9;await sleep(40);
+  assert.equal(runs,seen);
 });

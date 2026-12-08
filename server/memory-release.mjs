@@ -10,6 +10,11 @@ import vm from 'node:vm';
 // collects the whole isolate. A full collection pauses the HTTP thread, so at
 // most one runs per `minIntervalMs`.
 export const MEMORY_RELEASE=Object.freeze({heapBytes:48*1024*1024,rssBytes:128*1024*1024,delayMs:2000,minIntervalMs:60_000});
+// A thread that allocates steadily, such as the source writer, has no burst to
+// react to. V8 lets its old generation grow towards the thread's limit before a
+// full collection, so most of what it holds is garbage. Collecting whenever the
+// heap has grown this much since the last collection keeps it near its live size.
+export const HEAP_WATCH=Object.freeze({intervalMs:30_000,growthBytes:48*1024*1024});
 
 function exposedCollector() {
   if(typeof globalThis.gc==='function')return globalThis.gc;
@@ -20,6 +25,7 @@ function exposedCollector() {
 }
 
 let timer=null,collector,lastRun=-Infinity;
+const defaultCollector=()=>collector===undefined?(collector=exposedCollector()):collector;
 // Collect once, `delayMs` after the last call and no sooner than `minIntervalMs`
 // after the previous collection. The timer never keeps the process alive.
 export function scheduleCollection({delayMs=MEMORY_RELEASE.delayMs,minIntervalMs=MEMORY_RELEASE.minIntervalMs,collect,now=()=>performance.now()}={}) {
@@ -29,7 +35,7 @@ export function scheduleCollection({delayMs=MEMORY_RELEASE.delayMs,minIntervalMs
       const early=lastRun+minIntervalMs-now();
       if(early>0){arm(early);return;}
       timer=null;lastRun=now();
-      const run=collect??(collector===undefined?(collector=exposedCollector()):collector);
+      const run=collect??defaultCollector();
       try {run?.();} catch {/* A failed collection only leaves the memory for V8 to reclaim later. */}
     },wait);
     timer.unref();
@@ -45,4 +51,20 @@ export const collectionPending=()=>timer!==null;
 // Called with what a request or job grew the process by, in bytes.
 export function collectAfterBurst({heapGrowth,rssGrowth},options) {
   if(heapGrowth>=MEMORY_RELEASE.heapBytes||rssGrowth>=MEMORY_RELEASE.rssBytes)scheduleCollection(options);
+}
+
+// Checks every `intervalMs` and collects once the heap has grown `growthBytes`
+// past the smallest size seen since the last collection. Returns a stop function.
+export function watchHeapGrowth({intervalMs=HEAP_WATCH.intervalMs,growthBytes=HEAP_WATCH.growthBytes,collect,heapUsed=()=>v8.getHeapStatistics().used_heap_size}={}) {
+  let floor=heapUsed();
+  const check=setInterval(()=>{
+    const used=heapUsed();
+    floor=Math.min(floor,used);
+    if(used-floor<growthBytes)return;
+    const run=collect??defaultCollector();
+    try {run?.();} catch {/* V8 collects on its own schedule instead. */}
+    floor=heapUsed();
+  },intervalMs);
+  check.unref();
+  return ()=>clearInterval(check);
 }
