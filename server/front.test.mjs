@@ -41,7 +41,7 @@ const get=(port,path,headers={},method='GET')=>new Promise((resolve,reject)=>{
   request.on('error',reject);request.end();
 });
 
-test('the API process runs on EXPLORER_API_NODE when it is set',()=>{
+test('the API process runs on EXPLORER_API_NODE when it is set',loopback,()=>{
   assert.equal(apiExecPath({}),process.execPath);
   assert.equal(apiExecPath({EXPLORER_API_NODE:'/opt/node-pc/bin/node'}),'/opt/node-pc/bin/node');
 });
