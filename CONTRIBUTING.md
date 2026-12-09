@@ -28,7 +28,7 @@ npm run build
 
 The Checks workflow runs on pull requests (including drafts) and pushes to main, and can be started for any branch with `gh workflow run checks.yml --ref BRANCH`. It uses free GitHub-hosted runners, so a draft PR is the cheapest full run from a constrained machine. Its `test-and-build` check gates merging.
 
-Keep `.nvmrc` and the Dockerfile’s Node version aligned, and pin `NODE_IMAGE` to the official multi-platform image digest.
+Keep `.nvmrc` and the Dockerfile’s Node version aligned, pin `NODE_IMAGE` to the official multi-platform image digest, and move the API process’s pointer-compression tarballs to the same version with their SHA-256 sums from the unofficial builds’ `SHASUMS256.txt`.
 
 ## API versions
 

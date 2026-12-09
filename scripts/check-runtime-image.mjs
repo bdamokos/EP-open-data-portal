@@ -31,10 +31,13 @@ try{
     import assert from 'node:assert/strict';
     import {API_VERSION} from './server/api-version.mjs';
     import {contractDigest} from './scripts/api-contract.mjs';
+    import {execFileSync} from 'node:child_process';
     import {existsSync} from 'node:fs';
     import {readdir,readFile} from 'node:fs/promises';
     import {brotliCompressSync,brotliDecompressSync,createBrotliDecompress} from 'node:zlib';
     assert.equal(process.versions.node,${JSON.stringify(nodeVersion)},'Runtime Node must match .nvmrc.');
+    const apiNode=JSON.parse(execFileSync(process.env.EXPLORER_API_NODE,['-p','JSON.stringify([process.versions.node,process.config.variables.v8_enable_pointer_compression])'],{encoding:'utf8'}));
+    assert.deepEqual(apiNode,[${JSON.stringify(nodeVersion)},1],'The API process runs on the pointer-compression build of the same Node version.');
     // The malloc settings below only take effect with glibc (musl ignores them).
     assert.ok(process.report.getReport().header.glibcVersionRuntime,'The runtime image uses glibc.');
     assert.equal(process.env.MALLOC_ARENA_MAX,'2','The runtime image limits glibc to two malloc arenas.');
