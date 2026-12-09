@@ -2,6 +2,7 @@ import http from 'node:http';
 import {randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {fork,spawnSync} from 'node:child_process';
+import {accessSync,constants} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {apiPrefixes,config,integerFromEnvironment} from './config.mjs';
@@ -36,8 +37,14 @@ const apiEntry=fileURLToPath(new URL('./api-child.mjs',import.meta.url));
 // Semi-spaces of 8 MiB instead of V8's default 32: the young generation alone
 // otherwise stays at 64 MiB in a busy API process.
 export const API_PROCESS_FLAGS=Object.freeze(['--max-semi-space-size=8']);
+// EXPLORER_API_NODE names another Node binary for the API process only, such as
+// a pointer-compressed build whose V8 heap needs fewer bytes per object.
+export function apiExecPath(environment=process.env) {
+  return environment.EXPLORER_API_NODE||process.execPath;
+}
 function forkApi() {
   return fork(apiEntry,[],{
+    execPath:apiExecPath(),
     // Listed first, so a flag the front was started with wins.
     execArgv:[...API_PROCESS_FLAGS,...process.execArgv],
     env:{...process.env,EXPLORER_PROCESS_ROLE:'api'},
@@ -165,6 +172,9 @@ function prepareIndexes() {
 }
 
 export function startFront() {
+  // A wrong binary would fail every API start while the front's health checks pass.
+  try {accessSync(apiExecPath(),constants.X_OK);}
+  catch{console.error('[api-supervisor]','EXPLORER_API_NODE is not an executable file:',apiExecPath());process.exit(1);}
   try {prepareIndexes();}
   catch(error){console.error('[index-prepare]',error.message);process.exit(1);}
   const idleMinutes=integerFromEnvironment('EXPLORER_API_IDLE_MINUTES',20,0,1440);
