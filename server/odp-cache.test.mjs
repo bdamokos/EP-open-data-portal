@@ -8,7 +8,7 @@ import path from 'node:path';
 beforeEach(registerSubprocesses);
 const moduleUrl=new URL('./odp.mjs',import.meta.url).href;
 
-async function fixture(t,scenario) {
+async function fixture(t,scenario,env={}) {
   const directory=await mkdtemp(path.join(os.tmpdir(),'odp-memory-'));
   t.after(()=>rm(directory,{recursive:true,force:true}));
   const script=`
@@ -39,7 +39,7 @@ async function fixture(t,scenario) {
     console.log('fixture passed');
   `;
   const result=await execFileAsync(t,process.execPath,['--input-type=module','--eval',script],{
-    env:{...process.env,ODP_CACHE_DIR:directory},maxBuffer:1024*1024,
+    env:{...process.env,ODP_CACHE_DIR:directory,...env},maxBuffer:1024*1024,
   });
   assert.match(result.stdout,/fixture passed/);
   for(const line of result.stdout.split('\n'))if(line.startsWith('{'))t.diagnostic(line);
@@ -204,7 +204,41 @@ test('ODP memory has a byte limit and replacing a record releases its previous b
     await assert.rejects(odp('/memory-bytes-0'),/Synthetic upstream disabled/);
     for(let i=1;i<11;i++)assert.equal((await odp('/memory-bytes-'+i)).payload.data[0].identifier,String(i));
     assert.equal(calls,4);
-  `);
+  `,{EXPLORER_MEMORY_CACHE_MIB:'64'});
+});
+
+test('the shared memory budget evicts the least recently read ODP record, and the disk serves it again',async t=>{
+  await fixture(t,`
+    const text='x'.repeat(400*1024);
+    for(let i=0;i<3;i++)await save('/shared-budget-'+i,{data:[{identifier:String(i),text}]});
+    for(let i=0;i<2;i++)await odp('/shared-budget-'+i);
+    await odp('/shared-budget-0');
+    await odp('/shared-budget-2');
+    const {odpCacheStatus}=await import(${JSON.stringify(moduleUrl)});
+    assert.equal(odpCacheStatus().entries,2);
+    const first=new URL(ODP_BASE+'/shared-budget-0');first.searchParams.set('format','application/ld+json');
+    await rm(path.join(directory,createHash('sha256').update(first.href).digest('hex')+'.json'));
+    assert.equal((await odp('/shared-budget-0')).payload.data[0].identifier,'0');
+    assert.equal((await odp('/shared-budget-1')).payload.data[0].identifier,'1');
+    assert.equal(calls,0);
+  `,{EXPLORER_MEMORY_CACHE_MIB:'1'});
+});
+
+test('a network record that never reached disk stays outside the shared budget',async t=>{
+  await fixture(t,`
+    const {chmod}=await import('node:fs/promises');
+    allowed=true;networkPayload={data:[{identifier:'unwritten'}]};
+    await chmod(directory,0o555);
+    try {await odp('/unwritten').catch(()=>{});}
+    finally {await chmod(directory,0o755);}
+    const unwritten=new URL(ODP_BASE+'/unwritten');unwritten.searchParams.set('format','application/ld+json');
+    await assert.rejects(stat(path.join(directory,createHash('sha256').update(unwritten.href).digest('hex')+'.json')));
+    allowed=false;const before=calls;
+    const text='x'.repeat(400*1024);
+    for(let i=0;i<4;i++){await save('/budget-filler-'+i,{data:[{identifier:String(i),text}]});await odp('/budget-filler-'+i);}
+    assert.equal((await odp('/unwritten')).payload.data[0].identifier,'unwritten');
+    assert.equal(calls,before);
+  `,{EXPLORER_MEMORY_CACHE_MIB:'1'});
 });
 
 test('oversized hashed and legacy disk records are not parsed or promoted, while valid legacy records remain readable',async t=>{

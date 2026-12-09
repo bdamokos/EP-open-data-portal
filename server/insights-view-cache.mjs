@@ -4,14 +4,20 @@ import {readFile,readdir,stat,unlink} from 'node:fs/promises';
 import path from 'node:path';
 import {sharedRequest,waitForRequest,requestSignal,isLocalRequestFailure} from './request-budget.mjs';
 import {writeCacheFile} from './cache-publication.mjs';
+import {admit as admitMemory,touch as touchMemory,release as releaseMemory} from './memory-budget.mjs';
 
 // Reproducible assembled responses live separately from raw ODP records and index state.
 export class InsightViewCache {
-  constructor({directory=process.env.ODP_CACHE_DIR&&path.join(process.env.ODP_CACHE_DIR,'insights-views-v3'),clock=Date.now,freshMs=5*60_000,maxEntries=48,maxBytes=32*1024*1024,maxRecordBytes=4*1024*1024,pruneEvery=1,maxDiskEntries=maxEntries,maxDiskBytes=64*1024*1024,cacheable=()=>true,writable=true,assertWriter=()=>{},retainDisk=false}={}) {Object.assign(this,{directory,clock,freshMs,maxEntries,maxBytes,maxRecordBytes,pruneEvery,maxDiskEntries,maxDiskBytes,cacheable,writable,assertWriter,retainDisk});this.cache=new Map();this.pending=new Map();this.background=new Set();this.foregroundPending=new Map();this.failures=new Map();this.diskReads=new Map();this.bytes=0;this.writes=0;}
+  constructor({directory=process.env.ODP_CACHE_DIR&&path.join(process.env.ODP_CACHE_DIR,'insights-views-v3'),clock=Date.now,freshMs=5*60_000,maxEntries=48,maxBytes=32*1024*1024,maxRecordBytes=4*1024*1024,pruneEvery=1,maxDiskEntries=maxEntries,maxDiskBytes=64*1024*1024,cacheable=()=>true,writable=true,assertWriter=()=>{},retainDisk=false}={}) {Object.assign(this,{directory,clock,freshMs,maxEntries,maxBytes,maxRecordBytes,pruneEvery,maxDiskEntries,maxDiskBytes,cacheable,writable,assertWriter,retainDisk});this.cache=new Map();this.pending=new Map();this.background=new Set();this.foregroundPending=new Map();this.failures=new Map();this.diskReads=new Map();this.bytes=0;this.writes=0;this.budgetRefs=new Map();}
+  // Shared memory budget: only views that are also on disk are admitted.
+  drop(key){const held=this.cache.get(key);if(held){this.bytes-=held.bytes;this.cache.delete(key);}}
+  onDisk(key,record){const held=this.cache.get(key);if(held&&held.at===record.at&&held.value===record.value)admitMemory(this,key,held.bytes);}
+  // A visitor's direct memory read refreshes the view's recency.
+  held(key){const record=this.cache.get(key);if(record)touchMemory(this,key);return record;}
   key(value){return createHash('sha256').update(JSON.stringify(value)).digest('hex');}
   // A background read leaves a disk record unpinned: memory holds what visitors use.
   async stored(key,{remember=true}={}) {
-    if(this.cache.has(key)){const record=this.cache.get(key);return this.cacheable(record.value)?record:null;}
+    if(this.cache.has(key)){const record=this.cache.get(key);if(remember)touchMemory(this,key);return this.cacheable(record.value)?record:null;}
     if(!this.directory)return null;
     const reads=this.diskReads.get(key)||new Set(),read={superseded:false};
     this.diskReads.set(key,reads);reads.add(read);
@@ -21,7 +27,7 @@ export class InsightViewCache {
       // A publication while this read was pending wins even if memory evicted it.
       if(read.superseded)return this.cache.get(key)||read.record||null;
       if(record.key!==key||!Number.isFinite(record.at)||!record.value||!this.cacheable(record.value))return null;
-      if(remember)this.remember(key,record);return record;
+      if(remember){this.remember(key,record);this.onDisk(key,record);}return record;
     }catch{return null;}
     finally {reads.delete(read);if(!reads.size)this.diskReads.delete(key);}
   }
@@ -29,8 +35,8 @@ export class InsightViewCache {
     const bytes=Buffer.byteLength(JSON.stringify(record));if(bytes>this.maxRecordBytes)return;
     for(const read of this.diskReads.get(key)||[])read.superseded=true;
     const previous=this.cache.get(key);if(previous)this.bytes-=previous.bytes;
-    this.cache.delete(key);this.cache.set(key,{...record,bytes});this.bytes+=bytes;
-    while(this.cache.size>this.maxEntries||this.bytes>this.maxBytes){const oldest=this.cache.keys().next().value;this.bytes-=this.cache.get(oldest).bytes;this.cache.delete(oldest);}
+    releaseMemory(this,key);this.cache.delete(key);this.cache.set(key,{...record,bytes});this.bytes+=bytes;
+    while(this.cache.size>this.maxEntries||this.bytes>this.maxBytes){const oldest=this.cache.keys().next().value;this.bytes-=this.cache.get(oldest).bytes;this.cache.delete(oldest);releaseMemory(this,oldest);}
   }
   async save(key,value,{persist,background=false}={}) {
     requestSignal()?.throwIfAborted();
@@ -45,7 +51,7 @@ export class InsightViewCache {
     if(!toDisk)return record;
     this.assertWriter();
     const name=path.join(this.directory,key+'.json');
-    try {if(this.retainDisk)await this.saveRetained(key,record);else {await writeCacheFile(name,JSON.stringify(record));if(this.writes++%this.pruneEvery===0)await this.prune();}}catch{if(skip)this.remember(key,record);/* Disk cache is reproducible; a write failure must not hide available data. */}
+    try {if(this.retainDisk?await this.saveRetained(key,record):await writeCacheFile(name,JSON.stringify(record)))this.onDisk(key,record);if(!this.retainDisk&&this.writes++%this.pruneEvery===0)await this.prune();}catch{if(skip)this.remember(key,record);/* Disk cache is reproducible; a write failure must not hide available data. */}
     requestSignal()?.throwIfAborted();
     return record;
   }
@@ -79,17 +85,19 @@ export class InsightViewCache {
       // Without a request signal the write is awaited to completion, so a
       // cancelled owner cannot leave a renamed file uncounted.
       if(await writeCacheFile(path.join(this.directory,key+'.json'),body,{signal:null})) {
-        this.diskBytes+=bytes-previous;this.diskFiles.set(key,bytes);
+        this.diskBytes+=bytes-previous;this.diskFiles.set(key,bytes);return true;
       }
+      return false;
     });
-    this.diskTail=operation;await operation;
+    this.diskTail=operation;return operation;
   }
   async prune() {
     if(!this.writable||this.retainDisk)return;
     this.assertWriter();
     const names=(await readdir(this.directory)).filter(n=>/^[a-f0-9]{64}\.json$/.test(n));
     const files=await Promise.all(names.map(async name=>{const info=await stat(path.join(this.directory,name));return {name,at:info.mtimeMs,bytes:info.size};}));files.sort((a,b)=>b.at-a.at);
-    let bytes=0;for(let i=0;i<files.length;i++){bytes+=files[i].bytes;if(i>=this.maxDiskEntries||bytes>this.maxDiskBytes)await unlink(path.join(this.directory,files[i].name)).catch(()=>{});}
+    // A pruned file's view leaves the shared budget and stays under this cache's own limits.
+    let bytes=0;for(let i=0;i<files.length;i++){bytes+=files[i].bytes;if(i>=this.maxDiskEntries||bytes>this.maxDiskBytes){await unlink(path.join(this.directory,files[i].name)).catch(()=>{});releaseMemory(this,files[i].name.slice(0,-5));}}
   }
   refresh(key,load,{background=false,persist}={}) {
     if(this.pending.has(key))return this.pending.get(key);

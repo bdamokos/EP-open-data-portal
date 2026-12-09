@@ -8,8 +8,9 @@ const TEMPORARY = /^(.+)\.[0-9a-f-]{36}\.tmp$/;
 // read records are removed first; file modification times carry recency across
 // restarts. Only names matching `pattern` and their temporary files are managed.
 export class CacheDiskBudget {
-  constructor(directory, {maxBytes, maxEntries, pattern, clock = Date.now, evict = true} = {}) {
-    Object.assign(this, {directory, maxBytes, maxEntries, pattern, clock, evict});
+  // `onRemove(name)` hears about each record file this budget removes.
+  constructor(directory, {maxBytes, maxEntries, pattern, clock = Date.now, evict = true, onRemove = () => {}} = {}) {
+    Object.assign(this, {directory, maxBytes, maxEntries, pattern, clock, evict, onRemove});
     this.entries = new Map(); this.bytes = 0; this.ready = null; this.work = Promise.resolve();
   }
 
@@ -81,5 +82,6 @@ export class CacheDiskBudget {
     await unlink(path.join(this.directory, name)).catch(error => { if (error.code !== 'ENOENT') throw error; });
     const entry = this.entries.get(name);
     if (entry) { this.entries.delete(name); this.bytes -= entry.size; }
+    this.onRemove(name);
   }
 }

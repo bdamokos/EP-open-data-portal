@@ -17,6 +17,7 @@ import {ODP_RATE_LIMIT,createUpstreamServices,adoptUpstreamServices} from './ups
 import {speechSpeakerDetails} from './speech-speakers.mjs';
 import {SpeakerIdentities} from './speaker-identity.mjs';
 import {PortraitCache} from './portrait-cache.mjs';
+import {admit as admitMemory,touch as touchMemory,release as releaseMemory} from './memory-budget.mjs';
 import {createCommitteeMembershipReader} from './committee-memberships.mjs';
 import {parliamentaryService} from './parliamentary-service.mjs';
 import {profileMemberships,createProfileMembershipReader,reference} from './profile-memberships.mjs';
@@ -68,10 +69,10 @@ const refreshFailures = new Map();
 const cacheDir = process.env.ODP_CACHE_DIR;
 // Agenda warming must not grow the general source directory indefinitely.
 const agendaDirectory=cacheDir&&path.join(cacheDir,'plenary-agendas-v1');
-const agendaBudget=agendaDirectory&&new CacheDiskBudget(agendaDirectory,{maxBytes:32*1024*1024,maxEntries:160,pattern:/^[a-f0-9]{64}\.json$/});
+const agendaBudget=agendaDirectory&&new CacheDiskBudget(agendaDirectory,{maxBytes:32*1024*1024,maxEntries:160,pattern:/^[a-f0-9]{64}\.json$/,onRemove:sourceFileRemoved});
 const plenaryDirectory=cacheDir&&path.join(cacheDir,'plenary-sources-v1');
 // Raw detail and speech pages share one budget across successive warm-up weeks.
-const plenaryBudget=plenaryDirectory&&new CacheDiskBudget(plenaryDirectory,{maxBytes:128*1024*1024,maxEntries:1800,pattern:/^[a-f0-9]{64}\.json$/});
+const plenaryBudget=plenaryDirectory&&new CacheDiskBudget(plenaryDirectory,{maxBytes:128*1024*1024,maxEntries:1800,pattern:/^[a-f0-9]{64}\.json$/,onRemove:sourceFileRemoved});
 const isAgendaKey=key=>/^\/api\/v2\/meetings\/MTG-PL-\d{4}-\d{2}-\d{2}\/foreseen-activities$/.test(new URL(key).pathname);
 let agendaRevision='initial',agendaRevisionLoaded,agendaRevisionDirty=false,agendaMarkerSaved=false,agendaPendingOverflow=false,agendaPublications=Promise.resolve();
 // Bound failed-publication bookkeeping; overflow keeps views memory-only until restart.
@@ -171,6 +172,28 @@ function filename(key,cacheGroup=null) {
   );
 }
 // Records loaded from disk and upstream share this in-memory budget.
+// A record whose file is on disk also joins the thread's shared memory budget,
+// so evicting it falls back to that same file. Bounded plenary and agenda
+// directories report removed files; their records leave the shared budget and
+// stay under this cache's own limits.
+const memoryOwner={budgetRefs:new Map(),drop(key){const held=cache.get(key);if(held){cacheBytes-=held.bytes;cache.delete(key);}}};
+const budgetFiles=new Map();
+function admitSource(key,record) {
+  const held=cache.get(key);
+  if(!cacheDir||held?.record!==record||held.bytes>MAX_DISK_RECORD_BYTES)return;
+  admitMemory(memoryOwner,key,held.bytes);
+  if(isAgendaKey(key)||held.cacheGroup==='plenary')budgetFiles.set(path.basename(filename(key)),key);
+}
+function sourceFileRemoved(name) {
+  const key=budgetFiles.get(name);
+  if(key!==undefined){budgetFiles.delete(name);releaseMemory(memoryOwner,key);}
+}
+// Background reads leave recency alone: memory keeps what visitors read.
+function heldSource(key,touch=true) {
+  const held=cache.get(key);
+  if(held&&touch)touchMemory(memoryOwner,key);
+  return held;
+}
 function rememberSource(key, record, serialized = JSON.stringify(record),cacheGroup=null) {
   rememberOrganizationBody(key,record);
   const bytes = Buffer.byteLength(serialized);
@@ -178,6 +201,7 @@ function rememberSource(key, record, serialized = JSON.stringify(record),cacheGr
   if (previous) {
     cacheBytes -= previous.bytes;
     cache.delete(key);
+    releaseMemory(memoryOwner,key);
   }
   if (bytes > MAX_CACHE_BYTES) return;
   cache.set(key, {record, bytes,cacheGroup});
@@ -186,6 +210,7 @@ function rememberSource(key, record, serialized = JSON.stringify(record),cacheGr
     const oldest = cache.keys().next().value;
     cacheBytes -= cache.get(oldest).bytes;
     cache.delete(oldest);
+    releaseMemory(memoryOwner,oldest);
   }
 }
 // Single reads and batch seeds may publish the same key concurrently. Each
@@ -335,7 +360,7 @@ export async function odp(
     url.searchParams.set(key, String(value));
   const key = url.href;
   cacheGroup=cacheGroup==='plenary'?'plenary':cache.get(key)?.cacheGroup||null;
-  let stored = cache.get(key)?.record;
+  let stored = heldSource(key,memory)?.record;
   if (!stored && cacheDir && !force) {
     try {
       const saved=await readSourceFile(key,signal);
@@ -346,7 +371,7 @@ export async function odp(
         stored=newestSource(key,record);
         // Background walks read retained records without pinning them; a
         // visitor's own read promotes the record into memory.
-        if(stored===record){if(memory)rememberSource(key,record,undefined,cacheGroup);else rememberOrganizationBody(key,record);}
+        if(stored===record){if(memory){rememberSource(key,record,undefined,cacheGroup);admitSource(key,record);}else rememberOrganizationBody(key,record);}
         if(isAgendaKey(key))agendaBudget.used(path.basename(filename(key)));
         else if(saved.cacheGroup==='plenary')plenaryBudget.used(path.basename(filename(key,'plenary')));
       }
@@ -478,6 +503,8 @@ export async function odp(
             let published=false;
             try {published=Buffer.byteLength(serialized)<=MAX_DISK_RECORD_BYTES&&await publishSourceFile(key,record,serialized,budget.signal,entry.cacheGroup);}
             finally {if(!published&&diskOnly)rememberSource(key, record, serialized,entry.cacheGroup);}
+            // Only a record that reached disk joins the shared budget.
+            if(published)admitSource(key,record);
             return published;
           }
           return true;
@@ -558,10 +585,10 @@ const sourceKey = endpoint => {
 // Reads a retained record. Only a profile's own bodies are promoted into the
 // memory cache; a warmup over every body must not evict profile and roster records.
 async function peekSource(key, signal, remember = false) {
-  const held = cache.get(key)?.record;
+  const held = heldSource(key,remember)?.record;
   if (held) return held;
   const record = newestSource(key, await readDiskSource(key, signal));
-  if (remember && record && !cache.has(key)) rememberSource(key, record);
+  if (remember && record && !cache.has(key)) {rememberSource(key, record);admitSource(key, record);}
   return record;
 }
 // A single read in flight, or a newer record in memory or on disk, keeps its
@@ -575,7 +602,7 @@ function seedSource(key, record, {memory, signal}) {
     refreshFailures.delete(key);
     rememberOrganizationBody(key, record);
     if (memory || latest) rememberSource(key, record, serialized);
-    if (cacheDir && Buffer.byteLength(serialized) <= MAX_DISK_RECORD_BYTES) await publishLocked(key, serialized);
+    if (cacheDir && Buffer.byteLength(serialized) <= MAX_DISK_RECORD_BYTES && await publishLocked(key, serialized)) admitSource(key, record);
   }), signal ?? null);
 }
 // `updates` maps body IDs to feed publication times; an older retained record
