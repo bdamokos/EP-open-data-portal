@@ -11,7 +11,8 @@ ADD --checksum=sha256:e3a362e0a538d63e3d43c5828ff3b9f479050230dbd15cc342c8bd0d09
 FROM node-pc-${TARGETARCH} AS node-pc-archive
 FROM ${NODE_IMAGE} AS node-pc
 RUN --mount=from=node-pc-archive,target=/archive \
-    mkdir -p /opt/node-pc && tar -xzf /archive/node.tar.gz -C /opt/node-pc --strip-components=1 --wildcards '*/bin/node'
+    mkdir -p /opt/node-pc && tar -xzf /archive/node.tar.gz -C /opt/node-pc \
+      --no-same-owner --strip-components=1 --wildcards '*/bin/node'
 
 FROM ${NODE_IMAGE} AS build
 WORKDIR /app
