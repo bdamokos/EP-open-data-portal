@@ -78,7 +78,7 @@ try{
     }
     // The requests with a query above went through the API process.
     const apiExe=(await readdir('/proc')).filter(pid=>/^\\d+$/.test(pid)).map(pid=>{
-      try{return readFileSync('/proc/'+pid+'/cmdline','utf8').includes('api-child.mjs')?readlinkSync('/proc/'+pid+'/exe'):null;}catch{return null;}
+      try{return readFileSync('/proc/'+pid+'/cmdline','utf8').endsWith('/api-child.mjs\\0')?readlinkSync('/proc/'+pid+'/exe'):null;}catch{return null;}
     }).find(Boolean);
     assert.equal(apiExe,process.env.EXPLORER_API_NODE,'The API process runs on EXPLORER_API_NODE.');
     const html=await (await get('/')).text();
