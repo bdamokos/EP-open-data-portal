@@ -119,7 +119,7 @@ export class LegalReferences {
   async resolve({keys,language},signal) {
     const saved=new Map();
     // Collect every available memory record before a disk wait can expire.
-    for(const key of keys){const record=this.cache.cache.get(this.cacheKey(key,language));if(record?.value?.key===key&&Number.isFinite(record.at))saved.set(key,record);}
+    for(const key of keys){const record=this.cache.held(this.cacheKey(key,language));if(record?.value?.key===key&&Number.isFinite(record.at))saved.set(key,record);}
     for(const key of keys){
       if(signal.aborted)break;
       if(saved.has(key))continue;

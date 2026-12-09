@@ -12,6 +12,8 @@ export class InsightViewCache {
   // Shared memory budget: only views that are also on disk are admitted.
   drop(key){const held=this.cache.get(key);if(held){this.bytes-=held.bytes;this.cache.delete(key);}}
   onDisk(key,record){const held=this.cache.get(key);if(held&&held.at===record.at&&held.value===record.value)admitMemory(this,key,held.bytes);}
+  // A visitor's direct memory read refreshes the view's recency.
+  held(key){const record=this.cache.get(key);if(record)touchMemory(this,key);return record;}
   key(value){return createHash('sha256').update(JSON.stringify(value)).digest('hex');}
   // A background read leaves a disk record unpinned: memory holds what visitors use.
   async stored(key,{remember=true}={}) {
@@ -94,7 +96,8 @@ export class InsightViewCache {
     this.assertWriter();
     const names=(await readdir(this.directory)).filter(n=>/^[a-f0-9]{64}\.json$/.test(n));
     const files=await Promise.all(names.map(async name=>{const info=await stat(path.join(this.directory,name));return {name,at:info.mtimeMs,bytes:info.size};}));files.sort((a,b)=>b.at-a.at);
-    let bytes=0;for(let i=0;i<files.length;i++){bytes+=files[i].bytes;if(i>=this.maxDiskEntries||bytes>this.maxDiskBytes)await unlink(path.join(this.directory,files[i].name)).catch(()=>{});}
+    // A pruned file's view leaves the shared budget and stays under this cache's own limits.
+    let bytes=0;for(let i=0;i<files.length;i++){bytes+=files[i].bytes;if(i>=this.maxDiskEntries||bytes>this.maxDiskBytes){await unlink(path.join(this.directory,files[i].name)).catch(()=>{});releaseMemory(this,files[i].name.slice(0,-5));}}
   }
   refresh(key,load,{background=false,persist}={}) {
     if(this.pending.has(key))return this.pending.get(key);
