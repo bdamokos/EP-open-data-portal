@@ -317,7 +317,7 @@ function observeSource(entry,priority,signal) {
 export async function odp(
   endpoint,
   params = {},
-  { force = false, ttl = TTL, daily = false, staleWhileRevalidate = false, cachedOnly=false, validate, retain=true, cacheGroup=null,priority=backfillContext()?'background':'interactive',signal=priority==='background'?undefined:requestSignal() } = {},
+  { force = false, ttl = TTL, daily = false, staleWhileRevalidate = false, cachedOnly=false, validate, retain=true, memory=true, cacheGroup=null,priority=backfillContext()?'background':'interactive',signal=priority==='background'?undefined:requestSignal() } = {},
 ) {
   signal?.throwIfAborted();
   checkBackfillCapacity();
@@ -344,7 +344,9 @@ export async function odp(
       const record=JSON.parse(saved.raw);
       if(record.url===key && Number.isFinite(record.fetchedAt) && Array.isArray(record.payload?.data)) {
         stored=newestSource(key,record);
-        if(stored===record)rememberSource(key,record,undefined,cacheGroup);
+        // Background walks read retained records without pinning them; a
+        // visitor's own read promotes the record into memory.
+        if(stored===record){if(memory)rememberSource(key,record,undefined,cacheGroup);else rememberOrganizationBody(key,record);}
         if(isAgendaKey(key))agendaBudget.used(path.basename(filename(key)));
         else if(saved.cacheGroup==='plenary')plenaryBudget.used(path.basename(filename(key,'plenary')));
       }
@@ -374,16 +376,16 @@ export async function odp(
   if (!force && stored && staleWhileRevalidate) {
     const failure=refreshFailures.get(key);
     if (!pending.has(key) && (!failure || failure.retryAt<=Date.now()))
-      void odp(endpoint,params,{force:true,ttl,daily,validate,cacheGroup,priority:'background'}).catch(()=>{});
+      void odp(endpoint,params,{force:true,ttl,daily,validate,cacheGroup,memory,priority:'background'}).catch(()=>{});
     return {...stored,stale:true,refreshInProgress:pending.has(key),refreshError:failure?.message || null};
   }
   signal?.throwIfAborted();
   const shared=pending.get(key);
-  if(shared){if(validate)shared.validators.add(validate);if(cacheGroup==='plenary')shared.cacheGroup='plenary';return observeSource(shared,priority,signal);}
+  if(shared){if(validate)shared.validators.add(validate);if(memory)shared.memory=true;if(cacheGroup==='plenary')shared.cacheGroup='plenary';return observeSource(shared,priority,signal);}
   // Cold interactive work includes admission and body in one bounded job.
   // Background retries retain their owner while waiting through upstream pauses.
   const budget=priority==='background'?{signal:undefined,abort:()=>{},dispose:()=>{}}:createRequestBudget(30_000);
-  const entry={priority,budget,cacheGroup,backgroundOwner:priority==='background',readers:0,foregroundWaiters:new Set(),validators:new Set(validate?[validate]:[]),settled:false,promise:null};
+  const entry={priority,budget,cacheGroup,memory,backgroundOwner:priority==='background',readers:0,foregroundWaiters:new Set(),validators:new Set(validate?[validate]:[]),settled:false,promise:null};
   const job = runWithRequestSignal(undefined,async () => {
     let rateFailures=0;
     for(;;){
@@ -466,9 +468,18 @@ export async function odp(
           if(force&&retain&&cacheDir&&!entry.cacheGroup&&!isAgendaKey(key)) {
             try {if((await stat(filename(key,'plenary'))).isFile())entry.cacheGroup='plenary';}catch{}
           }
-          if (retain) rememberSource(key, record, serialized,entry.cacheGroup);
+          // A memory-less background read that reaches disk stays on disk only.
+          const onDisk=persist&&cacheDir&&Buffer.byteLength(serialized)<=MAX_DISK_RECORD_BYTES;
+          const diskOnly=retain&&onDisk&&!entry.memory&&!cache.has(key);
+          if (retain) {if(!diskOnly)rememberSource(key, record, serialized,entry.cacheGroup);else rememberOrganizationBody(key,record);}
           if(!persist)return false;
-          if(retain&&cacheDir)return Buffer.byteLength(serialized)<=MAX_DISK_RECORD_BYTES&&await publishSourceFile(key,record,serialized,budget.signal,entry.cacheGroup);
+          if(retain&&cacheDir) {
+            // A failed write must not leave the record nowhere.
+            let published=false;
+            try {published=Buffer.byteLength(serialized)<=MAX_DISK_RECORD_BYTES&&await publishSourceFile(key,record,serialized,budget.signal,entry.cacheGroup);}
+            finally {if(!published&&diskOnly)rememberSource(key, record, serialized,entry.cacheGroup);}
+            return published;
+          }
           return true;
         };
         if(retain&&isAgendaKey(key))await publishAgenda(record,publish);else await publish();
@@ -609,7 +620,7 @@ export function startCorporateBodyWarmup({intervalMs = 24 * 60 * 60 * 1000} = {}
     if (!cacheDir || bodyWarmup) return;
     bodyWarmup = (async () => {
       // Offset pages of this catalogue skip bodies; one page returns all of them.
-      const all = await odp('/corporate-bodies', {limit:10000}, {priority:'background', staleWhileRevalidate:true});
+      const all = await odp('/corporate-bodies', {limit:10000}, {priority:'background', staleWhileRevalidate:true, memory:false});
       await prefetchCorporateBodies(all.payload.data.map(node => node?.identifier), {priority:'background', memory:false, signal:undefined});
     })().catch(() => {}).finally(() => {bodyWarmup = null;});
   };
@@ -838,7 +849,7 @@ export async function readCachedMepRecord(id,{now=Date.now(),signal}={}) {
     return record;
   }catch(error){if(signal?.aborted)throw error;return null;}
 }
-async function mepRecord(id, force = false, {priority='interactive'}={}) {
+async function mepRecord(id, force = false, {priority='interactive',memory=true}={}) {
   const validate=payload=>{
     if(payload?.data?.length!==1||String(payload.data[0]?.identifier)!==String(id))
       throw new HttpError(404,'mep_not_found','This MEP profile is unavailable.');
@@ -846,7 +857,7 @@ async function mepRecord(id, force = false, {priority='interactive'}={}) {
   const record = await odp(
     `/meps/${id}`,
     {},
-    { force, ttl: 7 * 24 * 60 * 60 * 1000, priority, validate },
+    { force, ttl: 7 * 24 * 60 * 60 * 1000, priority, memory, validate },
   );
   const person = record.payload.data[0];
   if (!person || String(person.identifier) !== String(id))
@@ -857,8 +868,8 @@ async function mepRecord(id, force = false, {priority='interactive'}={}) {
     );
   return record;
 }
-async function loadProfile(id, force = false, {priority='interactive'}={}) {
-  const record = await mepRecord(id,force,{priority});
+async function loadProfile(id, force = false, {priority='interactive',memory=true}={}) {
+  const record = await mepRecord(id,force,{priority,memory});
   const person = record.payload.data[0];
   // The per-person record carries country URIs and dated organization IDs,
   // not the current roster's codes. Use only an exact roster identifier join.
@@ -960,7 +971,8 @@ function startIndex() {
       await Promise.all(
         missing.slice(i, i + 2).map(async (m) => {
           try {
-            await odpProfile(m.id,false,{priority:'background'});
+            // The index keeps the projected profile; the raw record stays on disk.
+            await odpProfile(m.id,false,{priority:'background',memory:false});
           } catch (e) {
             failed.add(m.id);
             console.warn(`[odp] membership ${m.id}: ${e.message}`);

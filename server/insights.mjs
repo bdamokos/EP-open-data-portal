@@ -82,7 +82,7 @@ export function createInsights(store,options={}) {
     const pending=cache.pending.get(cache.key(key));
     return pending?(await waitForRequest(pending)).value:value;
   };
-  let warmReader,warmCloud,warmSelection,cursor=0;
+  let warmReader,warmSelection,cursor=0;
   const warmedProcedures=new Set(),warmedSpeechDates=new Set();
   return {async warmPlenary() {
     const status=store.status();
@@ -90,8 +90,10 @@ export function createInsights(store,options={}) {
     if(!warmReader){
       const request=(endpoint,params,settings)=> (options.request||odp)(endpoint,params,{...settings,priority:'background',cacheGroup:'plenary',signal:requestSignal()});
       warmReader=new LegislationInsights(store,{...shared,request,readSpeechMetadata:legislation.readSpeechMetadata,snapshots:sittingSnapshots,meetings:new MeetingsReader({request,clock,snapshots:sittingSnapshots})});
-      warmCloud=new SpeechCloudInsights(store,{...shared,request,legislation:warmReader,readCorpusPage:speechCloud.readCorpusPage});
     }
+    // Visitors never query this private cloud: its walk only fills the disk
+    // caches. Speech pages it reads stay on disk; its states live per date.
+    const cloudRequest=(endpoint,params,settings)=>warmReader.request(endpoint,params,{...settings,memory:false});
     const catalogue=await warmReader.catalogue(),weeks=recentPlenaryWeeks(catalogue,clock()),values=[];
     // The UI defaults to English/latest. Raw source records contain all languages.
     for(const week of weeks.length?['latest',...weeks]:[]) {
@@ -123,6 +125,7 @@ export function createInsights(store,options={}) {
         for(const source of value.detail?.coverage.speechAssociations.sources||[]) {
           if(warmedSpeechDates.has(source.eventDate))continue;
           const params=new URLSearchParams({sitting:'MTG-PL-'+source.eventDate,lang:'en'});
+          const warmCloud=new SpeechCloudInsights(store,{...shared,request:cloudRequest,legislation:warmReader,readCorpusPage:speechCloud.readCorpusPage});
           let page=0;
           do {
             params.set('page',String(page));
