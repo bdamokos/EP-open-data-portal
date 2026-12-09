@@ -477,9 +477,16 @@ export async function odp(
           }
           // A memory-less background read that reaches disk stays on disk only.
           const onDisk=persist&&cacheDir&&Buffer.byteLength(serialized)<=MAX_DISK_RECORD_BYTES;
-          if (retain) {if(entry.memory||cache.has(key)||!onDisk)rememberSource(key, record, serialized,entry.cacheGroup);else rememberOrganizationBody(key,record);}
+          const diskOnly=retain&&onDisk&&!entry.memory&&!cache.has(key);
+          if (retain) {if(!diskOnly)rememberSource(key, record, serialized,entry.cacheGroup);else rememberOrganizationBody(key,record);}
           if(!persist)return false;
-          if(retain&&cacheDir)return Buffer.byteLength(serialized)<=MAX_DISK_RECORD_BYTES&&await publishSourceFile(key,record,serialized,budget.signal,entry.cacheGroup);
+          if(retain&&cacheDir) {
+            // A failed write must not leave the record nowhere.
+            let published=false;
+            try {published=Buffer.byteLength(serialized)<=MAX_DISK_RECORD_BYTES&&await publishSourceFile(key,record,serialized,budget.signal,entry.cacheGroup);}
+            finally {if(!published&&diskOnly)rememberSource(key, record, serialized,entry.cacheGroup);}
+            return published;
+          }
           return true;
         };
         if(retain&&isAgendaKey(key))await publishAgenda(record,publish);else await publish();
