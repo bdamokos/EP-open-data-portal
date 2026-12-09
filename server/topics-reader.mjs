@@ -53,10 +53,17 @@ function overviewCacheKey(filename,params){
  for(const [key,value] of [['role','topic'],['askers','all'],['lang','en']])if(!normalized.has(key))normalized.set(key,value);
  normalized.sort();return filename+'?'+normalized.toString();
 }
-export function readTopics(filename,view,params,{pressFilename,background=false}={}){
+// With the caller's store, a cached overview whose token is unchanged is answered here without waking a worker.
+function cachedOverviewHit(store,cached){
+ try{const state=store.readSnapshot(()=>overviewState(store));return state.token===cached.token?state:null;}
+ catch{return null;}
+}
+export function readTopics(filename,view,params,{pressFilename,background=false,store}={}){
  return new Promise((resolve,reject)=>{
   if(background&&readersBusy()){reject(busy());return;}
   const cacheKey=view==='overview'?overviewCacheKey(filename,params):null,cached=cacheKey?overviews.get(cacheKey):undefined;
+  const hit=cached&&store?.filename===filename?cachedOverviewHit(store,cached):null;
+  if(hit){resolve(cached.value);if(!background)noticeOverview(filename,{token:hit.token,ready:cached.value.ready});return;}
   const job={id:++sequence,request:{filename,view,pressFilename,params:[...params],...(cached?{cachedToken:cached.token}:{})},resolve,reject,cached,background,
    remember:cacheKey?(token,value)=>{if(!token)return;overviews.delete(cacheKey);overviews.set(cacheKey,{token,value});if(overviews.size>overviewLimit)overviews.delete(overviews.keys().next().value);}:null};
   const slot=idle.pop();if(slot){start(slot,job);return;}
