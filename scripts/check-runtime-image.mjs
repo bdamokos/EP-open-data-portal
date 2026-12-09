@@ -15,7 +15,7 @@ try{
     '--tmpfs','/data:rw,noexec,nosuid,size=16m,uid=1000,gid=1000',
     '--memory','256m','--cpus','1','--pids-limit','64','--cap-drop','ALL',
     '--security-opt','no-new-privileges',
-    '--env','ACTIVITY_INDEX_ENABLED=false','--env','CORPUS_ENABLED=false',
+    '--env','ACTIVITY_INDEX_ENABLED=false','--env','CORPUS_ENABLED=false','--env','EXPLORER_PROCESS_MODE=split',
     '--health-interval','1s','--health-start-period','0s','--health-retries','5',image);
   const deadline=Date.now()+30_000;
   while(true){
@@ -32,7 +32,7 @@ try{
     import {API_VERSION} from './server/api-version.mjs';
     import {contractDigest} from './scripts/api-contract.mjs';
     import {execFileSync} from 'node:child_process';
-    import {existsSync} from 'node:fs';
+    import {existsSync,readFileSync,readlinkSync} from 'node:fs';
     import {readdir,readFile} from 'node:fs/promises';
     import {brotliCompressSync,brotliDecompressSync,createBrotliDecompress} from 'node:zlib';
     assert.equal(process.versions.node,${JSON.stringify(nodeVersion)},'Runtime Node must match .nvmrc.');
@@ -76,6 +76,11 @@ try{
       assert.equal(stale.status,409);
       assert.equal((await stale.json()).error.code,'api_version_mismatch');
     }
+    // The requests with a query above went through the API process.
+    const apiExe=(await readdir('/proc')).filter(pid=>/^\\d+$/.test(pid)).map(pid=>{
+      try{return readFileSync('/proc/'+pid+'/cmdline','utf8').includes('api-child.mjs')?readlinkSync('/proc/'+pid+'/exe'):null;}catch{return null;}
+    }).find(Boolean);
+    assert.equal(apiExe,process.env.EXPLORER_API_NODE,'The API process runs on EXPLORER_API_NODE.');
     const html=await (await get('/')).text();
     const asset=html.match(/<script[^>]+src="((?:\\.)?\\/assets\\/[^"?]+\\.js)"/);
     assert(asset,'Built frontend entry is missing.');
