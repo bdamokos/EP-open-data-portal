@@ -2,7 +2,7 @@ import {suppliedTitles} from './insights-model.mjs';
 import {sourceAvailability} from './source-availability.mjs';
 import {languageCode} from './ep-links.mjs';
 import {array,tail} from './activity-index-model.mjs';
-import {motionDocuments} from './activity-read-projections.mjs';
+import {motionDocuments} from './activity-read-filters.mjs';
 import {amendmentStorage} from './amendment-storage.mjs';
 import {execSourceSchema,sourceStorage} from './source-storage.mjs';
 export function registerFastReads(db) {

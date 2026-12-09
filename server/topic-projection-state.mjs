@@ -1,5 +1,4 @@
-import {RECORD_TOPICS_VERSION} from './record-topics.mjs';
-import {STORY_FACTS_VERSION} from './story-facts-model.mjs';
+import {RECORD_TOPICS_VERSION,STORY_FACTS_VERSION} from './topic-versions.mjs';
 
 // Keep background scheduling aligned with the exact versions readers accept.
 export function readableRecordTopicState(store){

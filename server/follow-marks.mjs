@@ -1,6 +1,6 @@
 import {prepareDossierMarks,publishDossierMarks} from './follow-dossiers.mjs';
 import {randomUUID} from 'node:crypto';
-import {activityOnly,answersOnly} from './activity-read-projections.mjs';
+import {activityOnly,answersOnly} from './activity-read-filters.mjs';
 import {refreshSnapshotMatches} from './refresh-policy.mjs';
 
 // Independent of the activity read projections: preparation never rebuilds them.

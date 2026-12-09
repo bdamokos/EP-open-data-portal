@@ -14,8 +14,8 @@ import {sittingSnapshots,SITTING_CALENDAR_VERSION} from './sitting-snapshot-stor
 import {sittingConfirmationDay} from './refresh-policy.mjs';
 
 export const MEMBER_VOTES_VERSION=16;
-// Saved sitting days stay readable across additive response changes.
-export const MEMBER_VOTE_SNAPSHOT_VERSION=11;
+import {MEMBER_VOTE_SNAPSHOT_VERSION} from './member-vote-snapshot-version.mjs';
+export {MEMBER_VOTE_SNAPSHOT_VERSION};
 export const VOTE_SNAPSHOT_VERSION=1;
 // Period reads include every observed decision; keep a separate finite transport budget.
 export const MEMBER_VOTES_PERIOD_RESPONSE_BYTES=8*1024*1024;

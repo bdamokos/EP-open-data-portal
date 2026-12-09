@@ -15,7 +15,7 @@ import { zstdCompressSync, zstdDecompressSync } from 'node:zlib';
 import path from 'node:path';
 import {XMLParser,XMLBuilder,XMLValidator} from 'fast-xml-parser';
 import {countryCode} from './insights-countries.mjs';
-import {speechSummary,chooseTranscript} from './odp.mjs';
+import {speechSummary,chooseTranscript} from './speech-summary.mjs';
 import {speechSpeakerDetails} from './speech-speakers.mjs';
 import {reuseSpeechRole} from './speaker-role-reuse.mjs';
 import {speakerRoleLabel} from '../src/speakerRoles.mjs';

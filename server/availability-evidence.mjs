@@ -1,6 +1,6 @@
 import {sourceAvailability,validDay} from './source-availability.mjs';
 import {brusselsDay} from './analysis-period.mjs';
-import {activityOnly} from './activity-read-projections.mjs';
+import {activityOnly} from './activity-read-filters.mjs';
 
 export const activityAvailabilityIndexVersion=2;
 export function prepareActivityAvailability(db) {

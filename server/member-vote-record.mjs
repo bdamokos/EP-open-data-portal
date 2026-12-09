@@ -1,10 +1,10 @@
 import {HttpError} from './http-utils.mjs';
 import {CURRENT_TERM_START,brusselsDay} from './analysis-period.mjs';
 import {sittingSnapshots} from './sitting-snapshot-store.mjs';
-import {MEMBER_VOTE_SNAPSHOT_VERSION} from './member-votes.mjs';
-import {createGroupOn} from './group-attribution.mjs';
-import {pickTitle} from './member-vote-record-model.mjs';
-import {MEMBER_VOTE_RECORD_PROJECTION_VERSION} from './member-vote-record-store.mjs';
+import {MEMBER_VOTE_SNAPSHOT_VERSION} from './member-vote-snapshot-version.mjs';
+import {createGroupOn} from './group-on.mjs';
+import {pickTitle} from './vote-title.mjs';
+import {MEMBER_VOTE_RECORD_PROJECTION_VERSION} from './member-vote-record-schema.mjs';
 import {memberBreakdown} from './member-vote-record-breakdown.mjs';
 import {topicLabel,countryLabel} from './member-vote-record-topics.mjs';
 
