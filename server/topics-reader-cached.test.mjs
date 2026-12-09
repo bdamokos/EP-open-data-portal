@@ -1,0 +1,21 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {ActivityStore} from './activity-index-store.mjs';
+import {projectRecordTopics} from './record-topics.mjs';
+import {writeTopicProjection} from './topics-store.mjs';
+import {readTopics,topicReaderSettings,topicReaderWorkers} from './topics-reader.mjs';
+test('cached overview hits read the token on the caller store without waking a worker',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'topics-reader-')),store=new ActivityStore(dir,{initializeIndexes:true}),defaults={...topicReaderSettings};
+ t.after(async()=>{Object.assign(topicReaderSettings,defaults);store.close();await rm(dir,{recursive:true,force:true});});
+ store.acquire();store.set('active',1);writeTopicProjection(store,projectRecordTopics([{id:'E-10-2026-000001',kind:'question',date:'2026-10-07',titles:{en:'Greece'},members:['42']}]));store.release();
+ const settle=async()=>{for(let i=0;i<300&&topicReaderWorkers();i++)await new Promise(r=>setTimeout(r,10));};
+ Object.assign(topicReaderSettings,{idleMs:1});
+ const read=()=>readTopics(store.filename,'overview',new URLSearchParams({role:'place',lang:'en'}),{store});
+ const first=await read();await settle();assert.equal(topicReaderWorkers(),0);
+ assert.equal(await read(),first,'an unchanged token returns the cached response');assert.equal(topicReaderWorkers(),0,'without starting a worker');
+ store.acquire();store.set('recordTopicCoverage',{generation:1,referenced:1,read:1,unavailable:0,withSubjects:1});store.release();
+ assert.notEqual(await read(),first,'a changed token still reads through a worker');
+});
