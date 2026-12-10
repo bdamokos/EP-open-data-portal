@@ -478,7 +478,7 @@ test('dated roster pagination keeps its cursor and publishes identities only aft
   enqueueAmendment(store,generation,'roster','amendment-roster',{date:tabled,offset:0,members:[],sources:[]});
   await worker.task(nextAmendmentTask(store,generation));
   assert.equal(store.source(generation,'amendment:roster:'+tabled),undefined);
-  assert.equal(nextAmendmentTask(store,generation).body.offset,1);
+  assert.equal(nextAmendmentTask(store,generation).body.listing.offset,1);
   await worker.task(nextAmendmentTask(store,generation));
   assert.deepEqual(calls,['/meps/show-current','/meps']);
   assert.equal(nextAmendmentTask(store,generation),null);

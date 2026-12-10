@@ -28,7 +28,7 @@ import {prepareCommitteeList,scheduleCommitteeDiscovery,prepareCommitteeAmendmen
 import {retainDemographicRecord,retainDemographicAttempt,retainRosterAttempt,demographicPerson} from './demographic-metadata.mjs';
 import {cataloguePage,acquisitionMode,observeSource,finishAvailabilityWrite} from './availability-history.mjs';
 import {groupHistoryTask,scheduleGroupHistory} from './group-history.mjs';
-import {RosterEvidence,completeRoster,inCompletedTerm,rosterRepairDue,scheduleRosterRepair} from './roster-completion.mjs';
+import {RosterEvidence,completeRoster,nameNode,inCompletedTerm,rosterRepairDue,scheduleRosterRepair} from './roster-completion.mjs';
 import {recordRosterGap} from './roster-gap-log.mjs';
 import {groupHistoryRepairDue,scheduleGroupHistoryRepair} from './group-history-repair.mjs';
 import {runHistoryReadiness,publishMissingHistory} from './history-readiness.mjs';
@@ -353,31 +353,35 @@ export class ActivityWorker {
       await this.outsideTask(task);
     } else if(task.kind==='roster') {
       // Older workers saved a short first page before asking for the next one.
-      let saved=body.offset>0&&body.nodes.length<1000&&!body.listedAt?{offset:0,nodes:[]}:body;
+      // The finished listing stays apart from their cursor, so they can restart.
+      let saved=body.listing||(body.offset>0&&body.nodes.length<1000?{offset:0,nodes:[]}:body);
       const member=p=>({id:String(p.identifier || tail(p.id)),name:p.label || [p.givenName,p.familyName].filter(Boolean).join(' '),nameVariants:personNameVariants(p)});
       const page=!saved.listedAt;
       if(page) {
         const r=await this.request('/meps/show-current',{limit:1000,offset:saved.offset}),rows=r.payload.data.length;
-        const nodes=[...saved.nodes,...r.payload.data.map(member).filter(n=>/^[1-9]\d*$/.test(n.id))];
-        if(new Set(nodes.map(n=>n.id)).size!==nodes.length)throw new Error('EP roster pagination repeated a member.');
+        const nodes=[...saved.nodes,...r.payload.data.filter(p=>/^[1-9]\d*$/.test(member(p).id)).map(p=>({...nameNode(p),identifier:member(p).id,...Object.fromEntries(['api:country-of-representation','api:political-group'].filter(key=>p[key]!==undefined).map(key=>[key,p[key]]))}))];
+        if(new Set(nodes.map(p=>member(p).id)).size!==nodes.length)throw new Error('EP roster pagination repeated a member.');
         if(!nodes.length)throw new Error('Current MEP roster was empty.');
         // A short page ends the roster; an offset at its boundary is not reliable.
         saved={nodes,offset:saved.offset+rows,...(rows<1000?{listedAt:r.fetchedAt,date:day(this.clock())}:{})};
       }
-      const {nodes,date,listedAt}=saved,completion=listedAt?await this.completeRoster(generation,nodes.map(n=>n.id),date,{read:!page}):null;
-      if(!completion){this.store.taskProgress(task,saved);return;}
-      const {added,departed}=completion;
+      const {nodes,date,listedAt}=saved,completion=listedAt?await this.completeRoster(generation,nodes.map(p=>member(p).id),date,{read:!page,current:true}):null;
+      if(!completion){this.store.taskProgress(task,listedAt?{offset:0,nodes:[],listing:saved}:saved);return;}
+      // A check that resumed late never replaces a newer one.
+      if(Date.parse(this.store.get('rosterCompletion')?.checkedAt)>new Date(listedAt).getTime()){this.store.finishTask(task);return;}
+      const {added,departed}=completion,sitting=[...nodes,...added.map(({node})=>node)];
       for(const {id,node,source} of added) {
         const held=this.store.source(generation,'demographic:roster:'+id)?.work;
         if(!held||held.groupCode!==(node['api:political-group']??null))retainDemographicRecord(this.store,generation,id,{...source,payload:{data:[node]}},{kind:'roster'});
       }
       this.controller.signal.throwIfAborted();
-      this.store.setMembers([...nodes,...added.map(({node})=>member(node))]);
+      this.store.setMembers(sitting.map(member));
       this.store.transaction(()=>{
         this.store.assertWriter();
-        // The HTTP process adds these people to the roster it reads itself.
-        this.store.set('rosterCompletion',{checkedAt:listedAt,date,nodes:added.map(({node})=>node)});
-        recordRosterGap(this.store,{checkedAt:listedAt,date,scope:'current',listed:nodes.length,sitting:nodes.length+added.length,missing:added.map(({id,reason,node})=>({id,reason,name:node.label||''})),departed});
+        // The HTTP process completes the roster it reads itself from these.
+        this.store.set('rosterSitting',sitting);
+        this.store.set('rosterCompletion',{checkedAt:listedAt,date,added:added.map(({id})=>id)});
+        recordRosterGap(this.store,{checkedAt:listedAt,date,scope:'current',listed:nodes.length,sitting:sitting.length,missing:added.map(({id,reason,node})=>({id,reason,name:node.label||''})),departed});
       });
       this.store.finishTask(task);
     } else if(task.kind==='catalog') {
@@ -876,12 +880,14 @@ export class ActivityWorker {
   }
   // The sitting members Parliament left out of a roster it listed for `date`, or
   // null while their records are still being read, one request a step.
-  async completeRoster(generation,listed,date,{read}) {
+  async completeRoster(generation,listed,date,{read,current=false}) {
     if(!inCompletedTerm(date))return {added:[],departed:[],sources:[]};
     this.rosterEvidence??=new RosterEvidence({request:(endpoint,params)=>this.request(endpoint,params),clock:()=>this.clock()});
     const {db}=this.store;
     return completeRoster(this.rosterEvidence,{listed,date,read,
       known:new Set(db.prepare('SELECT id FROM members').all().map(row=>row.id)),
+      // Sitting today says nothing about an earlier date; saved service dates do.
+      served:id=>current||Boolean(this.store.source(generation,'group-history:'+id)?.work.mandates?.some(({start,end})=>start<=date&&(!end||end>=date))),
       groupCodes:new Map((this.store.source(generation,'group-history:catalogue')?.work.organizations||[]).map(body=>[body.id,body.label])),
       prior:id=>{const held=this.store.source(generation,'demographic:roster:'+id)?.work;return held?{name:held.label,groupCode:held.groupCode,country:held.fields?.['api:country-of-representation']?.[0]||null,source:{url:held.url,fetchedAt:held.retrievedAt}}:null;}});
   }

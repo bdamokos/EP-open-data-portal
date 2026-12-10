@@ -49,7 +49,7 @@ test('a delayed amendment retry remains pending after actual core publication an
   const {store,worker,generation,write,advance,clock}=setup(t);
   write(()=>{
     store.enqueue(generation,'core:catalog','catalog',{endpoint:'/plenary-documents',params:{year:2026},offset:750},50);
-    enqueueAmendment(store,generation,'delayed:roster','amendment-roster',{date,offset:1,members:[{id:'1',givenName:'Example',familyName:'Member'}],sources:[],listedAt:stamp},100);
+    enqueueAmendment(store,generation,'delayed:roster','amendment-roster',{date,offset:0,members:[],sources:[],listing:{date,offset:1,members:[{id:'1',givenName:'Example',familyName:'Member'}],sources:[],listedAt:stamp}},100);
     store.db.prepare('UPDATE amendment_jobs SET retry_at=? WHERE generation=?').run(clock()+30_000,generation);
   });
   const calls=[];
@@ -92,7 +92,7 @@ test('post-publication pagination respects the existing request and duration bou
       return {payload:{data:[{identifier:'1',givenName:'Example',familyName:'Member'}]},fetchedAt:stamp};
     };
     await worker.run();
-    assert.equal(calls,1);assert.equal(JSON.parse(job(store,'bounded:roster',generation).body).offset,1);
+    assert.equal(calls,1);assert.equal(JSON.parse(job(store,'bounded:roster',generation).body).listing.offset,1);
     assert.equal(job(store,'bounded:roster',generation).done,0);assert.equal(pending(store),true);assert.equal(store.get('working'),null);
     await worker.run();assert.equal(calls,2);
     if(limit==='duration') {
@@ -147,7 +147,7 @@ test('a retained extension retry adopts the current legacy core generation befor
 test('ordinary dependencies queued after publication are checkpointed before a budget exit and resume after rollback',async t=>{
   const {store,worker,generation,write,advance,clock,publish}=setup(t,{budget:1});
   write(()=>{
-    enqueueAmendment(store,generation,'parent:roster','amendment-roster',{date,offset:1,members:[{id:'1'}],sources:[],listedAt:stamp},100);
+    enqueueAmendment(store,generation,'parent:roster','amendment-roster',{date,offset:0,members:[],sources:[],listing:{date,offset:1,members:[{id:'1'}],sources:[],listedAt:stamp}},100);
   });publish();
   const task=worker.task.bind(worker),dependency='dependency:document';
   worker.task=async current=>{
@@ -189,7 +189,7 @@ test('a full queue reclaims completed records and preserves sitting completion d
   write(()=>{
     enqueueAmendment(store,generation,completedKey,'motion-outcomes',{sittingId:sitting},10);store.finishTask({...job(store,completedKey,generation),amendmentJob:true});
     for(let index=0;index<198;index++){const key='z-completed:'+index;enqueueAmendment(store,generation,key,'amendment-reparse',{sourceKey},10);store.finishTask({...job(store,key,generation),amendmentJob:true});}
-    enqueueAmendment(store,generation,'parent:capacity','amendment-roster',{date,offset:1,members:[{id:'1'}],sources:[],listedAt:stamp},100);
+    enqueueAmendment(store,generation,'parent:capacity','amendment-roster',{date,offset:0,members:[],sources:[],listing:{date,offset:1,members:[{id:'1'}],sources:[],listedAt:stamp}},100);
   });publish();
   const original=worker.task.bind(worker),dependency='capacity:document';
   worker.task=async current=>{await original(current);if(current.key==='parent:capacity'){store.enqueue(generation,dependency,'document',{endpoint:'/plenary-documents/'+target,offset:750},90);store.db.prepare('UPDATE tasks SET attempts=2,retry_at=? WHERE generation=? AND key=?').run(clock()+30_000,generation,dependency);}};
@@ -279,7 +279,7 @@ test('saved optional continuations advance during a working core retry without m
       const key='optional:waiting:'+index;enqueueAmendment(store,generation,key,'amendment-reparse',{sourceKey,offset:index},10);
       store.db.prepare('UPDATE amendment_jobs SET retry_at=? WHERE generation=? AND key=?').run(clock()+60_000,generation,key);
     }
-    enqueueAmendment(store,generation,'optional:finishes','amendment-roster',{date,offset:1,members:[{id:'1'}],sources:[],listedAt:stamp},200);
+    enqueueAmendment(store,generation,'optional:finishes','amendment-roster',{date,offset:0,members:[],sources:[],listing:{date,offset:1,members:[{id:'1'}],sources:[],listedAt:stamp}},200);
     store.putSource(generation,'amendment:continuations','amendment-continuations',{tasks:[],discovery:[{key:optionalKey,kind:'document',endpoint:'/plenary-documents/'+target,priority:100}],completed:[]},stamp);
   });
   const coreBefore=store.db.prepare('SELECT * FROM tasks WHERE generation=? AND key=?').get(generation,coreKey),calls=[];

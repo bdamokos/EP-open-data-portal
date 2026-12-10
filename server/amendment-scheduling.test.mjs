@@ -245,7 +245,7 @@ for(const kind of ['roster','members'])test(kind+' fan-out resumes beyond ten ta
   const {store,worker,generation}=setup(t),ids=Array.from({length:12},(_,index)=>id(index));
   for(const targetId of ids)seedTarget(store,generation,targetId,{listed:kind==='roster',sentinel:true});
   const key='synthetic:'+kind,type=kind==='profile'?'amendment-member':'amendment-'+kind;
-  const body=kind==='profile'?{id:'1',targets:ids}:kind==='roster'?{date,offset:1,members:[member],sources:[],listedAt:stamp}:{offset:1,members:[member]};
+  const body=kind==='profile'?{id:'1',targets:ids}:kind==='roster'?{date,offset:0,members:[],sources:[],listing:{date,offset:1,members:[member],sources:[],listedAt:stamp}}:{offset:1,members:[member]};
   enqueueAmendment(store,generation,key,type,body,114);const calls=[];
   worker.fetchRecord=async(endpoint,params)=>{calls.push([endpoint,params]);return {payload:{data:kind==='profile'?[{identifier:'1',givenName:'Example',familyName:'Member',hasMembership:[{role:'def/ep-roles/MEMBER_PARLIAMENT',memberDuring:{startDate:'2024-07-16'}}]}]:kind==='roster'?[{identifier:member.id}]:[]},fetchedAt:stamp};};
   await worker.task(task(store,generation,key));

@@ -536,19 +536,25 @@ export async function odp(
   return observeSource(entry,priority,signal);
 }
 // The writer completes the roster once a day (roster-completion.mjs). This
-// process reads the roster itself and adds the people the writer found missing.
-let rosterCompletion=()=>null;
+// process reads the roster itself, at another moment, and adds the people who
+// sat at the last check and are missing from its own reading.
+let rosterCompletion=()=>null,rosterSitting=()=>[];
 const completedRosters=new WeakMap();
-export function setRosterCompletion(read){rosterCompletion=read;}
+export function setRosterCompletion(read,readSitting){rosterCompletion=read;rosterSitting=readSitting;}
 function readRosterCompletion(){try {return rosterCompletion()||null;}catch{/* No saved index: the roster stands as supplied. */return null;}}
 async function completedOdp(endpoint,params={},options={}) {
   const record=await odp(endpoint,params,options),completion=endpoint==='/meps/show-current'&&!Number(params.offset)?readRosterCompletion():null;
-  if(!completion?.nodes?.length)return record;
+  if(!completion?.checkedAt)return record;
+  // Without a recent check only the people known to be left out are added, so
+  // that someone who leaves does not stay on an old list.
+  const recent=Date.parse(today())-Date.parse(completion.date)<=86_400_000,key=completion.checkedAt+recent;
   const held=completedRosters.get(record.payload);
-  if(held?.checkedAt===completion.checkedAt)return {...record,payload:held.payload};
-  const listed=new Set(record.payload.data.map(person=>String(person.identifier)));
-  const payload={...record.payload,data:[...record.payload.data,...completion.nodes.filter(person=>!listed.has(String(person.identifier)))]};
-  completedRosters.set(record.payload,{checkedAt:completion.checkedAt,payload});
+  if(held?.key===key)return {...record,payload:held.payload};
+  const listed=new Set(record.payload.data.map(person=>String(person.identifier))),added=new Set(completion.added);
+  let sitting;try {sitting=rosterSitting();}catch {return record;}
+  const missing=sitting.filter(({identifier})=>!listed.has(identifier)&&(recent||added.has(identifier)));
+  const payload=missing.length?{...record.payload,data:[...record.payload.data,...missing]}:record.payload;
+  completedRosters.set(record.payload,{key,payload});
   return {...record,payload};
 }
 export const speakerIdentities=new SpeakerIdentities({request:completedOdp});

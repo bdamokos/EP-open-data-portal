@@ -78,6 +78,11 @@ test('a known member whose record is left out of the answer or gone is kept, wit
   assert.equal(added[2].node['api:country-of-representation'],'MT');assert.deepEqual(departed,[]);
   const single=new RosterEvidence({clock:()=>Date.parse(at),request:async endpoint=>{if(endpoint==='/meps')return upstream([],{termList:['1','7']})(endpoint);throw Object.assign(new Error('Not found'),{status:404});}});
   assert.deepEqual((await complete(single,{listed:['1'],date:today,known:new Set(['7'])})).added.map(({id})=>id),['7']);
+  // A record left out of a batch is asked for on its own before it counts as gone.
+  const calls=[],partial=new RosterEvidence({clock:()=>Date.parse(at),request:async(endpoint,params)=>{const answer=await upstream(calls)(endpoint,params);if(endpoint.includes(',')&&endpoint!=='/meps')answer.payload.data=answer.payload.data.filter(({identifier})=>identifier!=='2');return answer;}});
+  assert.deepEqual((await complete(partial,{listed:['1'],date:today})).added.map(({id})=>id),['2','3','6']);assert.deepEqual(calls.slice(1),['/meps/2,3,4,5,6','/meps/2']);
+  // Sitting today does not place someone on an earlier date.
+  assert.deepEqual((await complete(evidence(),{listed:['1'],date:'2025-01-30',known:new Set(['5']),served:()=>false})).added.map(({id})=>id),['2','3','4','6']);
   // An answer without any of the people asked for is a failed read.
   await assert.rejects(complete(evidence([],{termList:['1','7','9']}),{listed:['1'],date:today}),/records are unavailable/);
 });
@@ -98,6 +103,11 @@ test('a lost mandate row keeps its service dates and group history; a supplied m
   assert.deepEqual(split.periods.map(({start,end})=>({start,end})),[{start:'2024-07-16',end:null}]);
   assert.equal(serviceMemberships(people.get('1')).length,2);
   assert.equal(serviceMemberships(people.get('4')).filter(membership=>membership.basis).length,0);
+  // A mandate that ended is a departure, even when the plain row stays open, and
+  // a later spell without its mandate row is not hidden by the earlier one.
+  const ended=person(7,[mandate(7,'2024-07-16','2026-12-03'),term(7,'2024-07-16')]),again=person(8,[mandate(8,'2024-07-16','2025-01-31'),term(8,'2024-07-16','2025-01-31'),term(8,'2025-02-01',null,'MEMBER','84')]);
+  const spells=value=>serviceMemberships(value).filter(membership=>membership.basis).map(({memberDuring})=>memberDuring);
+  assert.deepEqual(spells(ended),[]);assert.deepEqual(spells(again),[{startDate:'2025-02-01'}]);
   const history=projectGroupHistory(lost,{'org/7018':{groupId:'org/EPP',code:'PPE'}});
   assert.equal(history.coverage,'complete');assert.deepEqual(history.mandates,[{id:'2-f-22',start:'2024-07-16',end:null}]);
   assert.deepEqual(history.groups.map(({code,start,end})=>({code,start,end})),[{code:'PPE',start:'2024-07-16',end:null}]);
@@ -110,12 +120,22 @@ test('the daily roster task saves the completed roster, member details and the g
   for(let step=1;step<=3;step++){assert.equal(store.db.prepare('SELECT COUNT(*) n FROM members').get().n,0);await worker.task(store.nextTask(generation));assert.equal(calls.length,step,'one request a step');}
   assert.equal(store.db.prepare("SELECT done FROM tasks WHERE key='roster'").get().done,1);
   assert.deepEqual(store.db.prepare('SELECT id FROM members ORDER BY id').all().map(member=>member.id),['1','2','3','6']);
-  assert.deepEqual(store.get('rosterCompletion').nodes.map(node=>node.identifier),['2','3','6']);
+  assert.deepEqual(store.get('rosterCompletion').added,['2','3','6']);
+  assert.deepEqual(store.get('rosterSitting').map(node=>[node.identifier,node['api:country-of-representation']]),[['1','FR'],['2','GR'],['3','FR'],['6',undefined]]);
   const saved=store.source(generation,'demographic:roster:2').work;
   assert.equal(saved.groupCode,'PPE');assert.deepEqual(saved.fields['api:country-of-representation'],['GR']);assert.match(saved.url,/\/meps\/2,3,4,5,6/);
   const gap=store.status().rosterGap;
   assert.deepEqual([gap.day,gap.listed,gap.sitting,gap.missing,gap.newlyMissing],[today,1,4,3,3]);
   assert.deepEqual(gap.people[0],{id:'2',name:'Lost ROW',reason:'mandate-row-missing'});
+}));
+test('a check that resumes after a newer one changes nothing, and older workers can restart it',withStore(async(store,generation)=>{
+  store.enqueue(generation,'roster','roster',{offset:0,nodes:[]},200);
+  const worker=new ActivityWorker(store,{fetchRecord:upstream(),clock:()=>Date.parse(at)});
+  await worker.task(store.nextTask(generation));
+  const {offset,nodes,listing}=store.nextTask(generation).body;assert.deepEqual([offset,nodes,listing.offset],[0,[],1]);
+  const newer={checkedAt:'2026-12-11T02:00:00.000Z',date:'2026-12-11',added:[]};
+  store.setMembers([{id:'77'}]);store.set('rosterCompletion',newer);await finish(worker,store,'roster');
+  assert.deepEqual(store.get('rosterCompletion'),newer);assert.deepEqual(store.db.prepare('SELECT id FROM members').all().map(({id})=>id),['77']);
 }));
 test('a roster is not saved when the missing members cannot be checked',withStore(async(store,generation)=>{
   store.setMembers([{id:'1'},{id:'2'}]);store.enqueue(generation,'roster','roster',{offset:0,nodes:[]},200);
@@ -132,9 +152,10 @@ test('the one-time repair re-reads only records read since the defect appeared a
   author('1',[mandate(1,'2024-07-16')],at);author('2',[mandate(2,'2019-07-02','2024-07-15','org/ep-9')],at);author('5',[],'2026-11-20T02:00:00.000Z');
   store.setMembers([{id:'1'}]);
   assert.equal(rosterRepairDue(store),false,'a new index has nothing to repair');store.set('rosterRepairVersion',null);
-  assert.equal(scheduleRosterRepair(store,generation,()=>false),false);assert.equal(rosterRepairDue(store),true,'a full queue leaves the repair due');
+  // A job already past its read would finish on the old answer.
+  enqueueAmendment(store,generation,'amendment:member:2','amendment-member',{id:'2',profileStored:true},107);
   assert.equal(scheduleRosterRepair(store,generation,enqueueAmendment),true);
-  assert.equal(rosterRepairDue(store),false);assert.equal(scheduleRosterRepair(store,generation,enqueueAmendment),false);
+  assert.equal(rosterRepairDue(store),false,'the next pass waits');assert.equal(store.get('rosterRepairVersion'),null);
   const queued=store.db.prepare("SELECT key FROM tasks WHERE generation=? AND kind IN ('roster','outside-roster') UNION ALL SELECT key FROM amendment_jobs WHERE generation=? ORDER BY key").all(generation,generation).map(task=>task.key);
   assert.deepEqual(queued,['amendment:member:2','amendment:roster:2026-12-07','outside:roster:2026-12-02','roster:completion']);
 
@@ -148,6 +169,16 @@ test('the one-time repair re-reads only records read since the defect appeared a
   // Reading the completed roster again is not another observation of the defect.
   store.enqueue(generation,'again','outside-roster',{date:'2026-12-02',offset:0,ids:[],sources:[]});await finish(worker,store,'again');
   assert.equal(store.status().rosterGap.history.length,1);
+
+  // The repair ends once nothing unrepaired is left.
+  const jobs=async()=>{for(;;){const row=store.db.prepare('SELECT * FROM amendment_jobs WHERE done=0 LIMIT 1').get();if(!row)return;await worker.task({...row,body:JSON.parse(row.body),amendmentJob:true});}};
+  const pass=()=>{store.set('rosterRepair',{...store.get('rosterRepair'),nextAt:0});return scheduleRosterRepair(store,generation,enqueueAmendment);};
+  await finish(worker,store,'roster:completion');await jobs();
+  assert.equal(store.source(generation,'amendment:member:2').work.serviceChecked,undefined);
+  assert.equal(pass(),true);await jobs();
+  const author2=store.source(generation,'amendment:member:2').work;assert.equal(author2.serviceChecked,true);assert.equal(author2.hasMembership.at(-1).basis,'term-membership');
+  assert.deepEqual(store.source(generation,'amendment:roster:2026-12-07').work.members.map(({id})=>id),['1','2','3','6']);
+  assert.equal(pass(),false);assert.equal(store.get('rosterRepairVersion'),1);assert.equal(rosterRepairDue(store),false);
 }));
 
 test('the gap history separates people who return to the roster from people who leave',withStore(store=>{

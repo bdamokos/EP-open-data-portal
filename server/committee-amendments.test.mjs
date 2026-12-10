@@ -385,7 +385,7 @@ test('tabling-day roster completion rebuilds the list and retains mandate proof 
   x.store.putSource(x.generation,key,'amendment-list',list,at);rebuildAmendmentTarget(x.worker,x.generation,list.scopeKey);
   assert.equal(amendmentsPage(x.store,{scope:'committee',member:'100'}).total,0);
   const rosterKey='amendment:roster:'+tabling;
-  enqueueAmendment(x.store,x.generation,rosterKey,'amendment-roster',{date:tabling,offset:1,listedAt:at,members:[{id:'100',givenName:'Martin',familyName:'Häusling'}],sources:[{url:'https://data.europarl.europa.eu/api/v2/meps/show-current?mandate-date='+tabling,fetchedAt:at}]},114,true);
+  enqueueAmendment(x.store,x.generation,rosterKey,'amendment-roster',{date:tabling,offset:0,members:[],sources:[],listing:{date:tabling,offset:1,listedAt:at,members:[{id:'100',givenName:'Martin',familyName:'Häusling'}],sources:[{url:'https://data.europarl.europa.eu/api/v2/meps/show-current?mandate-date='+tabling,fetchedAt:at}]}},114,true);
   const row=x.store.db.prepare('SELECT * FROM amendment_jobs WHERE generation=? AND key=?').get(x.generation,rosterKey);
   x.worker.fetchRecord=async endpoint=>{assert.equal(endpoint,'/meps');return {payload:{data:[{identifier:'100'}]},fetchedAt:at};};
   await amendmentTask(x.worker,{...row,body:JSON.parse(row.body),amendmentJob:true});

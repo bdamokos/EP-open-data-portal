@@ -32,28 +32,28 @@ export function serviceMemberships(person) {
   const mandates=memberships.filter(isMandate).map(period).filter(Boolean);
   const merged=[];
   // President and vice-president rows split one term into consecutive periods.
-  for(const row of memberships.filter(isInstitution).flatMap(membership=>{const dates=period(membership);return dates?[{...dates,membership}]:[];}).sort((a,b)=>a.start.localeCompare(b.start))) {
+  for(const row of memberships.filter(isInstitution).flatMap(membership=>{const dates=period(membership);return dates?[{...dates,membership}]:[];})
+    .filter(row=>!mandates.some(mandate=>(!mandate.end||mandate.end>=row.start)&&(!row.end||mandate.start<=row.end))).sort((a,b)=>a.start.localeCompare(b.start))) {
     const prior=merged.at(-1);
     if(prior&&(!prior.end||row.start<=nextDay(prior.end)))prior.end=!prior.end||!row.end?null:prior.end>row.end?prior.end:row.end;
     else merged.push(row);
   }
-  const lost=merged.filter(row=>!mandates.some(mandate=>(!mandate.end||mandate.end>=row.start)&&(!row.end||mandate.start<=row.end)));
-  return [...memberships,...lost.map(({membership,start,end})=>({
+  return [...memberships,...merged.map(({membership,start,end})=>({
     id:membership.id,identifier:membership.identifier,organization:PARLIAMENT,role:MANDATE,basis:'term-membership',
     memberDuring:{startDate:start,...(end?{endDate:end}:{})},
   }))];
 }
 
-const nameNode=person=>Object.fromEntries(['id','type','identifier','label','familyName','givenName','sortLabel','officialFamilyName','officialGivenName'].filter(key=>person[key]!==undefined).map(key=>[key,person[key]]));
+// The fields of a roster entry that a full record also has.
+export const nameNode=person=>Object.fromEntries(['id','type','identifier','label','familyName','givenName','sortLabel','officialFamilyName','officialGivenName'].filter(key=>person[key]!==undefined).map(key=>[key,person[key]]));
 // Only the fields a roster entry needs; full records would hold megabytes.
 function compactRecord(person,source) {
   const memberships=array(person.hasMembership).filter(Boolean);
-  const rows=kind=>memberships.filter(kind).map(period).filter(Boolean);
   const represented=memberships.filter(membership=>reference(membership.role)===MANDATE&&membership.represents&&period(membership))
     .sort((a,b)=>period(b).start.localeCompare(period(a).start)).map(membership=>reference(array(membership.represents)[0]).split('/').at(-1));
   return {
     node:nameNode(person),
-    mandates:rows(isMandate),institution:rows(isInstitution),
+    service:serviceMemberships(person).filter(isMandate).flatMap(membership=>{const dates=period(membership);return dates?[{...dates,lost:Boolean(membership.basis)}]:[];}),
     termRows:memberships.filter(membership=>reference(membership.organization)===PARLIAMENT).length,
     groups:memberships.filter(membership=>reference(membership.membershipClassification)===GROUP).flatMap(membership=>{const dates=period(membership);return dates?[{...dates,org:reference(membership.organization)}]:[];}),
     country:represented.map(id=>ISO2.get(id)).find(Boolean)||null,source,
@@ -64,7 +64,7 @@ function compactRecord(person,source) {
 // hours, so the dated rosters of one run share the same requests.
 export class RosterEvidence {
   constructor({request,clock=Date.now}) {this.request=request;this.clock=clock;this.reset();}
-  reset() {this.readAt=null;this.term=new Map();this.termSources=[];this.records=new Map();}
+  reset() {this.readAt=null;this.term=new Map();this.termSources=[];this.records=new Map();this.omitted=new Set();}
   // Everyone missing from the roster once each of them has been read, else null.
   // Spends at most one request a call, like every step of a writer task.
   async absent(listed,known,{read=true}={}) {
@@ -84,14 +84,19 @@ export class RosterEvidence {
     const unread=absent.filter(id=>!this.records.has(id));
     if(unread.length&&!read)return null;
     if(unread.length) {
-      const ids=unread.slice(0,BATCH);
-      // Unknown IDs are left out of a batch, but one on its own is a 404.
-      const record=await this.request('/meps/'+ids.join(',')).catch(error=>{if(ids.length===1&&error.status===404)return {payload:{data:[]}};throw error;});
+      // A batch silently leaves out records it cannot supply, so each of those
+      // is asked for on its own, where an unknown ID is a 404.
+      const batch=unread.filter(id=>!this.omitted.has(id)).slice(0,BATCH),ids=batch.length?batch:unread.slice(0,1);
+      const record=await this.request('/meps/'+ids.join(',')).catch(error=>{if(ids.length===1&&(error.status===404||error.code==='missing_person'))return {payload:{data:[]}};throw error;});
       const people=new Map(record.payload.data.map(person=>[personId(person),person])),source={url:record.url,fetchedAt:record.fetchedAt};
       if(ids.length>1&&!people.size)throw new Error('MEP records are unavailable.');
-      for(const id of ids)this.records.set(id,people.has(id)?compactRecord(people.get(id),source):null);
+      for(const id of ids) {
+        if(people.has(id))this.records.set(id,compactRecord(people.get(id),source));
+        else if(ids.length>1)this.omitted.add(id);
+        else this.records.set(id,null);
+      }
     }
-    return unread.length>BATCH?null:absent;
+    return absent.every(id=>this.records.has(id))?absent:null;
   }
 }
 
@@ -100,19 +105,19 @@ function unreadable(evidence,id,before) {
   const listed=evidence.term.get(id)||(before?.source?{node:{id:'person/'+id,type:'Person',identifier:id,label:before.name||undefined},source:before.source}:{});
   return {...listed,groups:[],country:null};
 }
-// `known` holds the last known sitting members. They matter only for someone
-// whose record cannot be read or has no row for the term at all: nothing shows
-// that they left.
+// `known` holds the last known sitting members, and `served` says whether one of
+// them sat on the date. That matters only for someone whose record cannot be
+// read or has no row for the term at all: nothing shows that they left.
 // Null means that more has to be read first.
-export async function completeRoster(evidence,{listed,date,known=new Set(),groupCodes=new Map(),prior=()=>null,read=true}) {
+export async function completeRoster(evidence,{listed,date,known=new Set(),served=()=>true,groupCodes=new Map(),prior=()=>null,read=true}) {
   const absent=await evidence.absent(new Set(listed),known,{read});
   if(!absent)return null;
   const added=[],departed=[],sources=new Map(evidence.termSources.map(source=>[source.url,source]));
   for(const id of absent) {
     const record=evidence.records.get(id);
-    const reason=record?.mandates.some(row=>covers(row,date))?'mandate-not-listed':
-      record?.institution.some(row=>covers(row,date))?'mandate-row-missing':
-      !known.has(id)?null:!record?'record-unavailable':!record.termRows?'no-term-rows':null;
+    const service=record?.service.filter(row=>covers(row,date))||[];
+    const reason=service.length?service.some(row=>!row.lost)?'mandate-not-listed':'mandate-row-missing':
+      !known.has(id)||!served(id)?null:!record?'record-unavailable':!record.termRows?'no-term-rows':null;
     if(!reason) {if(record)departed.push(id);continue;}
     const before=prior(id),{node,source,groups,country:represented}=record||unreadable(evidence,id,before);
     if(!node)continue;
@@ -126,29 +131,36 @@ export async function completeRoster(evidence,{listed,date,known=new Set(),group
 }
 
 // Saved dated rosters and author records were read once and kept, so the ones
-// read since the defect appeared are read again, one time.
-const REPAIR_VERSION=1,DEFECT_FIRST_READ='2026-12-01';
-export const rosterRepairDue=store=>store.get('rosterRepairVersion')!==REPAIR_VERSION;
+// read since the defect appeared are read again, one time. Jobs already under
+// way may finish on what they had read before, and a full queue may refuse some:
+// the repair repeats until nothing is left, or until it has had a day.
+const REPAIR_VERSION=1,DEFECT_FIRST_READ='2026-12-01',REPAIR_INTERVAL=30*60_000,REPAIR_PASSES=48;
+const repairOpen=store=>store.get('rosterRepairVersion')!==REPAIR_VERSION;
+export const rosterRepairDue=store=>repairOpen(store)&&(store.get('rosterRepair')?.nextAt||0)<=store.clock();
 // An index without a generation has nothing saved to repair.
 export function prepareRosterRepair(store) {
-  if(rosterRepairDue(store)&&!store.get('active')&&!store.get('working'))store.set('rosterRepairVersion',REPAIR_VERSION);
+  if(repairOpen(store)&&!store.get('active')&&!store.get('working'))store.set('rosterRepairVersion',REPAIR_VERSION);
 }
 export function scheduleRosterRepair(store,generation,enqueueAmendment) {
   if(!generation||!rosterRepairDue(store))return false;
   return store.transaction(()=>{
     store.assertWriter();
-    // A full queue leaves the repair due; what it already re-read is not repeated.
-    let queued=true;
-    const enqueue=(...job)=>{queued=enqueueAmendment(store,generation,...job,true,{deferOnCapacity:true})!==false&&queued;};
-    const saved=(kind,from,to)=>store.db.prepare('SELECT key,body FROM sources WHERE generation=? AND key>=? AND key<? AND kind=? AND fetched_at>=?').all(generation,from,to,kind,DEFECT_FIRST_READ).map(row=>({key:row.key,work:JSON.parse(row.body)}));
-    if(store.get('rosterFetchedAt')&&!store.get('rosterCompletion'))store.enqueue(generation,'roster:completion','roster',{offset:0,nodes:[]},110,true);
+    const jobs=[],saved=(kind,from,to)=>store.db.prepare('SELECT key,body FROM sources WHERE generation=? AND key>=? AND key<? AND kind=? AND fetched_at>=?').all(generation,from,to,kind,DEFECT_FIRST_READ).map(row=>({key:row.key,work:JSON.parse(row.body)}));
+    if(store.get('rosterFetchedAt')&&!store.get('rosterCompletion'))jobs.push(()=>store.enqueue(generation,'roster:completion','roster',{offset:0,nodes:[]},110,true));
     for(const {key,work} of saved('outside-roster','outside:roster:','outside:roster;'))
-      if(!work.completion&&work.basis!=='member-mandates'&&inCompletedTerm(work.date))store.enqueue(generation,key,'outside-roster',{date:work.date,offset:0,ids:[],sources:[]},110,true);
+      if(!work.completion&&work.basis!=='member-mandates'&&inCompletedTerm(work.date))jobs.push(()=>store.enqueue(generation,key,'outside-roster',{date:work.date,offset:0,ids:[],sources:[]},110,true));
     for(const {key,work} of saved('amendment-roster','amendment:roster:','amendment:roster;'))
-      if(!work.completion&&inCompletedTerm(work.date))enqueue(key,'amendment-roster',{date:work.date,offset:0,members:[],sources:[]},114);
+      if(!work.completion&&inCompletedTerm(work.date))jobs.push(()=>enqueueAmendment(store,generation,key,'amendment-roster',{date:work.date,offset:0,members:[],sources:[]},114,true,{deferOnCapacity:true}));
     for(const {key,work} of saved('amendment-member','amendment:member:','amendment:member;'))
-      if(!array(work.hasMembership).some(isMandate))enqueue(key,'amendment-member',{id:work.id},107);
-    if(queued)store.set('rosterRepairVersion',REPAIR_VERSION);
-    return queued;
+      if(!work.serviceChecked&&!array(work.hasMembership).some(isMandate))jobs.push(()=>enqueueAmendment(store,generation,key,'amendment-member',{id:work.id},107,true,{deferOnCapacity:true}));
+    const passes=(store.get('rosterRepair')?.passes||0)+1;
+    if(!jobs.length||passes>REPAIR_PASSES) {
+      if(jobs.length)console.warn('[roster-repair]',jobs.length+' saved records could not be read again.');
+      store.set('rosterRepairVersion',REPAIR_VERSION);
+      return false;
+    }
+    for(const job of jobs)job();
+    store.set('rosterRepair',{passes,nextAt:store.clock()+REPAIR_INTERVAL});
+    return true;
   });
 }

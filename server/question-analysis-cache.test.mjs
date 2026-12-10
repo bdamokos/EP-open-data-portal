@@ -126,7 +126,7 @@ for(const assembled of [false,true])test('in-flight roster completion preserves 
     if(endpoint!=='/meps')throw Object.assign(new Error('Not found'),{status:404});
     return {payload:{data:[{identifier:'99'}]},fetchedAt:new Date(store.clock()).toISOString()};
   }});
-  store.enqueue(working,'roster','roster',{offset:1,nodes:[{id:'99',name:'Replacement member'}],date:'2026-10-20',listedAt:new Date(store.clock()).toISOString()},110);
+  store.enqueue(working,'roster','roster',{offset:0,nodes:[],listing:{offset:1,nodes:[{identifier:'99',label:'Replacement member'}],date:'2026-10-20',listedAt:new Date(store.clock()).toISOString()}},110);
   // The term list, then the record of the member who is no longer listed.
   await worker.task(store.nextTask(working));await worker.task(store.nextTask(working));
   const nextRoster=store.get('rosterFetchedAt');assert.notEqual(nextRoster,originalRoster);

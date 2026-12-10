@@ -78,7 +78,7 @@ const interventions=new SpeechInterventions();
 let stopWriters=()=>Promise.resolve();let stopQuietWarmups=()=>{};let stopBodyWarmup=()=>{};let stopMonitoring=()=>{};let stopPlenaryWarmup=()=>{};let insightService,pressMentions;
 // One owner per official-source cache directory, shared by insights and reading-time references.
 // An index without a roster check yet still has one coming.
-setRosterCompletion(()=>activityIndex().store.get('rosterCompletion')||{});
+setRosterCompletion(()=>activityIndex().store.get('rosterCompletion')||{},()=>activityIndex().store.get('rosterSitting')||[]);
 let officialContext;
 function official() {
   if(!officialContext){const sources=getSharedOfficialContextSources(),catalog=new EurovocCatalog(sources);officialContext={sources,catalog,procedures:new ProcedureContext(sources,catalog),progress:new ProcedureProgress(sources),references:new LegalReferences(sources)};}

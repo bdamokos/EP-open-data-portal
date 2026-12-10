@@ -111,7 +111,9 @@ test('people the writer found missing from the roster are current members, witho
   const out=await run(t,`
     const {setRosterCompletion,speakerIdentities}=await import(${moduleUrl});
     const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Brussels',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
-    let completion=null;setRosterCompletion(()=>completion);
+    let completion=null;setRosterCompletion(()=>completion,()=>sitting);
+    // 124760 was on the roster the writer read, and 256960 was not added by it.
+    const sitting=[{...roster[0],id:'person/256810'},roster[1]];
     globalThis.fetch=async url=>{
       calls.push(String(url));const endpoint=new URL(url).pathname;
       if(endpoint.endsWith('/meps/show-current'))return reply(roster.slice(1));
@@ -121,7 +123,7 @@ test('people the writer found missing from the roster are current members, witho
     const before={directory:await odpDirectory(),profile:await odpProfile('256810')};
     completion={};const unchecked=await odpDirectory();
     // One person is back on the roster already: they must not appear twice.
-    completion={checkedAt:new Date().toISOString(),date:'2026-01-01',nodes:[{...roster[0],id:'person/256810'},roster[1]]};
+    completion={checkedAt:new Date().toISOString(),date:'2026-01-01',added:['256810']};
     const held=await odpDirectory();
     // A refresh starts after a minute and serves the held directory meanwhile.
     const now=Date.now;let minutes=0;Date.now=()=>now()+minutes*61_000;

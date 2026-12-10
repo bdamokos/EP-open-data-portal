@@ -21,7 +21,7 @@ function writeObservation(store,generation,key,kind,observation,at) {
 }
 export function retainDemographicRecord(store,generation,id,record,{kind='profile'}={}) {
   const person=record.payload?.data?.find(node=>demographicPerson(node,id));
-  if(!person)throw Error('Missing exact demographic person.');
+  if(!person)throw Object.assign(Error('Missing exact demographic person.'),{code:'missing_person'});
   const observation=demographicObservation(person,{id,url:record.url,retrievedAt:record.fetchedAt,kind});
   store.transaction(()=>{
     const prior=store.source(generation,`demographic:${kind}:${id}`)?.work;

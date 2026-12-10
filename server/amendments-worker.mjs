@@ -991,7 +991,8 @@ export async function amendmentTask(worker,task) {
     if(parserUpgrade)store.db.prepare("UPDATE amendment_jobs SET retry_at=MIN(retry_at,?) WHERE generation=? AND kind='amendment-parser-upgrade' AND done=0").run(worker.clock(),generation);
   } else if(task.kind==='amendment-roster') {
     // Older workers saved a short first page before asking for the next one.
-    let saved=body.offset>0&&body.members.length<1000&&!body.listedAt?{...body,offset:0,members:[],sources:[]}:body;
+    // The finished listing stays apart from their cursor, so they can restart.
+    let saved=body.listing||(body.offset>0&&body.members.length<1000?{...body,offset:0,members:[],sources:[]}:body);
     const page=!saved.listedAt;
     if(page) {
       const record=await worker.request('/meps/show-current',{'mandate-date':body.date,limit:1000,offset:saved.offset});
@@ -1003,7 +1004,7 @@ export async function amendmentTask(worker,task) {
       saved={...saved,members:[...saved.members,...listed],offset:saved.offset+listed.length,sources:[...saved.sources,{url:record.url,fetchedAt:record.fetchedAt}],...(listed.length<1000?{listedAt:record.fetchedAt}:{})};
     }
     const completion=saved.listedAt?await worker.completeRoster(generation,saved.members.map(member=>member.id),body.date,{read:!page}):null;
-    if(!completion){store.taskProgress(task,saved);return;}
+    if(!completion){store.taskProgress(task,saved.listedAt?{...body,offset:0,members:[],sources:[],listing:saved}:saved);return;}
     const {added,departed,sources}=completion,members=[...saved.members,...added.map(({id,node})=>({id,...memberNameFields(node),name:node.label || ''}))];
     worker.recordDatedRosterGap(store.source(generation,rosterKey(body.date)),members.map(member=>member.id),{date:body.date,added,departed,names:new Map(members.map(member=>[member.id,member.name]))});
     store.putSource(generation,rosterKey(body.date),'amendment-roster',{nameVersion:AMENDMENT_AUTHOR_NAMES_VERSION,date:body.date,members,sources:[...saved.sources,...sources],completion:{added:added.map(({id,reason})=>({id,reason}))}},saved.listedAt);
@@ -1024,7 +1025,7 @@ export async function amendmentTask(worker,task) {
     if(!body.profileStored) {
       const record=await worker.request('/meps/'+body.id),person=record.payload.data.find(person=>String(person.identifier || tail(person.id))===body.id);
       if(!person)throw new Error('Amendment author profile is unavailable.');
-      const member={id:body.id,nameVersion:AMENDMENT_AUTHOR_NAMES_VERSION,...memberNameFields(person),hasMembership:serviceMemberships(person).filter(membership=>tail(membership.role)==='MEMBER_PARLIAMENT'),sourceUrl:record.url,fetchedAt:record.fetchedAt};
+      const member={id:body.id,nameVersion:AMENDMENT_AUTHOR_NAMES_VERSION,...memberNameFields(person),hasMembership:serviceMemberships(person).filter(membership=>tail(membership.role)==='MEMBER_PARLIAMENT'),serviceChecked:true,sourceUrl:record.url,fetchedAt:record.fetchedAt};
       store.putSource(generation,'amendment:member:'+body.id,'amendment-member',member,record.fetchedAt);
       store.taskProgress(task,{...body,profileStored:true});
     }
