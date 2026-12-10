@@ -89,7 +89,8 @@ export function apiCachePolicy(request, url, payload, {now = Date.now()} = {}) {
   if (url.pathname === '/api/directory' && (payload?.index?.complete !== true || payload?.committeeDetails?.complete === false)) return noStore;
   // Memberships are rare and dated, but each reply marks them current for one Brussels day.
   // Expire a minute after the next midnight, when the server recomputes them.
-  if (url.pathname === '/api/directory') return publicPolicy(untilNextBrusselsDay(now));
+  // Until the day's roster check has run, people may still be missing from it.
+  if (url.pathname === '/api/directory') return publicPolicy(payload.directoryCache?.awaitingRosterCheck ? 15 * 60 : untilNextBrusselsDay(now));
   // Held dates change at Brussels midnight. Only a complete, current calendar
   // is kept, and only until a minute after that midnight.
   if (url.pathname === '/api/vote-periods') {

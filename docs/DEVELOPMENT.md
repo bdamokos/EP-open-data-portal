@@ -139,6 +139,7 @@ Keep the app stopped until each command finishes; after an interruption, rerun i
 | `[request-slow]` | An API request that took 1 s or more: route (no query), status, elapsed time, main-thread CPU and memory change |
 | `[sqlite-slow]` | A main-thread SQLite statement that took 250 ms or more |
 | `[sqlite-profile]` | Only with `SQLITE_PROFILE_MINUTES` (1–60): per thread and window, the statements that read the most bytes and took the most time. Reads are kernel read calls, page-cache hits included, so they show statements that miss SQLite's cache |
+| `[roster-gap]` | A check of Parliament’s member roster: people listed, people sitting and how many sitting members were missing |
 | `[background-slow]` | A writer loop or task that took 250 ms or more (some 5 s); `threadReadMiB` is everything its thread read meanwhile |
 | `[generation-begin]` | A finished rotation: time and MiB read per step |
 | `[base-source-backfill]` | Progress of the optional base-document collection |

@@ -106,3 +106,37 @@ test('duplicate roster identifiers are ambiguous and a mismatched person respons
   assert.equal(out.profile.currentAffiliation.status,'unavailable');
   assert.equal(out.error,'mep_not_found');
 });
+
+test('people the writer found missing from the roster are current members, without another request',async t=>{
+  const out=await run(t,`
+    const {setRosterCompletion,speakerIdentities}=await import(${moduleUrl});
+    const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Brussels',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+    let completion=null;setRosterCompletion(()=>completion);
+    globalThis.fetch=async url=>{
+      calls.push(String(url));const endpoint=new URL(url).pathname;
+      if(endpoint.endsWith('/meps/show-current'))return reply(roster.slice(1));
+      if(endpoint.endsWith('/corporate-bodies/show-current'))return reply([]);
+      return reply([person(endpoint.split('/').at(-1))]);
+    };
+    const before={directory:await odpDirectory(),profile:await odpProfile('256810')};
+    // One person is back on the roster already: they must not appear twice.
+    completion={checkedAt:new Date().toISOString(),date:'2026-01-01',nodes:[{...roster[0],id:'person/256810'},roster[1]]};
+    const held=await odpDirectory();
+    // A refresh starts after a minute and serves the held directory meanwhile.
+    const now=Date.now;let minutes=0;Date.now=()=>now()+minutes*61_000;
+    const refreshed=async()=>{minutes++;await odpDirectory();await new Promise(resolve=>setTimeout(resolve,100));return odpDirectory();};
+    const waiting=await refreshed();
+    completion={...completion,checkedAt:new Date(now()+1).toISOString(),date:today};
+    const after={directory:await refreshed(),profile:await odpProfile('256810'),names:await speakerIdentities.enrich([{id:'256810',name:''}],today)};
+    console.log(JSON.stringify({before,held,waiting,after,calls}));process.exit(0);
+  `);
+  const ids=directory=>directory.members.map(member=>member.id).sort();
+  assert.deepEqual(ids(out.before.directory),[124760,197410,256960]);assert.equal(out.before.profile.currentAffiliation.status,'not-current');
+  assert.equal(out.before.directory.directoryCache.awaitingRosterCheck,false);
+  assert.equal(out.held.directoryCache.awaitingRosterCheck,true);
+  assert.deepEqual(ids(out.waiting),[124760,197410,256810,256960]);assert.equal(out.waiting.directoryCache.awaitingRosterCheck,true);
+  assert.equal(out.after.directory.directoryCache.awaitingRosterCheck,false);
+  assert.deepEqual([out.after.profile.countryCode,out.after.profile.groupCode,out.after.profile.currentAffiliation.status],['FI','PPE','matched']);
+  assert.equal(out.after.names[0].name,'Same Name');
+  assert.equal(out.calls.filter(url=>url.includes('/meps/show-current')).length,1);
+});

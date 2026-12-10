@@ -54,6 +54,7 @@ test('directory membership progress is never stored while completed snapshots la
   assert.equal(seconds(policy('/api/directory', {index: {complete: true, loaded: 719, total: 719, failed: 0, error: null}})), 36060);
   assert.equal(seconds(policy('/api/directory', {index: {complete: true, loaded: 0, total: 0, failed: 0, error: null}})), 36060);
   assert.equal(policy('/api/directory', {index: {complete: true}}).cacheControl, 'public, max-age=0');
+  assert.equal(seconds(policy('/api/directory', {index: {complete: true}, directoryCache: {awaitingRosterCheck: true}})), 900, 'people may still be missing from the roster');
   assert.deepEqual(policy('/api/directory', {index:{complete:true},committeeDetails:{complete:false,loaded:0,total:26,failed:0,error:null}}), {cacheControl:'no-store',cdnCacheControl:'no-store'});
 });
 

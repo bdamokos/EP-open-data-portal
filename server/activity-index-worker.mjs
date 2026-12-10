@@ -28,6 +28,8 @@ import {prepareCommitteeList,scheduleCommitteeDiscovery,prepareCommitteeAmendmen
 import {retainDemographicRecord,retainDemographicAttempt,retainRosterAttempt,demographicPerson} from './demographic-metadata.mjs';
 import {cataloguePage,acquisitionMode,observeSource,finishAvailabilityWrite} from './availability-history.mjs';
 import {groupHistoryTask,scheduleGroupHistory} from './group-history.mjs';
+import {RosterEvidence,completeRoster,inCompletedTerm,rosterRepairDue,scheduleRosterRepair} from './roster-completion.mjs';
+import {recordRosterGap} from './roster-gap-log.mjs';
 import {groupHistoryRepairDue,scheduleGroupHistoryRepair} from './group-history-repair.mjs';
 import {runHistoryReadiness,publishMissingHistory} from './history-readiness.mjs';
 import {membershipTask,scheduleMembership} from './following-membership.mjs';
@@ -41,7 +43,7 @@ import { performance } from 'node:perf_hooks';
 import { ODP_BASE, boundedUpstream, backoffUpstream, observedOdpFetch } from './odp.mjs';
 import { amendmentTask, rebuildAmendmentTarget, scheduleAmendments, scheduleSittingOutcomes, prepareAmendments, amendmentParserUpgradeDue, prepareAmendmentParserUpgrade, parseSavedSplits, refreshSittingTargets, failAmendmentTask, amendmentDownloads } from './amendments-worker.mjs';
 import { projectAmendmentDecisions, projectAmendmentSplits, AMENDMENT_SITTING_PROJECTION_VERSION } from './amendments.mjs';
-import { amendmentReadVersion, nextAmendmentTask, amendmentGeneration, amendmentsCopy, amendmentCompletionMarker, invalidateAmendmentLinks } from './amendments-store.mjs';
+import { enqueueAmendment, amendmentReadVersion, nextAmendmentTask, amendmentGeneration, amendmentsCopy, amendmentCompletionMarker, invalidateAmendmentLinks } from './amendments-store.mjs';
 import {amendmentBodyGcPending,collectAmendmentBodies} from './amendment-storage.mjs';
 import {collectSourceBodies,sourceBodyGcPending,sourceStorage} from './source-storage.mjs';
 const bodyGcPending=db=>amendmentBodyGcPending(db)||sourceBodyGcPending(db);
@@ -201,7 +203,7 @@ export class ActivityWorker {
     if(declaredDebateRecoveryDue(this.store,generation))return true;
     if((gapRecoveryDue(this.store,generation,this.clock())||mutableRecoveryDue(this.store,generation,this.clock())||this.recoveryMode==='backfill'&&amendmentDocumentRouteVerificationPending(this.store,generation)))return true;
     if(followupAdmissionRepairDue(this.store,generation,{restart:this.followupStartupRepair}))return true;
-    if(amendmentParserUpgradeDue(this.store,generation)||committeePreparationDue(this.store,generation))return true;
+    if(amendmentParserUpgradeDue(this.store,generation)||committeePreparationDue(this.store,generation)||generation&&rosterRepairDue(this.store))return true;
     if(cycle&&(!cycle.initialized||!cycle.reportJoinsReady||!cycle.procedureTitlesQueued||!cycle.procedureTypesQueued||
       cycle.motionOutcomesDay!==day(this.clock())||day(Date.parse(cycle.startedAt))!==day(this.clock())&&cycle.catchupDay!==day(this.clock())||
       !this.store.db.prepare('SELECT 1 FROM tasks INDEXED BY task_pending_due WHERE generation=? AND (done IN (-1,0) OR done IS NULL) LIMIT 1').get(generation)))return true;
@@ -350,12 +352,29 @@ export class ActivityWorker {
     } else if(task.kind.startsWith('outside-')) {
       await this.outsideTask(task);
     } else if(task.kind==='roster') {
-      const r=await this.request('/meps/show-current',{limit:1000,offset:body.offset});
-      const nodes=r.payload.data.flatMap(p=>{const id=String(p.identifier || tail(p.id));return /^[1-9]\d*$/.test(id)?[{id,name:p.label || [p.givenName,p.familyName].filter(Boolean).join(' '),nameVariants:personNameVariants(p)}]:[];});
-      if(nodes.length) {
-        const prior=new Set(body.nodes.map(n=>n.id));if(nodes.some(n=>prior.has(n.id)))throw new Error('EP roster pagination repeated a member.');
-        this.store.taskProgress(task,{nodes:[...body.nodes,...nodes],offset:body.offset+r.payload.data.length});
-      } else {if(!body.nodes.length)throw new Error('Current MEP roster was empty.');this.store.setMembers(body.nodes);this.store.finishTask(task);}
+      // Older workers saved a short first page before asking for the next one.
+      const saved=body.offset>0&&body.nodes.length<1000?{offset:0,nodes:[]}:body;
+      const r=await this.request('/meps/show-current',{limit:1000,offset:saved.offset});
+      const member=p=>({id:String(p.identifier || tail(p.id)),name:p.label || [p.givenName,p.familyName].filter(Boolean).join(' '),nameVariants:personNameVariants(p)});
+      const nodes=[...saved.nodes,...r.payload.data.map(member).filter(n=>/^[1-9]\d*$/.test(n.id))];
+      if(new Set(nodes.map(n=>n.id)).size!==nodes.length)throw new Error('EP roster pagination repeated a member.');
+      // A short page ends the roster; an offset at its boundary is not reliable.
+      if(r.payload.data.length===1000){this.store.taskProgress(task,{nodes,offset:saved.offset+1000});return;}
+      if(!nodes.length)throw new Error('Current MEP roster was empty.');
+      const date=day(this.clock()),{added,departed}=await this.completeRoster(generation,nodes.map(n=>n.id),date);
+      for(const {id,node,source} of added) {
+        const held=this.store.source(generation,'demographic:roster:'+id)?.work;
+        if(!held||held.groupCode!==(node['api:political-group']??null))retainDemographicRecord(this.store,generation,id,{...source,payload:{data:[node]}},{kind:'roster'});
+      }
+      this.controller.signal.throwIfAborted();
+      this.store.setMembers([...nodes,...added.map(({node})=>member(node))]);
+      this.store.transaction(()=>{
+        this.store.assertWriter();
+        // The HTTP process adds these people to the roster it reads itself.
+        this.store.set('rosterCompletion',{checkedAt:r.fetchedAt,date,nodes:added.map(({node})=>node)});
+        recordRosterGap(this.store,{checkedAt:r.fetchedAt,date,scope:'current',listed:nodes.length,sitting:nodes.length+added.length,missing:added.map(({id,reason,node})=>({id,reason,name:node.label||''})),departed});
+      });
+      this.store.finishTask(task);
     } else if(task.kind==='catalog') {
       const r=await this.request(body.endpoint,{...body.params,limit:250,offset:body.offset});
       const nodes=r.payload.data;
@@ -644,7 +663,9 @@ export class ActivityWorker {
         return;
       }
       if(!members.length)throw new Error('Dated MEP roster is unavailable.');
-      this.store.putSource(generation,'outside:roster:'+body.date,'outside-roster',{date:body.date,ids:members,sources},r.fetchedAt);
+      const {added,departed,sources:evidence}=await this.completeRoster(generation,members,body.date),complete=[...members,...added.map(({id})=>id)];
+      this.recordDatedRosterGap(this.store.source(generation,task.key),complete,{date:body.date,added,departed});
+      this.store.putSource(generation,'outside:roster:'+body.date,'outside-roster',{date:body.date,ids:complete,sources:[...sources,...evidence],completion:{added:added.map(({id,reason})=>({id,reason}))}},r.fetchedAt);
       this.classifyRetainedOutside(generation,body.date);
     } else if(task.kind==='outside-detail') {
       const endpoint='/speeches/'+body.id;
@@ -848,6 +869,23 @@ export class ActivityWorker {
     this.store.enqueue(cycle.generation,'catchup:'+today+':speeches','speeches',{endpoint:'/speeches',params:{'parliamentary-term':10,'activity-type':'PLENARY_DEBATE_SPEECH,PLENARY_DEBATE_WRITTEN_STATEMENT','sort-by':'sitting-date:desc,numbering:desc','sitting-date':start,'sitting-date-end':today},offset:0},100);
     this.store.updateCycle({catchupDay:today});return true;
   }
+  // Adds the sitting members Parliament left out of a roster it listed for `date`.
+  async completeRoster(generation,listed,date) {
+    if(!inCompletedTerm(date))return {added:[],departed:[],sources:[]};
+    this.rosterEvidence??=new RosterEvidence({request:(endpoint,params)=>this.request(endpoint,params),clock:()=>this.clock()});
+    const {db}=this.store;
+    return completeRoster(this.rosterEvidence,{listed,date,
+      known:new Set(db.prepare('SELECT id FROM members').all().map(row=>row.id)),
+      groupCodes:new Map((this.store.source(generation,'group-history:catalogue')?.work.organizations||[]).map(body=>[body.id,body.label])),
+      prior:id=>{const held=this.store.source(generation,'demographic:roster:'+id)?.work;return held?{groupCode:held.groupCode,country:held.fields?.['api:country-of-representation']?.[0]||null}:null;}});
+  }
+  // A dated roster read again shows whom the saved one had left out, and when.
+  recordDatedRosterGap(previous,ids,{date,departed,added,names=new Map()}) {
+    if(!previous||previous.work.completion)return;
+    const held=new Set(previous.work.ids||previous.work.members?.map(member=>member.id)),reasons=new Map(added.map(({id,reason})=>[id,reason])),labels=new Map(added.map(({id,node})=>[id,node.label]));
+    const missing=ids.filter(id=>!held.has(id)).map(id=>({id,name:labels.get(id)||names.get(id)||'',reason:reasons.get(id)||null}));
+    this.store.transaction(()=>{this.store.assertWriter();recordRosterGap(this.store,{checkedAt:previous.fetchedAt,date,scope:'dated',listed:held.size,sitting:ids.length,missing,departed});});
+  }
   finalize(generation) {
     return this.generationExecutor?this.generationExecutor('publish',{generation,signal:this.controller.signal}):this.store.finalize(generation);
   }
@@ -1014,6 +1052,7 @@ export class ActivityWorker {
       if(cycle)scheduleGroupHistoryRepair(this.store,generation);
       prepareAmendmentParserUpgrade(this,generation);
       prepareCommitteeAmendments(this,generation);
+      scheduleRosterRepair(this.store,generation,enqueueAmendment);
       for(const row of this.store.db.prepare('SELECT sitting_id FROM sitting_refresh WHERE generation=? AND next_check<=? ORDER BY next_check,sitting_id LIMIT 100').all(generation,this.clock())) {
         const delay=this.clock()<Date.parse(sittingConfirmationDay(row.sitting_id))?6*60*60_000:7*DAY;
         const gap=this.store.db.prepare("SELECT * FROM refresh_gaps WHERE generation=? AND sitting_id=? AND kind='motion-outcomes' ORDER BY retry_at LIMIT 1").get(generation,row.sitting_id);
