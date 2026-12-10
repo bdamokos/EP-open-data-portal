@@ -35,6 +35,11 @@ const upstream=(calls=[],{list=[1],termList=[...people.keys()]}={})=>async(endpo
   const data=endpoint==='/meps/show-current'?list.map(listed):endpoint==='/meps'?termList.map(id=>({identifier:id})):endpoint.slice(6).split(',').map(id=>people.get(id)).filter(Boolean);
   return {url:'https://data.europarl.europa.eu/api/v2'+endpoint,fetchedAt:at,payload:{data}};
 };
+// One call spends at most one request, so a check takes several.
+async function complete(records,options) {for(;;){const result=await completeRoster(records,options);if(result)return result;}}
+async function finish(worker,store,key) {
+  for(;;){const row=store.db.prepare('SELECT * FROM tasks WHERE key=?').get(key);if(row.done===1)return;await worker.task({...row,body:JSON.parse(row.body)});}
+}
 const evidence=(calls,options)=>new RosterEvidence({request:upstream(calls,options),clock:()=>Date.parse(at)});
 function withStore(fn) {return async()=>{
   const dir=mkdtempSync(path.join(os.tmpdir(),'roster-completion-')),store=new ActivityStore(dir,{clock:()=>Date.parse(at)});
@@ -42,7 +47,7 @@ function withStore(fn) {return async()=>{
 };}
 
 test('a sitting member missing from the roster is added from any open term membership; people who left are not',async()=>{
-  const calls=[],result=await completeRoster(evidence(calls),{listed:['1'],date:today,groupCodes:new Map([['org/7018','PPE']])});
+  const calls=[],result=await complete(evidence(calls),{listed:['1'],date:today,groupCodes:new Map([['org/7018','PPE']])});
   assert.deepEqual(result.added.map(({id,reason})=>[id,reason]),[['2','mandate-row-missing'],['3','mandate-not-listed'],['6','mandate-row-missing']]);
   assert.deepEqual(result.departed,['4','5']);
   assert.deepEqual(calls,['/meps','/meps/2,3,4,5,6']);
@@ -54,25 +59,25 @@ test('a sitting member missing from the roster is added from any open term membe
 });
 test('each roster is completed for its own date and shares the same evidence',async()=>{
   const calls=[],shared=evidence(calls);
-  assert.deepEqual((await completeRoster(shared,{listed:['1'],date:'2026-12-03'})).added.map(({id})=>id),['2','3','4','6']);
-  assert.deepEqual((await completeRoster(shared,{listed:['1'],date:'2026-12-04'})).added.map(({id})=>id),['2','3','6']);
+  assert.deepEqual((await complete(shared,{listed:['1'],date:'2026-12-03'})).added.map(({id})=>id),['2','3','4','6']);
+  assert.deepEqual((await complete(shared,{listed:['1'],date:'2026-12-04'})).added.map(({id})=>id),['2','3','6']);
   assert.equal(calls.length,2);
 });
 test('a known member whose term rows have all vanished stays until an end date appears',async()=>{
-  const result=await completeRoster(evidence(),{listed:['1'],date:today,known:new Set(['4','5'])});
+  const result=await complete(evidence(),{listed:['1'],date:today,known:new Set(['4','5'])});
   assert.deepEqual(result.added.filter(({id})=>['4','5'].includes(id)).map(({id,reason})=>[id,reason]),[['5','no-term-rows']]);
 });
 test('known members remain candidates when the term list loses them too',async()=>{
-  const result=await completeRoster(evidence([],{termList:['1','4']}),{listed:['1'],date:today,known:new Set(['1','2'])});
+  const result=await complete(evidence([],{termList:['1','4']}),{listed:['1'],date:today,known:new Set(['1','2'])});
   assert.deepEqual(result.added.map(({id})=>id),['2']);
 });
 test('the last listed country and group stand in when the record cannot supply them',async()=>{
   const prior=id=>id==='6'?{country:'MT',groupCode:'Renew'}:null;
-  const {added}=await completeRoster(evidence(),{listed:['1'],date:today,prior}),node=added.find(({id})=>id==='6').node;
+  const {added}=await complete(evidence(),{listed:['1'],date:today,prior}),node=added.find(({id})=>id==='6').node;
   assert.equal(node['api:country-of-representation'],'MT');assert.equal(node['api:political-group'],'Renew');
 });
 test('an unreadable or empty term list never counts as a complete roster',async()=>{
-  await assert.rejects(completeRoster(evidence([],{termList:[]}),{listed:['1'],date:today}),/Term MEP list is unavailable/);
+  await assert.rejects(complete(evidence([],{termList:[]}),{listed:['1'],date:today}),/Term MEP list is unavailable/);
 });
 
 test('a lost mandate row keeps its service dates and group history; a supplied mandate is left alone',()=>{
@@ -92,7 +97,8 @@ test('the daily roster task saves the completed roster, member details and the g
   store.enqueue(generation,'roster','roster',{offset:0,nodes:[]},200);
   store.putSource(generation,'group-history:catalogue','group-catalogue',{organizations:[{id:'org/7018',label:'PPE'}]},at);
   const calls=[],worker=new ActivityWorker(store,{fetchRecord:upstream(calls),clock:()=>Date.parse(at)});
-  await worker.task(store.nextTask(generation));
+  for(let step=1;step<=3;step++){assert.equal(store.db.prepare('SELECT COUNT(*) n FROM members').get().n,0);await worker.task(store.nextTask(generation));assert.equal(calls.length,step,'one request a step');}
+  assert.equal(store.db.prepare("SELECT done FROM tasks WHERE key='roster'").get().done,1);
   assert.deepEqual(store.db.prepare('SELECT id FROM members ORDER BY id').all().map(member=>member.id),['1','2','3','6']);
   assert.deepEqual(store.get('rosterCompletion').nodes.map(node=>node.identifier),['2','3','6']);
   const saved=store.source(generation,'demographic:roster:2').work;
@@ -100,12 +106,11 @@ test('the daily roster task saves the completed roster, member details and the g
   const gap=store.status().rosterGap;
   assert.deepEqual([gap.day,gap.listed,gap.sitting,gap.missing,gap.newlyMissing],[today,1,4,3,3]);
   assert.deepEqual(gap.people[0],{id:'2',name:'Lost ROW',reason:'mandate-row-missing'});
-  assert.equal(calls.length,3);
 }));
 test('a roster is not saved when the missing members cannot be checked',withStore(async(store,generation)=>{
   store.setMembers([{id:'1'},{id:'2'}]);store.enqueue(generation,'roster','roster',{offset:0,nodes:[]},200);
   const read=upstream(),worker=new ActivityWorker(store,{clock:()=>Date.parse(at),fetchRecord:async(endpoint,params)=>{if(endpoint!=='/meps/show-current')throw new Error('offline');return read(endpoint,params);}});
-  await assert.rejects(worker.task(store.nextTask(generation)),/offline/);
+  await worker.task(store.nextTask(generation));await assert.rejects(worker.task(store.nextTask(generation)),/offline/);
   assert.equal(store.db.prepare('SELECT COUNT(*) n FROM members').get().n,2);assert.equal(store.status().rosterGap,null);
 }));
 
@@ -116,20 +121,22 @@ test('the one-time repair re-reads only records read since the defect appeared a
   const author=(id,memberships,read)=>store.putSource(generation,'amendment:member:'+id,'amendment-member',{id,hasMembership:memberships},read);
   author('1',[mandate(1,'2024-07-16')],at);author('2',[mandate(2,'2019-07-02','2024-07-15','org/ep-9')],at);author('5',[],'2026-11-20T02:00:00.000Z');
   store.setMembers([{id:'1'}]);
+  assert.equal(rosterRepairDue(store),false,'a new index has nothing to repair');store.set('rosterRepairVersion',null);
   assert.equal(scheduleRosterRepair(store,generation,enqueueAmendment),true);
   assert.equal(rosterRepairDue(store),false);assert.equal(scheduleRosterRepair(store,generation,enqueueAmendment),false);
   const queued=store.db.prepare("SELECT key FROM tasks WHERE generation=? AND kind IN ('roster','outside-roster') UNION ALL SELECT key FROM amendment_jobs WHERE generation=? ORDER BY key").all(generation,generation).map(task=>task.key);
   assert.deepEqual(queued,['amendment:member:2','amendment:roster:2026-12-07','outside:roster:2026-12-02','roster:completion']);
 
-  const worker=new ActivityWorker(store,{fetchRecord:upstream(),clock:()=>Date.parse(at)}),read=key=>store.db.prepare('SELECT * FROM tasks WHERE key=?').get(key);
-  const task=read('outside:roster:2026-12-02');await worker.outsideTask({...task,body:JSON.parse(task.body)});
+  const worker=new ActivityWorker(store,{fetchRecord:upstream(),clock:()=>Date.parse(at)});
+  await finish(worker,store,'outside:roster:2026-12-02');
   const repaired=store.source(generation,'outside:roster:2026-12-02').work;
   assert.deepEqual(repaired.ids,['1','2','3','4','6']);assert.equal(repaired.completion.added.length,4);
   const gap=store.status().rosterGap;
   assert.deepEqual([gap.day,gap.rosterDate,gap.listed,gap.sitting],['2026-12-03','2026-12-02',3,5]);
   assert.deepEqual(gap.people.map(({id})=>id),['2','6']);
   // Reading the completed roster again is not another observation of the defect.
-  await worker.outsideTask({...task,body:JSON.parse(task.body)});assert.equal(store.status().rosterGap.history.length,1);
+  store.enqueue(generation,'again','outside-roster',{date:'2026-12-02',offset:0,ids:[],sources:[]});await finish(worker,store,'again');
+  assert.equal(store.status().rosterGap.history.length,1);
 }));
 
 test('the gap history separates people who return to the roster from people who leave',withStore(store=>{

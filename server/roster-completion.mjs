@@ -57,39 +57,47 @@ function compactRecord(person,source) {
   };
 }
 
-// Reads the term list and the records of people missing from a roster. Kept for
-// a few hours, so the dated rosters of one run share the same requests.
+// The term list and the records of people missing from a roster. Kept for a few
+// hours, so the dated rosters of one run share the same requests.
 export class RosterEvidence {
   constructor({request,clock=Date.now}) {this.request=request;this.clock=clock;this.reset();}
   reset() {this.readAt=null;this.term=new Set();this.termSources=[];this.records=new Map();}
-  async load(listed,known) {
-    if(this.readAt===null||this.clock()-this.readAt>=EVIDENCE_TTL) {
-      this.reset();
-      for(let offset=0;;offset+=PAGE) {
-        const record=await this.request('/meps',{'parliamentary-term':TERM,limit:PAGE,offset}),rows=record.payload.data;
-        for(const person of rows){const id=personId(person);if(!/^[1-9]\d*$/.test(id))throw new Error('Term MEP list contains an invalid identity.');this.term.add(id);}
-        this.termSources.push({url:record.url,fetchedAt:record.fetchedAt});
-        if(rows.length<PAGE)break;
-      }
-      if(!this.term.size){this.reset();throw new Error('Term MEP list is unavailable.');}
-      this.readAt=this.clock();
+  // Everyone missing from the roster once each of them has been read, else null.
+  // Spends at most one request a call, like every step of a writer task.
+  async absent(listed,known,{read=true}={}) {
+    if(this.readAt!==null&&this.clock()-this.readAt>=EVIDENCE_TTL)this.reset();
+    if(this.readAt===null) {
+      if(!read)return null;
+      const record=await this.request('/meps',{'parliamentary-term':TERM,limit:PAGE,offset:this.termSources.length*PAGE}),ids=record.payload.data.map(personId);
+      if(ids.some(id=>!/^[1-9]\d*$/.test(id)))throw new Error('Term MEP list contains an invalid identity.');
+      for(const id of ids)this.term.add(id);
+      if(!this.term.size)throw new Error('Term MEP list is unavailable.');
+      this.termSources.push({url:record.url,fetchedAt:record.fetchedAt});
+      if(ids.length===PAGE)return null;
+      this.readAt=this.clock();read=false;
     }
     // Known members stay candidates if the term list ever loses people as well.
     const absent=[...new Set([...this.term,...known])].filter(id=>!listed.has(id)).sort((a,b)=>Number(a)-Number(b));
     const unread=absent.filter(id=>!this.records.has(id));
-    for(let i=0;i<unread.length;i+=BATCH) {
-      const ids=unread.slice(i,i+BATCH),record=await this.request('/meps/'+ids.join(','));
+    if(unread.length&&!read)return null;
+    if(unread.length) {
+      const ids=unread.slice(0,BATCH);
+      // Unknown IDs are left out of a batch, but one on its own is a 404.
+      const record=await this.request('/meps/'+ids.join(',')).catch(error=>{if(ids.length===1&&error.status===404)return {payload:{data:[]}};throw error;});
       const people=new Map(record.payload.data.map(person=>[personId(person),person])),source={url:record.url,fetchedAt:record.fetchedAt};
       for(const id of ids)this.records.set(id,people.has(id)?compactRecord(people.get(id),source):null);
     }
-    return absent;
+    return unread.length>BATCH?null:absent;
   }
 }
 
 // `known` holds the last known sitting members. They matter only for someone
 // whose record has no row for the term at all: nothing shows that they left.
-export async function completeRoster(evidence,{listed,date,known=new Set(),groupCodes=new Map(),prior=()=>null}) {
-  const ids=new Set(listed),absent=await evidence.load(ids,known),added=[],departed=[],sources=new Map(evidence.termSources.map(source=>[source.url,source]));
+// Null means that more has to be read first.
+export async function completeRoster(evidence,{listed,date,known=new Set(),groupCodes=new Map(),prior=()=>null,read=true}) {
+  const absent=await evidence.absent(new Set(listed),known,{read});
+  if(!absent)return null;
+  const added=[],departed=[],sources=new Map(evidence.termSources.map(source=>[source.url,source]));
   for(const id of absent) {
     const record=evidence.records.get(id);
     const reason=record?.mandates.some(row=>covers(row,date))?'mandate-not-listed':
@@ -109,6 +117,10 @@ export async function completeRoster(evidence,{listed,date,known=new Set(),group
 // read since the defect appeared are read again, one time.
 const REPAIR_VERSION=1,DEFECT_FIRST_READ='2026-12-01';
 export const rosterRepairDue=store=>store.get('rosterRepairVersion')!==REPAIR_VERSION;
+// An index without a generation has nothing saved to repair.
+export function prepareRosterRepair(store) {
+  if(rosterRepairDue(store)&&!store.get('active')&&!store.get('working'))store.set('rosterRepairVersion',REPAIR_VERSION);
+}
 export function scheduleRosterRepair(store,generation,enqueueAmendment) {
   if(!generation||!rosterRepairDue(store))return false;
   return store.transaction(()=>{

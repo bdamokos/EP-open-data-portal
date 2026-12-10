@@ -122,9 +122,13 @@ for(const assembled of [false,true])test('in-flight roster completion preserves 
   const reader=assembled?createInsights(store,settings):new QuestionInsights(store,settings);
   const read=()=>assembled?reader.query('questions',new URLSearchParams('days=90')):reader.query(insightQuery(new URLSearchParams('days=90'),{now:now()}));
   const originalRoster=store.get('rosterFetchedAt'),first=read();await started;store.clock=()=>now()+1000;
-  const worker=new ActivityWorker(store,{clock:store.clock,fetchRecord:async()=>({payload:{data:[]},fetchedAt:new Date(store.clock()).toISOString()})});
-  store.enqueue(working,'roster','roster',{offset:1,nodes:[{id:'99',name:'Replacement member'}]},110);
-  await worker.task(store.nextTask(working));
+  const worker=new ActivityWorker(store,{clock:store.clock,fetchRecord:async endpoint=>{
+    if(endpoint!=='/meps')throw Object.assign(new Error('Not found'),{status:404});
+    return {payload:{data:[{identifier:'99'}]},fetchedAt:new Date(store.clock()).toISOString()};
+  }});
+  store.enqueue(working,'roster','roster',{offset:1,nodes:[{id:'99',name:'Replacement member'}],date:'2026-10-20',listedAt:new Date(store.clock()).toISOString()},110);
+  // The term list, then the record of the member who is no longer listed.
+  await worker.task(store.nextTask(working));await worker.task(store.nextTask(working));
   const nextRoster=store.get('rosterFetchedAt');assert.notEqual(nextRoster,originalRoster);
   store.db.prepare("INSERT INTO refresh_gaps(generation,key,kind,body) VALUES (?,'feed:/parliamentary-questions','feed',?)").run(generation,JSON.stringify({endpoint:'/parliamentary-questions',start:'2026-10-15',end:'2026-10-20'}));
   store.set('availabilityRevision',(store.get('availabilityRevision')||0)+1);release();

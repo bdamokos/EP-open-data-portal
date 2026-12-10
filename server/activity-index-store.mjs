@@ -41,6 +41,7 @@ import {speechSourceGapSchema} from './speech-source-gaps.mjs';
 import {beginGenerationInBatches,discardGenerationBegin} from './generation-begin.mjs';
 import {preparePlacementLog} from './placement-log-store.mjs';
 import {prepareRosterGapLog,rosterGapStatus} from './roster-gap-log.mjs';
+import {prepareRosterRepair} from './roster-completion.mjs';
 
 // Defaults gate both normal construction and writer acquisition. The explicit
 // exceptions preserve preparations historically allowed during normal acquire().
@@ -223,6 +224,7 @@ export class ActivityStore {
       if(gatesBefore&&(initialized||gatesBefore!==schemaGateState(this)))discardGenerationBegin(this);
       preparePlacementLog(this);
       prepareRosterGapLog(this);
+      prepareRosterRepair(this);
       refresh();
       return true;
     });

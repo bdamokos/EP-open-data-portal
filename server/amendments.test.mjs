@@ -469,10 +469,10 @@ test('voting aliases from the exact linked sitting resolve authors on their earl
 test('dated roster pagination keeps its cursor and publishes identities only after a valid terminating page',async t=>{
   const {store,worker,generation}=setup(t);
   seedTarget(store,generation,[amendment(1,{authors:['Bruno Gonçalves']})]);
-  const offsets=[];
+  const calls=[];
   worker.fetchRecord=async(endpoint,params)=>{
+    calls.push(endpoint);if(endpoint==='/meps')return {fetchedAt,payload:{data:[{identifier:'101'}]}};
     assert.equal(endpoint,'/meps/show-current');assert.equal(params['mandate-date'],tabled);
-    offsets.push(params.offset);
     return {fetchedAt,payload:{data:params.offset?[]:[{identifier:'101',givenName:'Bruno',familyName:'Gonçalves'}]}};
   };
   enqueueAmendment(store,generation,'roster','amendment-roster',{date:tabled,offset:0,members:[],sources:[]});
@@ -480,7 +480,7 @@ test('dated roster pagination keeps its cursor and publishes identities only aft
   assert.equal(store.source(generation,'amendment:roster:'+tabled),undefined);
   assert.equal(nextAmendmentTask(store,generation).body.offset,1);
   await worker.task(nextAmendmentTask(store,generation));
-  assert.deepEqual(offsets,[0,1]);
+  assert.deepEqual(calls,['/meps/show-current','/meps']);
   assert.equal(nextAmendmentTask(store,generation),null);
   const saved=store.source(generation,'amendment:roster:'+tabled);
   assert.equal(saved.work.members[0].id,'101');assert.equal(saved.work.sources.length,2);
@@ -1722,9 +1722,10 @@ test('finishing a dated roster rebuilds the target that retains its older propos
   store.putSource(generation,'amendment:roster:'+freshDate,'amendment-roster',{members:[{id:'102',givenName:'Alex',familyName:'Common'}],sources:[{url:'https://data.europarl.europa.eu/api/v2/meps/show-current?mandate-date='+freshDate,fetchedAt:earlier}]},earlier);
   rebuildAmendmentTarget(worker,generation,targetId);
   assert.equal(amendmentsPage(store,{document:targetId}).items[0].authors[0].personId,null);
-  const offsets=[];
+  const calls=[];
   worker.fetchRecord=async(endpoint,params)=>{
-    assert.equal(endpoint,'/meps/show-current');assert.equal(params['mandate-date'],tabled);offsets.push(params.offset);
+    calls.push(endpoint);if(endpoint==='/meps')return {fetchedAt,payload:{data:[{identifier:'101'}]}};
+    assert.equal(endpoint,'/meps/show-current');assert.equal(params['mandate-date'],tabled);
     return {fetchedAt,payload:{data:params.offset?[]:[{identifier:'101',givenName:'Alex',familyName:'Common'}]}};
   };
   enqueueAmendment(store,generation,'retained-proposer-roster','amendment-roster',{date:tabled,offset:0,members:[],sources:[]},114);
@@ -1732,7 +1733,7 @@ test('finishing a dated roster rebuilds the target that retains its older propos
   assert.equal(store.source(generation,'amendment:roster:'+tabled),undefined);
   assert.equal(amendmentsPage(store,{document:targetId}).items[0].authors[0].personId,null);
   await worker.task(nextAmendmentTask(store,generation));
-  assert.deepEqual(offsets,[0,1]);
+  assert.deepEqual(calls,['/meps/show-current','/meps']);
   const [item]=amendmentsPage(store,{document:targetId}).items;
   assert.equal(item.authors[0].personId,'101');assert.equal(item.proposerDate,tabled);assert.equal(item.proposerDateBasis,'individual-amendment-document');assert.deepEqual(item.proposerSource,oldSource);
   assert.equal(item.documentDate,freshDate);assert.equal(item.listDocumentDate,freshDate);assert.equal(item.proposerRetained,true);
