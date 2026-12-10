@@ -119,6 +119,7 @@ test('people the writer found missing from the roster are current members, witho
       return reply([person(endpoint.split('/').at(-1))]);
     };
     const before={directory:await odpDirectory(),profile:await odpProfile('256810')};
+    completion={};const unchecked=await odpDirectory();
     // One person is back on the roster already: they must not appear twice.
     completion={checkedAt:new Date().toISOString(),date:'2026-01-01',nodes:[{...roster[0],id:'person/256810'},roster[1]]};
     const held=await odpDirectory();
@@ -128,11 +129,12 @@ test('people the writer found missing from the roster are current members, witho
     const waiting=await refreshed();
     completion={...completion,checkedAt:new Date(now()+1).toISOString(),date:today};
     const after={directory:await refreshed(),profile:await odpProfile('256810'),names:await speakerIdentities.enrich([{id:'256810',name:''}],today)};
-    console.log(JSON.stringify({before,held,waiting,after,calls}));process.exit(0);
+    console.log(JSON.stringify({before,unchecked,held,waiting,after,calls}));process.exit(0);
   `);
   const ids=directory=>directory.members.map(member=>member.id).sort();
   assert.deepEqual(ids(out.before.directory),[124760,197410,256960]);assert.equal(out.before.profile.currentAffiliation.status,'not-current');
   assert.equal(out.before.directory.directoryCache.awaitingRosterCheck,false);
+  assert.equal(out.unchecked.directoryCache.awaitingRosterCheck,true,'the first check is still to come');
   assert.equal(out.held.directoryCache.awaitingRosterCheck,true);
   assert.deepEqual(ids(out.waiting),[124760,197410,256810,256960]);assert.equal(out.waiting.directoryCache.awaitingRosterCheck,true);
   assert.equal(out.after.directory.directoryCache.awaitingRosterCheck,false);

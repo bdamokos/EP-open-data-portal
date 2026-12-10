@@ -32,7 +32,7 @@ const people=new Map([
 ].map(value=>[value.identifier,value]));
 const upstream=(calls=[],{list=[1],termList=[...people.keys()]}={})=>async(endpoint,params={})=>{
   calls.push(endpoint+(params['mandate-date']?'@'+params['mandate-date']:''));
-  const data=endpoint==='/meps/show-current'?list.map(listed):endpoint==='/meps'?termList.map(id=>({identifier:id})):endpoint.slice(6).split(',').map(id=>people.get(id)).filter(Boolean);
+  const data=endpoint==='/meps/show-current'?list.map(listed):endpoint==='/meps'?termList.map(id=>({identifier:id,label:'Term '+id})):endpoint.slice(6).split(',').map(id=>people.get(id)).filter(Boolean);
   return {url:'https://data.europarl.europa.eu/api/v2'+endpoint,fetchedAt:at,payload:{data}};
 };
 // One call spends at most one request, so a check takes several.
@@ -70,6 +70,16 @@ test('a known member whose term rows have all vanished stays until an end date a
 test('known members remain candidates when the term list loses them too',async()=>{
   const result=await complete(evidence([],{termList:['1','4']}),{listed:['1'],date:today,known:new Set(['1','2'])});
   assert.deepEqual(result.added.map(({id})=>id),['2']);
+});
+test('a known member whose record is left out of the answer or gone is kept, with the last known details',async()=>{
+  const prior=id=>id==='8'?{name:'Off LIST',country:'MT',groupCode:'S&D',source:{url:'https://example.test/roster',fetchedAt:at}}:null;
+  const {added,departed}=await complete(evidence([],{termList:['1','2','7','9']}),{listed:['1'],date:today,known:new Set(['1','2','7','8']),prior});
+  assert.deepEqual(added.map(({id,reason,node})=>[id,reason,node.label]),[['2','mandate-row-missing','Lost ROW'],['7','record-unavailable','Term 7'],['8','record-unavailable','Off LIST']]);
+  assert.equal(added[2].node['api:country-of-representation'],'MT');assert.deepEqual(departed,[]);
+  const single=new RosterEvidence({clock:()=>Date.parse(at),request:async endpoint=>{if(endpoint==='/meps')return upstream([],{termList:['1','7']})(endpoint);throw Object.assign(new Error('Not found'),{status:404});}});
+  assert.deepEqual((await complete(single,{listed:['1'],date:today,known:new Set(['7'])})).added.map(({id})=>id),['7']);
+  // An answer without any of the people asked for is a failed read.
+  await assert.rejects(complete(evidence([],{termList:['1','7','9']}),{listed:['1'],date:today}),/records are unavailable/);
 });
 test('the last listed country and group stand in when the record cannot supply them',async()=>{
   const prior=id=>id==='6'?{country:'MT',groupCode:'Renew'}:null;
@@ -122,6 +132,7 @@ test('the one-time repair re-reads only records read since the defect appeared a
   author('1',[mandate(1,'2024-07-16')],at);author('2',[mandate(2,'2019-07-02','2024-07-15','org/ep-9')],at);author('5',[],'2026-11-20T02:00:00.000Z');
   store.setMembers([{id:'1'}]);
   assert.equal(rosterRepairDue(store),false,'a new index has nothing to repair');store.set('rosterRepairVersion',null);
+  assert.equal(scheduleRosterRepair(store,generation,()=>false),false);assert.equal(rosterRepairDue(store),true,'a full queue leaves the repair due');
   assert.equal(scheduleRosterRepair(store,generation,enqueueAmendment),true);
   assert.equal(rosterRepairDue(store),false);assert.equal(scheduleRosterRepair(store,generation,enqueueAmendment),false);
   const queued=store.db.prepare("SELECT key FROM tasks WHERE generation=? AND kind IN ('roster','outside-roster') UNION ALL SELECT key FROM amendment_jobs WHERE generation=? ORDER BY key").all(generation,generation).map(task=>task.key);

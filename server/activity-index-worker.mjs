@@ -883,7 +883,7 @@ export class ActivityWorker {
     return completeRoster(this.rosterEvidence,{listed,date,read,
       known:new Set(db.prepare('SELECT id FROM members').all().map(row=>row.id)),
       groupCodes:new Map((this.store.source(generation,'group-history:catalogue')?.work.organizations||[]).map(body=>[body.id,body.label])),
-      prior:id=>{const held=this.store.source(generation,'demographic:roster:'+id)?.work;return held?{groupCode:held.groupCode,country:held.fields?.['api:country-of-representation']?.[0]||null}:null;}});
+      prior:id=>{const held=this.store.source(generation,'demographic:roster:'+id)?.work;return held?{name:held.label,groupCode:held.groupCode,country:held.fields?.['api:country-of-representation']?.[0]||null,source:{url:held.url,fetchedAt:held.retrievedAt}}:null;}});
   }
   // A dated roster read again shows whom the saved one had left out, and when.
   recordDatedRosterGap(previous,ids,{date,departed,added,names=new Map()}) {
