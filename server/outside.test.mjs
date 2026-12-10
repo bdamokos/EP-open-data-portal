@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {ActivityStore} from './activity-index-store.mjs';
 import {ActivityWorker} from './activity-index-worker.mjs';
+import {withTermList} from './test-support/term-list.mjs';
 import {outsideSpeech,outsideAgenda,outsidePerson,outsideCapacity} from './outside-model.mjs';
 import {recordOutside,outsideDirectory,outsideSpeaker,outsideQuery,outsideCoverage,initializeOutsideAgendaUpgrade,outsideAgendaUpgradeDue} from './outside-store.mjs';
 
@@ -223,11 +224,11 @@ test('a short dated roster completes without requesting its repeated boundary me
   store.putSource(generation,'/speeches/'+speech.id,'speech',{id:speech.id,outside:speech},row.retrievedAt);
   recordOutside(store,generation,speech);
   const calls=[];
-  const worker=new ActivityWorker(store,{fetchRecord:async(endpoint,params)=>{
+  const worker=new ActivityWorker(store,{fetchRecord:withTermList(async(endpoint,params)=>{
     calls.push(params);assert.equal(endpoint,'/meps/show-current');assert.equal(params.offset,0);
     return {payload:{data:members.map(identifier=>({identifier}))},fetchedAt:saved.fetchedAt};
-  }});
-  await worker.task(store.nextTask(generation));
+  })});
+  await worker.task(store.nextTask(generation));await worker.task(store.nextTask(generation));
   assert.equal(calls.length,1);
   assert.deepEqual(store.source(generation,'outside:roster:'+speech.date).work.ids,members);
   assert.equal(outsideSpeaker(store,'227855',{language:'en'}).contributions[0].id,speech.id);
@@ -237,13 +238,13 @@ test('legacy short-page cursors restart with fresh roster evidence instead of ac
   const retained={...project(fixture.contributions[0]),id:'MTG-PL-2025-11-12-OTH-123',date:'2025-11-12',participants:['123'],headers:[]};
   store.putSource(generation,'/speeches/'+retained.id,'speech',{id:retained.id,outside:retained},saved.fetchedAt);
   store.enqueue(generation,'roster-test','outside-roster',{date:'2025-11-12',offset:718,ids:['123'],sources:[saved]},102);
-  const worker=new ActivityWorker(store,{fetchRecord:async(endpoint,params)=>{
+  const worker=new ActivityWorker(store,{fetchRecord:withTermList(async(endpoint,params)=>{
     assert.equal(params.offset,0);
     return {payload:{data:[{identifier:'456'}]},fetchedAt:'2026-11-02T18:00:00Z'};
-  }});
-  await worker.task(store.nextTask(generation));
+  })});
+  await worker.task(store.nextTask(generation));await worker.task(store.nextTask(generation));
   const roster=store.source(generation,'outside:roster:2025-11-12').work;
-  assert.deepEqual(roster.ids,['456']);assert.equal(roster.sources.length,1);
+  assert.deepEqual(roster.ids,['456']);assert.equal(roster.sources.length,2);
   assert.match(roster.sources[0].url,/offset=0/);assert.equal(roster.sources[0].fetchedAt,'2026-11-02T18:00:00Z');
   assert.deepEqual(store.db.prepare('SELECT person FROM outside_contributions WHERE generation=? AND speech=?').all(generation,retained.id).map(row=>row.person),['123']);
 }));
@@ -364,12 +365,13 @@ test('a term first-day roster keeps the gap when a speaker record fails',withSto
 }));
 test('a full dated-roster page remains pending until a short final page',withStore(async(store,generation)=>{
   store.enqueue(generation,'roster-test','outside-roster',{date:'2025-03-11',offset:0,ids:[],sources:[]},102);
-  const worker=new ActivityWorker(store,{fetchRecord:async(endpoint,params)=>({payload:{data:(params.offset===0?Array.from({length:1000},(_,i)=>i+1):[1001]).map(identifier=>({identifier}))},fetchedAt:saved.fetchedAt})});
-  await worker.task(store.nextTask(generation));
-  assert.equal(store.source(generation,'outside:roster:2025-03-11'),undefined);
-  await worker.task(store.nextTask(generation));
+  const worker=new ActivityWorker(store,{fetchRecord:withTermList(async(endpoint,params)=>({payload:{data:(params.offset===0?Array.from({length:1000},(_,i)=>i+1):[1001]).map(identifier=>({identifier}))},fetchedAt:saved.fetchedAt}))});
+  for(let step=0;step<3;step++) {
+    assert.equal(store.source(generation,'outside:roster:2025-03-11'),undefined);
+    await worker.task(store.nextTask(generation));
+  }
   const roster=store.source(generation,'outside:roster:2025-03-11').work;
-  assert.equal(roster.ids.length,1001);assert.equal(roster.sources.length,2);
+  assert.equal(roster.ids.length,1001);assert.equal(roster.sources.length,3);
 }));
 for(const data of [[{identifier:'123'},{identifier:'123'}],[{identifier:'invalid'}]])test('invalid or duplicate dated-roster identities cannot publish '+JSON.stringify(data),withStore(async(store,generation)=>{
   store.enqueue(generation,'roster-test','outside-roster',{date:'2025-03-11',offset:0,ids:[],sources:[]},102);

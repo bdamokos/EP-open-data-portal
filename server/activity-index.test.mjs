@@ -122,7 +122,7 @@ test('document feeds are identifier inputs, not arbitrary outgoing URLs or HTML 
 });
 test('background job is request-bounded, resumable, and separate from cache reads',async()=> {
   const dir=temp(),s=new ActivityStore(dir,{clock:instant});let calls=0;
-  const fetchRecord=async(ep,params)=>{calls++;assert.equal(ep,'/meps/show-current');return {payload:{data:params.offset===0?[{id:'person/257043',label:'MEP'}]:[]},fetchedAt};};
+  const fetchRecord=async(ep,params)=>{calls++;assert.equal(ep,calls===1?'/meps/show-current':'/meps');return {payload:{data:params.offset===0?[{id:'person/257043',label:'MEP'}]:[]},fetchedAt};};
   try {const worker=new ActivityWorker(s,{clock:instant,fetchRecord,budget:1});await worker.run();assert.equal(calls,1);assert.equal(s.get('working').initialized,true);
     await worker.run();assert.equal(calls,2);assert.equal(s.status().currentMeps,1);const before=calls;s.page('257043');assert.equal(calls,before);
   } finally{s.close();rmSync(dir,{recursive:true,force:true});}

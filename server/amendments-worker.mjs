@@ -18,6 +18,7 @@ import { AMENDMENTS_VERSION, AMENDMENT_SITTING_PROJECTION_VERSION, AMENDMENT_OUT
 import { amendmentDependenciesReady, recordSplitResults, saveAmendmentRows, enqueueAmendment, amendmentParserUpgradeKey as parserUpgradeKey, amendmentParserSourceRevisionKey, nextParserUpgradeListSql } from './amendments-store.mjs';
 import {reconcileAmendmentDocumentGap} from './document-route-recovery.mjs';
 import {notePlacementLists} from './placement-log-store.mjs';
+import {serviceMemberships} from './roster-completion.mjs';
 import {sanitizeFreshDocument} from './document-detail-routing.mjs';
 import { motionSourceKey } from './motion-outcomes.mjs';
 import { runAmendmentWorkSlice } from './amendment-work-slices.mjs';
@@ -989,15 +990,24 @@ export async function amendmentTask(worker,task) {
     // A capacity-deferred parser walk can admit the next list now.
     if(parserUpgrade)store.db.prepare("UPDATE amendment_jobs SET retry_at=MIN(retry_at,?) WHERE generation=? AND kind='amendment-parser-upgrade' AND done=0").run(worker.clock(),generation);
   } else if(task.kind==='amendment-roster') {
-    const params={'mandate-date':body.date,limit:1000,offset:body.offset};
-    const record=await worker.request('/meps/show-current',params);
-    const members=record.payload.data.map(person=>({id:String(person.identifier || tail(person.id)),...memberNameFields(person),name:person.label || ''}));
-    const identities=new Set(body.members.map(member=>member.id));
-    for(const member of members){if(!/^[1-9]\d*$/.test(member.id)||!Number.isSafeInteger(Number(member.id))||identities.has(member.id))throw new Error('Dated amendment roster contains invalid or repeated identities.');identities.add(member.id);}
-    const sources=[...body.sources,{url:record.url,fetchedAt:record.fetchedAt}];
-    if(members.length){store.taskProgress(task,{...body,members:[...body.members,...members],offset:body.offset+members.length,sources});return;}
-    if(!body.members.length)throw new Error('Dated amendment roster is unavailable.');
-    store.putSource(generation,rosterKey(body.date),'amendment-roster',{nameVersion:AMENDMENT_AUTHOR_NAMES_VERSION,date:body.date,members:body.members,sources},record.fetchedAt);
+    // Older workers saved a short first page before asking for the next one.
+    // The finished listing stays apart from their cursor, so they can restart.
+    let saved=body.listing||(body.offset>0&&body.members.length<1000?{...body,offset:0,members:[],sources:[]}:body);
+    const page=!saved.listedAt;
+    if(page) {
+      const record=await worker.request('/meps/show-current',{'mandate-date':body.date,limit:1000,offset:saved.offset});
+      const listed=record.payload.data.map(person=>({id:String(person.identifier || tail(person.id)),...memberNameFields(person),name:person.label || ''}));
+      const identities=new Set(saved.members.map(member=>member.id));
+      for(const member of listed){if(!/^[1-9]\d*$/.test(member.id)||!Number.isSafeInteger(Number(member.id))||identities.has(member.id))throw new Error('Dated amendment roster contains invalid or repeated identities.');identities.add(member.id);}
+      if(!identities.size)throw new Error('Dated amendment roster is unavailable.');
+      // A short page ends the roster; an offset at its boundary is not reliable.
+      saved={...saved,members:[...saved.members,...listed],offset:saved.offset+listed.length,sources:[...saved.sources,{url:record.url,fetchedAt:record.fetchedAt}],...(listed.length<1000?{listedAt:record.fetchedAt}:{})};
+    }
+    const completion=saved.listedAt?await worker.completeRoster(generation,saved.members.map(member=>member.id),body.date,{read:!page}):null;
+    if(!completion){store.taskProgress(task,saved.listedAt?{...body,offset:0,members:[],sources:[],listing:saved}:saved);return;}
+    const {added,departed,unresolved,sources}=completion,members=[...saved.members,...added.map(({id,node})=>({id,...memberNameFields(node),name:node.label || ''}))];
+    worker.recordDatedRosterGap(store.source(generation,rosterKey(body.date)),members.map(member=>member.id),{date:body.date,added,departed,names:new Map(members.map(member=>[member.id,member.name]))});
+    store.putSource(generation,rosterKey(body.date),'amendment-roster',{nameVersion:AMENDMENT_AUTHOR_NAMES_VERSION,date:body.date,members,sources:[...saved.sources,...sources],completion:{added:added.map(({id,reason})=>({id,reason})),unresolved}},saved.listedAt);
     if(!await beginRebuild(worker,task,{kind:'roster',date:body.date}))return;
   } else if(task.kind==='amendment-members') {
     const record=await worker.request('/meps',{'parliamentary-term':10,limit:1000,offset:body.offset});
@@ -1015,7 +1025,7 @@ export async function amendmentTask(worker,task) {
     if(!body.profileStored) {
       const record=await worker.request('/meps/'+body.id),person=record.payload.data.find(person=>String(person.identifier || tail(person.id))===body.id);
       if(!person)throw new Error('Amendment author profile is unavailable.');
-      const member={id:body.id,nameVersion:AMENDMENT_AUTHOR_NAMES_VERSION,...memberNameFields(person),hasMembership:array(person.hasMembership).filter(membership=>tail(membership.role)==='MEMBER_PARLIAMENT'),sourceUrl:record.url,fetchedAt:record.fetchedAt};
+      const member={id:body.id,nameVersion:AMENDMENT_AUTHOR_NAMES_VERSION,...memberNameFields(person),hasMembership:serviceMemberships(person).filter(membership=>tail(membership.role)==='MEMBER_PARLIAMENT'),serviceChecked:true,sourceUrl:record.url,fetchedAt:record.fetchedAt};
       store.putSource(generation,'amendment:member:'+body.id,'amendment-member',member,record.fetchedAt);
       store.taskProgress(task,{...body,profileStored:true});
     }

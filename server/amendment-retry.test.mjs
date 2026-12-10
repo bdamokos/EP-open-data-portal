@@ -49,11 +49,11 @@ test('a delayed amendment retry remains pending after actual core publication an
   const {store,worker,generation,write,advance,clock}=setup(t);
   write(()=>{
     store.enqueue(generation,'core:catalog','catalog',{endpoint:'/plenary-documents',params:{year:2026},offset:750},50);
-    enqueueAmendment(store,generation,'delayed:roster','amendment-roster',{date,offset:1000,members:[{id:'1',givenName:'Example',familyName:'Member'}],sources:[]},100);
+    enqueueAmendment(store,generation,'delayed:roster','amendment-roster',{date,offset:0,members:[],sources:[],listing:{date,offset:1,members:[{id:'1',givenName:'Example',familyName:'Member'}],sources:[],listedAt:stamp}},100);
     store.db.prepare('UPDATE amendment_jobs SET retry_at=? WHERE generation=?').run(clock()+30_000,generation);
   });
   const calls=[];
-  worker.fetchRecord=async(endpoint,params)=>{calls.push([endpoint,params.offset]);return {payload:{data:[]},fetchedAt:new Date(clock()).toISOString()};};
+  worker.fetchRecord=async(endpoint,params)=>{calls.push([endpoint,params.offset]);return {payload:{data:endpoint==='/meps'?[{identifier:'1'}]:[]},fetchedAt:new Date(clock()).toISOString()};};
   await worker.run();
   assert.deepEqual(calls,[['/plenary-documents',750]]);
   assert.equal(store.get('active'),generation);assert.equal(store.get('working'),null);assert.equal(store.get('sequence'),generation);
@@ -61,7 +61,7 @@ test('a delayed amendment retry remains pending after actual core publication an
   assert.equal(pending(store),true);write(()=>{while(!bootstrapAmendmentDependencies(store,store.get('active')||generation)) {}});assert.equal(worker.due(),false);
   advance(29_999);await worker.run();assert.equal(calls.length,1);
   advance(1);assert.equal(worker.due(),true);await worker.run();
-  assert.deepEqual(calls,[['/plenary-documents',750],['/meps/show-current',1000]]);
+  assert.deepEqual(calls,[['/plenary-documents',750],['/meps',0]]);
   assert.equal(job(store,'delayed:roster',generation).done,1);assert.equal(pending(store),false);
   assert.equal(store.get('working'),null);assert.equal(store.get('active'),generation);assert.equal(store.get('sequence'),generation);assert.equal(store.get('lastSuccess'),lastSuccess);
   assert.deepEqual(store.page('1').items,accepted);assert.equal(store.status().lastRefreshRequests,1);
@@ -84,15 +84,15 @@ test('an active-only amendment failure keeps its delayed retry without fabricati
 test('post-publication pagination respects the existing request and duration bounds while retaining its cursor',async t=>{
   for(const limit of ['requests','duration']) {
     const {store,worker,generation,write,advance,publish}=setup(t,{budget:limit==='requests'?1:10,maxDuration:limit==='duration'?10:90*60_000});
-    write(()=>enqueueAmendment(store,generation,'bounded:roster','amendment-roster',{date,offset:700,members:[],sources:[]},100));publish();
+    write(()=>enqueueAmendment(store,generation,'bounded:roster','amendment-roster',{date,offset:0,members:[],sources:[]},100));publish();
     let calls=0;
     worker.fetchRecord=async(endpoint,params)=>{
-      assert.equal(endpoint,'/meps/show-current');calls++;
+      calls++;assert.equal(endpoint,calls===1?'/meps/show-current':'/meps');
       if(limit==='duration')advance(11);
-      return {payload:{data:params.offset===700?[{identifier:'1',givenName:'Example',familyName:'Member'}]:[]},fetchedAt:stamp};
+      return {payload:{data:[{identifier:'1',givenName:'Example',familyName:'Member'}]},fetchedAt:stamp};
     };
     await worker.run();
-    assert.equal(calls,1);assert.equal(JSON.parse(job(store,'bounded:roster',generation).body).offset,701);
+    assert.equal(calls,1);assert.equal(JSON.parse(job(store,'bounded:roster',generation).body).listing.offset,1);
     assert.equal(job(store,'bounded:roster',generation).done,0);assert.equal(pending(store),true);assert.equal(store.get('working'),null);
     await worker.run();assert.equal(calls,2);
     if(limit==='duration') {
@@ -147,7 +147,7 @@ test('a retained extension retry adopts the current legacy core generation befor
 test('ordinary dependencies queued after publication are checkpointed before a budget exit and resume after rollback',async t=>{
   const {store,worker,generation,write,advance,clock,publish}=setup(t,{budget:1});
   write(()=>{
-    enqueueAmendment(store,generation,'parent:roster','amendment-roster',{date,offset:1000,members:[{id:'1'}],sources:[]},100);
+    enqueueAmendment(store,generation,'parent:roster','amendment-roster',{date,offset:0,members:[],sources:[],listing:{date,offset:1,members:[{id:'1'}],sources:[],listedAt:stamp}},100);
   });publish();
   const task=worker.task.bind(worker),dependency='dependency:document';
   worker.task=async current=>{
@@ -157,7 +157,7 @@ test('ordinary dependencies queued after publication are checkpointed before a b
       store.db.prepare('UPDATE tasks SET attempts=2,retry_at=?,error=? WHERE generation=? AND key=?').run(clock()+30_000,'Preserved retry',generation,dependency);
     }
   };
-  worker.fetchRecord=async endpoint=>{assert.equal(endpoint,'/meps/show-current');return {payload:{data:[]},fetchedAt:stamp};};
+  worker.fetchRecord=async endpoint=>{assert.equal(endpoint,'/meps');return {payload:{data:[{identifier:'1'}]},fetchedAt:stamp};};
   await worker.run();
   const saved=job(store,dependency,generation);assert.equal(JSON.parse(saved.body).offset,750);assert.equal(saved.attempts,2);assert.equal(saved.retry_at,clock()+30_000);
   assert.equal(store.db.prepare('SELECT 1 FROM tasks WHERE generation=? AND key=?').get(generation,dependency),undefined);assert.equal(pending(store),true);
@@ -189,11 +189,11 @@ test('a full queue reclaims completed records and preserves sitting completion d
   write(()=>{
     enqueueAmendment(store,generation,completedKey,'motion-outcomes',{sittingId:sitting},10);store.finishTask({...job(store,completedKey,generation),amendmentJob:true});
     for(let index=0;index<198;index++){const key='z-completed:'+index;enqueueAmendment(store,generation,key,'amendment-reparse',{sourceKey},10);store.finishTask({...job(store,key,generation),amendmentJob:true});}
-    enqueueAmendment(store,generation,'parent:capacity','amendment-roster',{date,offset:1000,members:[{id:'1'}],sources:[]},100);
+    enqueueAmendment(store,generation,'parent:capacity','amendment-roster',{date,offset:0,members:[],sources:[],listing:{date,offset:1,members:[{id:'1'}],sources:[],listedAt:stamp}},100);
   });publish();
   const original=worker.task.bind(worker),dependency='capacity:document';
   worker.task=async current=>{await original(current);if(current.key==='parent:capacity'){store.enqueue(generation,dependency,'document',{endpoint:'/plenary-documents/'+target,offset:750},90);store.db.prepare('UPDATE tasks SET attempts=2,retry_at=? WHERE generation=? AND key=?').run(clock()+30_000,generation,dependency);}};
-  worker.fetchRecord=async()=>({payload:{data:[]},fetchedAt:new Date(clock()).toISOString()});
+  worker.fetchRecord=async()=>({payload:{data:[{identifier:'1'}]},fetchedAt:new Date(clock()).toISOString()});
   await worker.run();
   assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM amendment_jobs WHERE generation=?').get(generation).n,200);
   const saved=job(store,dependency,generation);assert.equal(saved.attempts,2);assert.equal(JSON.parse(saved.body).offset,750);assert.equal(saved.retry_at,clock()+30_000);
@@ -279,13 +279,13 @@ test('saved optional continuations advance during a working core retry without m
       const key='optional:waiting:'+index;enqueueAmendment(store,generation,key,'amendment-reparse',{sourceKey,offset:index},10);
       store.db.prepare('UPDATE amendment_jobs SET retry_at=? WHERE generation=? AND key=?').run(clock()+60_000,generation,key);
     }
-    enqueueAmendment(store,generation,'optional:finishes','amendment-roster',{date,offset:1000,members:[{id:'1'}],sources:[]},200);
+    enqueueAmendment(store,generation,'optional:finishes','amendment-roster',{date,offset:0,members:[],sources:[],listing:{date,offset:1,members:[{id:'1'}],sources:[],listedAt:stamp}},200);
     store.putSource(generation,'amendment:continuations','amendment-continuations',{tasks:[],discovery:[{key:optionalKey,kind:'document',endpoint:'/plenary-documents/'+target,priority:100}],completed:[]},stamp);
   });
   const coreBefore=store.db.prepare('SELECT * FROM tasks WHERE generation=? AND key=?').get(generation,coreKey),calls=[];
-  worker.fetchRecord=async endpoint=>{calls.push(endpoint);return {payload:{data:endpoint==='/meps/show-current'?[]:[report]},fetchedAt:stamp};};
+  worker.fetchRecord=async endpoint=>{calls.push(endpoint);return {payload:{data:endpoint==='/meps'?[{identifier:'1'}]:[report]},fetchedAt:stamp};};
   await worker.run();
-  assert.deepEqual(calls,['/meps/show-current','/plenary-documents/'+target]);
+  assert.deepEqual(calls,['/meps','/plenary-documents/'+target]);
   assert.equal(job(store,optionalKey,generation).done,1);
   assert.deepEqual(store.db.prepare('SELECT * FROM tasks WHERE generation=? AND key=?').get(generation,coreKey),coreBefore);
   assert.equal(job(store,coreKey,generation),undefined);assert.equal(store.get('working').generation,generation);assert.equal(store.get('active'),null);
@@ -324,7 +324,7 @@ function discoveryDocx() {
   return Buffer.concat([local,name,compressed,central,name,end]);
 }
 function discoveryFetch(calls) {
-  return async(endpoint,params)=>{assert.equal(endpoint,'/meps/show-current');assert.equal(params['mandate-date'],date);calls.push(params.offset);return {payload:{data:params.offset===0?[{identifier:'1',givenName:'Example',familyName:'Member'}]:[]},fetchedAt:stamp};};
+  return async(endpoint,params)=>{calls.push(endpoint);assert.equal(params['mandate-date'],endpoint==='/meps'?undefined:date);return {payload:{data:[{identifier:'1',givenName:'Example',familyName:'Member'}]},fetchedAt:stamp};};
 }
 
 test('200 completed jobs allow actual scheduling and preparation to execute a new extraction and dated roster',async t=>{
@@ -343,7 +343,7 @@ test('200 completed jobs allow actual scheduling and preparation to execute a ne
     assert.equal(pending(store),true);assert.equal(job(store,'amendment:extract:'+listId,generation).done,0);assert.equal(job(store,'amendment:roster:'+date,generation).done,0);
     worker.fetchRecord=discoveryFetch(calls);worker.downloadAmendmentDocx=async actual=>{assert.equal(actual,url);downloads++;return {buffer:discoveryDocx()};};
     await worker.run();
-    assert.equal(downloads,1);assert.deepEqual(calls,[0,1]);assert(store.source(generation,'amendment:roster:'+date));
+    assert.equal(downloads,1);assert.deepEqual(calls,['/meps/show-current','/meps']);assert(store.source(generation,'amendment:roster:'+date));
     const page=amendmentsPage(store,{document:target});assert.equal(page.items[0].proposedText,'New proposed wording');assert(!page.coverage.gaps.includes('Amendment text extraction is pending.'));assert.equal(page.coverage.pending,false);
     assert.deepEqual(store.db.prepare('SELECT * FROM tasks WHERE generation=? AND key=?').get(generation,coreKey),coreBefore);assert.equal(store.get('working').generation,generation);
     assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM amendment_jobs WHERE generation=?').get(generation).n,200);
@@ -370,7 +370,7 @@ test('a fully pending queue durably defers newly scheduled work through legacy g
   });
   const calls=[];worker.fetchRecord=discoveryFetch(calls);worker.downloadAmendmentDocx=async actual=>{assert.equal(actual,url);return {buffer:discoveryDocx()};};
   await worker.run();
-  assert.deepEqual(calls,[0,1]);assert.equal(store.source(4,'amendment:list:'+listId).work.extraction.amendments[0].proposedText,'New proposed wording');assert(store.source(4,'amendment:roster:'+date));
+  assert.deepEqual(calls,['/meps/show-current','/meps']);assert.equal(store.source(4,'amendment:list:'+listId).work.extraction.amendments[0].proposedText,'New proposed wording');assert(store.source(4,'amendment:roster:'+date));
   const saved=store.source(4,'amendment:continuations')?.work;
   for(const [key,row] of expected){const retained=job(store,key,4)||saved?.tasks.find(task=>task.key===key);assert(retained,key);for(const field of ['body','attempts','retry_at','error'])assert.equal(retained[field],row[field],key+':'+field);}
   assert.equal(store.get('active'),4);assert.equal(store.get('working'),null);assert.equal(store.get('sequence'),4);assert.equal(store.get('schema'),1);assert.equal(pending(store),true);

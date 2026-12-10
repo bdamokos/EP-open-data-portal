@@ -1,3 +1,4 @@
+import {withTermList} from './test-support/term-list.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
@@ -251,7 +252,7 @@ test('initial generation publishes with exact durable gaps instead of hundreds o
     store.enqueue(generation,'stuck:'+i,kind,body,103);
     store.db.prepare('UPDATE tasks SET attempts=309,error=?,retry_at=? WHERE generation=? AND key=?').run('EP API returned 500.',clock()+DAY,generation,'stuck:'+i);
   }
-  worker.fetchRecord=async(endpoint,params)=>({fetchedAt:new Date(clock()).toISOString(),payload:{data:endpoint==='/meps/show-current'&&params.offset===0?[{identifier:'42',label:'Member'}]:/^\/plenary-documents\/[^/]+$/.test(endpoint)?[document({identifier:endpoint.split('/').at(-1),work_type:'REPORT_PLENARY'})]:[]},xml:'<feed/>'});
+  worker.fetchRecord=withTermList(async(endpoint,params)=>({fetchedAt:new Date(clock()).toISOString(),payload:{data:endpoint==='/meps/show-current'&&params.offset===0?[{identifier:'42',label:'Member'}]:/^\/plenary-documents\/[^/]+$/.test(endpoint)?[document({identifier:endpoint.split('/').at(-1),work_type:'REPORT_PLENARY'})]:[]},xml:'<feed/>'}));
   store.release();await worker.run();
   assert.equal(store.get('active'),generation);assert.equal(store.get('working'),null);
   assert.equal(store.get('lastSuccess'),new Date(clock()).toISOString());
@@ -287,7 +288,7 @@ test('initial publication with core gaps unlocks exact Outside context recovery 
   assert(worker.failOutside({...store.nextTask(generation),attempts:2},new Error('Context unavailable')));
   store.enqueue(generation,'stuck-core','document',{endpoint:'/unavailable'},103);
   store.db.prepare("UPDATE tasks SET attempts=309,error='Unavailable',retry_at=? WHERE generation=? AND key='stuck-core'").run(clock()+DAY,generation);
-  worker.fetchRecord=async(endpoint,params)=>({fetchedAt:new Date(clock()).toISOString(),payload:{data:endpoint==='/meps/show-current'&&params.offset===0?[{identifier:'42',label:'Member'}]:/^\/plenary-documents\/[^/]+$/.test(endpoint)?[document({identifier:endpoint.split('/').at(-1),work_type:'REPORT_PLENARY'})]:[]},xml:'<feed/>'});
+  worker.fetchRecord=withTermList(async(endpoint,params)=>({fetchedAt:new Date(clock()).toISOString(),payload:{data:endpoint==='/meps/show-current'&&params.offset===0?[{identifier:'42',label:'Member'}]:/^\/plenary-documents\/[^/]+$/.test(endpoint)?[document({identifier:endpoint.split('/').at(-1),work_type:'REPORT_PLENARY'})]:[]},xml:'<feed/>'}));
   store.release();await worker.run();
   assert.equal(store.get('active'),generation);assert.equal(store.get('working'),null);
   assert(store.source(generation,'outside:gap:'+contextKey));assert.equal(store.status().complete,false);
@@ -443,7 +444,7 @@ test('pre-policy feed tasks pin the original interval before partial publication
   store.db.prepare('UPDATE tasks SET attempts=309,error=?,retry_at=? WHERE generation=?').run('Feed unavailable',clock()+DAY,cycle.generation);
   store.updateCycle({initialized:true,reportJoinsReady:true,procedureTitlesQueued:true,motionOutcomesDay:'2026-09-01'});
   advance(9*DAY);
-  worker.fetchRecord=async(endpoint,params)=>({fetchedAt:new Date(clock()).toISOString(),payload:{data:endpoint==='/meps/show-current'&&params.offset===0?[{identifier:'42',label:'Member'}]:/^\/plenary-documents\/[^/]+$/.test(endpoint)?[document({identifier:endpoint.split('/').at(-1),work_type:'REPORT_PLENARY'})]:[]},xml:'<feed/>'});
+  worker.fetchRecord=withTermList(async(endpoint,params)=>({fetchedAt:new Date(clock()).toISOString(),payload:{data:endpoint==='/meps/show-current'&&params.offset===0?[{identifier:'42',label:'Member'}]:/^\/plenary-documents\/[^/]+$/.test(endpoint)?[document({identifier:endpoint.split('/').at(-1),work_type:'REPORT_PLENARY'})]:[]},xml:'<feed/>'}));
   store.release();await worker.run();
   assert.equal(store.get('active'),cycle.generation);assert.equal(store.get('working'),null);
   assert.equal(store.get('lastSuccess'),'2026-09-10T10:00:00.000Z');
@@ -511,7 +512,7 @@ test('historical sitting gaps refill their in-flight cap across cycles and worke
     assert(recordTaskGap(worker,{...store.nextTask(generation),attempts:4},new Error('Missing decisions')));
   }
   store.setMembers([{id:'42'}]);store.publish(generation);store.release();advance(7*DAY);
-  worker.fetchRecord=async(endpoint,params)=>({fetchedAt:new Date(clock()).toISOString(),payload:{data:endpoint==='/meps/show-current'&&params.offset===0?[{identifier:'42',label:'Member'}]:[]},xml:'<feed/>'});
+  worker.fetchRecord=withTermList(async(endpoint,params)=>({fetchedAt:new Date(clock()).toISOString(),payload:{data:endpoint==='/meps/show-current'&&params.offset===0?[{identifier:'42',label:'Member'}]:[]},xml:'<feed/>'}));
   worker.task=async task=>{if(task.kind==='motion-outcomes')store.taskProgress(task,{...task.body,offset:task.body.offset+1});else store.finishTask(task);};
   worker.budget=0;store.release();await worker.run();
   const working=store.get('working');

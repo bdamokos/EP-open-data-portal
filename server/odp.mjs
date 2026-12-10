@@ -535,14 +535,38 @@ export async function odp(
   pending.set(key,entry);
   return observeSource(entry,priority,signal);
 }
-export const speakerIdentities=new SpeakerIdentities({request:odp});
-export const cachedSpeakerIdentities=new SpeakerIdentities({request:(endpoint,params,options)=>odp(endpoint,params,{...options,cachedOnly:true})});
+// The writer completes the roster once a day (roster-completion.mjs). This
+// process reads the roster itself, at another moment. An older reading gives way
+// to a recent check; a newer one gets the people who sat at the check and are
+// missing from it.
+let rosterCompletion=()=>null,rosterSitting=()=>[];
+const completedRosters=new WeakMap();
+export function setRosterCompletion(read,readSitting){rosterCompletion=read;rosterSitting=readSitting;}
+function readRosterCompletion(){try {return rosterCompletion()||null;}catch{/* No saved index: the roster stands as supplied. */return null;}}
+async function completedOdp(endpoint,params={},options={}) {
+  const record=await odp(endpoint,params,options),completion=endpoint==='/meps/show-current'&&!Number(params.offset)?readRosterCompletion():null;
+  if(!completion?.checkedAt)return record;
+  // Without a recent check only the people known to be left out are added, so
+  // that someone who leaves does not stay on an old list.
+  const recent=Date.parse(today())-Date.parse(completion.date)<=86_400_000,key=completion.checkedAt+recent;
+  const held=completedRosters.get(record.payload);
+  if(held?.key===key)return {...record,payload:held.payload};
+  const listed=new Set(record.payload.data.map(person=>String(person.identifier))),added=new Set(completion.added);
+  let sitting;try {sitting=rosterSitting();}catch {return record;}
+  const missing=sitting.filter(({identifier})=>!listed.has(identifier)&&(recent||added.has(identifier)));
+  const superseded=recent&&sitting.length&&new Date(record.fetchedAt).getTime()<Date.parse(completion.checkedAt);
+  const payload=superseded?{...record.payload,data:sitting}:missing.length?{...record.payload,data:[...record.payload.data,...missing]}:record.payload;
+  completedRosters.set(record.payload,{key,payload});
+  return {...record,payload};
+}
+export const speakerIdentities=new SpeakerIdentities({request:completedOdp});
+export const cachedSpeakerIdentities=new SpeakerIdentities({request:(endpoint,params,options)=>completedOdp(endpoint,params,{...options,cachedOnly:true})});
 async function list(endpoint, params = {}, {priority='interactive'}={}) {
   const nodes = [];
   const sources = [];
   let fetchedAt = Date.now();
   for (let offset = 0; offset < 10000; offset += 1000) {
-    const record = await odp(
+    const record = await completedOdp(
       endpoint,
       { ...params, limit: 1000, offset },
       { daily: endpoint.endsWith("/show-current"), staleWhileRevalidate: true, priority },
@@ -718,7 +742,7 @@ let directorySources = [];
 let directoryDetailsPromise;
 let directoryDetailWork;
 let committeeDetails = {complete:false,loaded:0,total:0,failed:0,error:null};
-export const DIRECTORY_VERSION = 7;
+export const DIRECTORY_VERSION = 8;
 export const PROFILE_VERSION = 10;
 let directoryError = null;
 let indexPromise;
@@ -731,10 +755,10 @@ let indexState = {
 };
 const profileIndex = new Map();
 async function directoryData() {
-  const day = today();
+  const day = today(), completedAt = readRosterCompletion()?.checkedAt || null;
   if (
     directory &&
-    ((directory.day === day && !directoryStale && Date.now() - directory.listedAt < TTL) ||
+    ((directory.day === day && directory.completedAt === completedAt && !directoryStale && Date.now() - directory.listedAt < TTL) ||
       Date.now() - directoryCheckedAt < 60_000)
   )
     return directory;
@@ -764,6 +788,7 @@ async function directoryData() {
     requestSignal()?.throwIfAborted();
     directory = {
       day,
+      completedAt,
       fetchedAt: Math.min(...sources.map(source => source.fetchedAt)),
       // Committee details follow the body age limit; the roster and catalogue
       // listings alone decide the directory's own freshness.
@@ -1074,7 +1099,7 @@ export async function odpDirectory({retryCommitteeDetails=false,lang=null}={}) {
   startIndex();
   if (indexState.complete) scheduleSync();
   await retainNationalParties();
-  const day = today();
+  const day = today(), completion = readRosterCompletion();
   const members = d.members.map(m => {
     const profile=profileIndex.get(m.id);
     const orgRows=profile?.organizationMemberships?.map(row=>({...row,current:organizationMembershipStatus(row,day,knownOrganizationBodies.get(row.id))})) ?? null;
@@ -1110,6 +1135,8 @@ export async function odpDirectory({retryCommitteeDetails=false,lang=null}={}) {
     sync: { ...syncState },
     directoryCache: {
       computedAt: new Date(directoryCheckedAt).toISOString(),
+      // The writer checks the day's roster for missing members in the early hours.
+      awaitingRosterCheck: Boolean(completion) && (completion.date !== day || completion.checkedAt !== d.completedAt),
       stale: directoryStale || d.day !== day || Date.now() - d.listedAt >= TTL,
       refreshInProgress: Boolean(directoryPromise || directoryDetailsPromise) || directorySources.some(source => pending.has(source.url)),
       refreshError: directoryError || directorySources.map(source => refreshFailures.get(source.url)?.message).find(Boolean) || null,

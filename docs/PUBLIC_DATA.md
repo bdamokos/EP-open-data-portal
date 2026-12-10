@@ -57,6 +57,7 @@ Every page footer shows `src/components/DataNotice.tsx`: the attribution “© E
 
 - The current term (term 10) starts on 16 July 2024. `/meetings` accepts comma-separated years and offset pagination; speech and date-range filters have no span limit.
 - `/meps/show-current?mandate-date=YYYY-MM-DD` gives the roster on a date. Use it, not today’s roster, to classify historical speakers. On a term’s first sitting day it omits newly elected members (`2024-07-16` returns HTTP 500; `2019-07-02` returns only 288 members), so check those days’ speakers against their own `MEMBER_PARLIAMENT` dates.
+- Since December 2026 both `/meps/show-current` forms leave out some sitting members. Their record has lost its `MEMBER_PARLIAMENT` row for the current term but usually keeps a plain `org/ep-10` membership, and the people affected change from day to day. Once a day the writer compares the roster with `/meps?parliamentary-term=10`, reads the missing people’s records (`/meps/ID,ID,…` returns several) and adds anyone whose own record shows an open `org/ep-10` membership on that date (`server/roster-completion.mjs`). An end date removes them. `rosterGap` in `/api/activity-index/status` shows how many were missing each day.
 - `/plenary-documents/feed`, `/committee-documents/feed` and `/parliamentary-questions/feed` are fixed last-month Atom feeds without date parameters. `/procedures/feed` and `/adopted-texts/feed` accept `timeframe=custom&start-date=YYYY-MM-DD` but no end date. None documents pagination or an entry limit, so a missed month can’t be recovered from the feeds; the indexer pages catalogues instead.
 - HTTP 204 is the API’s empty or terminal-page response. Treat it as an empty result only after a successful first page; otherwise it is unavailable.
 - Records contain fields such as `notation_codictPersonId`. These are fields of the API, not calls to another service.
@@ -65,7 +66,7 @@ Every page footer shows `src/components/DataNotice.tsx`: the attribution “© E
 
 ### Members and rosters
 
-- Profile `countryCode` and `groupCode` come only from `/meps/show-current`, joined by exact `identifier`. The per-MEP record has country authority URIs and group organisation IDs instead, and citizenship is not the country of representation.
+- Profile `countryCode` and `groupCode` come from `/meps/show-current`, joined by exact `identifier`. For a member it leaves out, they are the last listed values, or come from the country of the latest mandate and the open group membership. The per-MEP record has country authority URIs and group organisation IDs instead, and citizenship is not the country of representation.
 - Gender comes from `hasGender` values in the [EU Human sex vocabulary](https://op.europa.eu/en/web/eu-vocabularies/at-dataset/-/resource/dataset/human-sex). NKN means not known and NST means not stated; neither is a non-binary identity.
 - The EP `sortLabel` can run surname and first initial together without a separator, so it is kept as metadata and not used for sorting.
 - `hasEmail` in the source is three-valued: omitted means unknown, an explicit empty value means none.

@@ -1,3 +1,5 @@
+import {serviceMemberships} from './roster-completion.mjs';
+
 export const PARLIAMENTARY_SERVICE_VERSION = 3;
 const reference=value=>typeof value==='string'?value:value?.id || '';
 const local=value=>reference(value).replace(/^https:\/\/data\.europarl\.europa\.eu\//,'');
@@ -6,7 +8,7 @@ const number=value=>Date.parse(value+'T12:00:00Z')/86400_000;
 
 export function parliamentaryService(person,day,currentRosterStatus) {
   const observations=[],periods=[],rejected=[];
-  for(const membership of Array.isArray(person.hasMembership)?person.hasMembership:[]) {
+  for(const membership of Array.isArray(person.hasMembership)?serviceMemberships(person):[]) {
     if(local(membership?.role)!=='def/ep-roles/MEMBER_PARLIAMENT')continue;
     const parliamentId=local(membership.organization),start=membership.memberDuring?.startDate,end=membership.memberDuring?.endDate ?? null;
     const observation={membershipId:reference(membership.id)||null,parliamentId,start:start??null,end};

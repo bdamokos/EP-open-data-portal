@@ -40,6 +40,8 @@ import {copyProjectedGenerationRows,prepareGenerationCopy,generationCopySchemaVe
 import {speechSourceGapSchema} from './speech-source-gaps.mjs';
 import {beginGenerationInBatches,discardGenerationBegin} from './generation-begin.mjs';
 import {preparePlacementLog} from './placement-log-store.mjs';
+import {prepareRosterGapLog,rosterGapStatus} from './roster-gap-log.mjs';
+import {prepareRosterRepair} from './roster-completion.mjs';
 
 // Defaults gate both normal construction and writer acquisition. The explicit
 // exceptions preserve preparations historically allowed during normal acquire().
@@ -221,6 +223,8 @@ export class ActivityStore {
       if(initialized||this.get('generationCopySchemaVersion')!==generationCopySchemaVersion){prepareGenerationCopy(this.db);this.set('generationCopySchemaVersion',generationCopySchemaVersion);}
       if(gatesBefore&&(initialized||gatesBefore!==schemaGateState(this)))discardGenerationBegin(this);
       preparePlacementLog(this);
+      prepareRosterGapLog(this);
+      prepareRosterRepair(this);
       refresh();
       return true;
     });
@@ -615,7 +619,7 @@ export class ActivityStore {
       amendments:{indexed:this.db.prepare(`SELECT COUNT(*) AS n FROM ${amendmentStorage(this.db).table} WHERE generation=?`).get(amendmentsGeneration).n,servingGeneration:amendmentsGeneration,failures:amendmentFailureSummary(this)},
       pendingSpeechRecoveries:{count:recoveryCount,examples:recoveryExamples},
       sourceCounts:Object.fromEntries(counts.map(c=>[c.kind,c.count])), currentMeps:this.db.prepare('SELECT COUNT(*) AS n FROM members').get().n,
-      rosterFetchedAt:this.get('rosterFetchedAt'), lastError:cycle?.phase==='paused' ? cycle.error : cycle ? this.db.prepare('SELECT error FROM tasks WHERE generation=? AND (done IN (-1,0) OR done IS NULL) AND error IS NOT NULL ORDER BY retry_at DESC LIMIT 1').get(cycle.generation)?.error || null : null, exclusiveWriterActive:Boolean(lease && lease.expires>this.clock()),
+      rosterFetchedAt:this.get('rosterFetchedAt'), rosterGap:rosterGapStatus(this.db), lastError:cycle?.phase==='paused' ? cycle.error : cycle ? this.db.prepare('SELECT error FROM tasks WHERE generation=? AND (done IN (-1,0) OR done IS NULL) AND error IS NOT NULL ORDER BY retry_at DESC LIMIT 1').get(cycle.generation)?.error || null : null, exclusiveWriterActive:Boolean(lease && lease.expires>this.clock()),
       unresolvedJoinCount:(this.get('unresolved') || []).length, unresolvedJoins:(this.get('unresolved') || []).slice(0,100), unresolvedCategories:[...new Set((this.get('unresolved') || []).map(join=>join.category || 'reports-shadow'))], unsupportedCategories:Object.entries(CATEGORY_GAPS).map(([category,reason])=>({category,label:CATEGORIES[category],reason})),
       dataSource:'European Parliament Open Data API v2', attribution:'European Parliament, CC BY 4.0', schedule:'Daily after 03:00 Europe/Brussels; interrupted initial loads resume automatically.' };
   }

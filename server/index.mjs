@@ -49,7 +49,7 @@ import {activityIndex,activityIndexStatus,latestActivities,useActivityIndexReade
 import {createInsights} from './insights.mjs';
 import {startSourceWriters} from './source-writers.mjs';
 import {ipcPort} from './ipc-port.mjs';
-import {setUpstreamBridge} from './odp.mjs';
+import {setUpstreamBridge,setRosterCompletion} from './odp.mjs';
 import {UpstreamRpcClient} from './upstream-rpc.mjs';
 import {retentionClient,setRetentionForwarder} from './base-source-rpc.mjs';
 import {forwardOfficialHints} from './official-context-hints.mjs';
@@ -77,6 +77,8 @@ import {afterServerQuiet,collectAfterBurst,watchServerHeap} from './memory-relea
 const interventions=new SpeechInterventions();
 let stopWriters=()=>Promise.resolve();let stopQuietWarmups=()=>{};let stopBodyWarmup=()=>{};let stopMonitoring=()=>{};let stopPlenaryWarmup=()=>{};let insightService,pressMentions;
 // One owner per official-source cache directory, shared by insights and reading-time references.
+// An index without a roster check yet still has one coming.
+setRosterCompletion(()=>activityIndex().store.get('rosterCompletion')||{},()=>activityIndex().store.get('rosterSitting')||[]);
 let officialContext;
 function official() {
   if(!officialContext){const sources=getSharedOfficialContextSources(),catalog=new EurovocCatalog(sources);officialContext={sources,catalog,procedures:new ProcedureContext(sources,catalog),progress:new ProcedureProgress(sources),references:new LegalReferences(sources)};}

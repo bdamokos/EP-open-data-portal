@@ -1,6 +1,7 @@
 import {retainDemographicRecord} from './demographic-metadata.mjs';
 import {ODP_BASE,readCachedMepRecord} from './odp.mjs';
 import {membershipPersons,membershipLists} from './following-membership.mjs';
+import {serviceMemberships} from './roster-completion.mjs';
 
 export const GROUP_HISTORY_VERSION=2;
 const DAY=86_400_000,TTL=7*DAY;
@@ -13,7 +14,9 @@ export function groupHistorySchema(db) {
 }
 export function projectGroupHistory(person,mapping) {
   if(!person||!Array.isArray(person.hasMembership))throw Error('Invalid group history person.');
-  const parsed=membershipPersons([{...person,hasMembership:person.hasMembership.filter(membership=>membership?.organization==='org/ep-10'&&membership?.role==='def/ep-roles/MEMBER_PARLIAMENT')}]),mandates=parsed.mandates.map(({id,start,end})=>({id,start,end})).sort((a,b)=>a.start.localeCompare(b.start));
+  const parsed=membershipPersons([{...person,hasMembership:person.hasMembership.filter(membership=>membership?.organization==='org/ep-10'&&membership?.role==='def/ep-roles/MEMBER_PARLIAMENT')}]),mandates=[...parsed.mandates,
+    // A lost mandate row keeps its time through the plain term membership.
+    ...serviceMemberships(person).filter(membership=>membership.basis==='term-membership').map(({identifier,memberDuring})=>({id:identifier,start:memberDuring.startDate,end:memberDuring.endDate||null}))].map(({id,start,end})=>({id,start,end})).sort((a,b)=>a.start.localeCompare(b.start));
   let malformed=parsed.malformed;
   const periods=[];
   for(const membership of person.hasMembership) {
