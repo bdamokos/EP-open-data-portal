@@ -1,8 +1,10 @@
 // Parliament's roster leaves out sitting members whose record has lost its
 // MEMBER_PARLIAMENT row. Their record still has a plain membership of the
 // parliamentary term, so the term's member list and those records complete it.
-import {countryIdentity} from './topic-country-identity.mjs';
 
+// The member states a mandate can represent. The full country authority is
+// about 180 kB, too much for every importer of this module.
+const ISO2=new Map('AUT:AT BEL:BE BGR:BG CYP:CY CZE:CZ DEU:DE DNK:DK ESP:ES EST:EE FIN:FI FRA:FR GRC:GR HRV:HR HUN:HU IRL:IE ITA:IT LTU:LT LUX:LU LVA:LV MLT:MT NLD:NL POL:PL PRT:PT ROU:RO SVK:SK SVN:SI SWE:SE'.split(' ').map(pair=>pair.split(':')));
 const TERM=10,TERM_START='2024-07-16',PARLIAMENT='org/ep-'+TERM;
 const MANDATE='def/ep-roles/MEMBER_PARLIAMENT',INSTITUTION='def/ep-entities/EU_INSTITUTION',GROUP='def/ep-entities/EU_POLITICAL_GROUP';
 const BATCH=25,EVIDENCE_TTL=6*60*60_000,PAGE=1000;
@@ -54,7 +56,7 @@ function compactRecord(person,source) {
     mandates:rows(isMandate),institution:rows(isInstitution),
     termRows:memberships.filter(membership=>reference(membership.organization)===PARLIAMENT).length,
     groups:memberships.filter(membership=>reference(membership.membershipClassification)===GROUP).flatMap(membership=>{const dates=period(membership);return dates?[{...dates,org:reference(membership.organization)}]:[];}),
-    country:represented.map(id=>countryIdentity(id)?.iso2).find(Boolean)||null,source,
+    country:represented.map(id=>ISO2.get(id)).find(Boolean)||null,source,
   };
 }
 
