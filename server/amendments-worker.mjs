@@ -1005,9 +1005,9 @@ export async function amendmentTask(worker,task) {
     }
     const completion=saved.listedAt?await worker.completeRoster(generation,saved.members.map(member=>member.id),body.date,{read:!page}):null;
     if(!completion){store.taskProgress(task,saved.listedAt?{...body,offset:0,members:[],sources:[],listing:saved}:saved);return;}
-    const {added,departed,sources}=completion,members=[...saved.members,...added.map(({id,node})=>({id,...memberNameFields(node),name:node.label || ''}))];
+    const {added,departed,unresolved,sources}=completion,members=[...saved.members,...added.map(({id,node})=>({id,...memberNameFields(node),name:node.label || ''}))];
     worker.recordDatedRosterGap(store.source(generation,rosterKey(body.date)),members.map(member=>member.id),{date:body.date,added,departed,names:new Map(members.map(member=>[member.id,member.name]))});
-    store.putSource(generation,rosterKey(body.date),'amendment-roster',{nameVersion:AMENDMENT_AUTHOR_NAMES_VERSION,date:body.date,members,sources:[...saved.sources,...sources],completion:{added:added.map(({id,reason})=>({id,reason}))}},saved.listedAt);
+    store.putSource(generation,rosterKey(body.date),'amendment-roster',{nameVersion:AMENDMENT_AUTHOR_NAMES_VERSION,date:body.date,members,sources:[...saved.sources,...sources],completion:{added:added.map(({id,reason})=>({id,reason})),unresolved}},saved.listedAt);
     if(!await beginRebuild(worker,task,{kind:'roster',date:body.date}))return;
   } else if(task.kind==='amendment-members') {
     const record=await worker.request('/meps',{'parliamentary-term':10,limit:1000,offset:body.offset});

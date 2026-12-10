@@ -365,10 +365,11 @@ export class ActivityWorker {
         // A short page ends the roster; an offset at its boundary is not reliable.
         saved={nodes,offset:saved.offset+rows,...(rows<1000?{listedAt:r.fetchedAt,date:day(this.clock())}:{})};
       }
-      const {nodes,date,listedAt}=saved,completion=listedAt?await this.completeRoster(generation,nodes.map(p=>member(p).id),date,{read:!page,current:true}):null;
-      if(!completion){this.store.taskProgress(task,listedAt?{offset:0,nodes:[],listing:saved}:saved);return;}
+      const {nodes,date,listedAt}=saved;
       // A check that resumed late never replaces a newer one.
-      if(Date.parse(this.store.get('rosterCompletion')?.checkedAt)>new Date(listedAt).getTime()){this.store.finishTask(task);return;}
+      if(listedAt&&Date.parse(this.store.get('rosterCompletion')?.checkedAt)>new Date(listedAt).getTime()){this.store.finishTask(task);return;}
+      const completion=listedAt?await this.completeRoster(generation,nodes.map(p=>member(p).id),date,{read:!page,current:true}):null;
+      if(!completion){this.store.taskProgress(task,listedAt?{offset:0,nodes:[],listing:saved}:saved);return;}
       const {added,departed}=completion,sitting=[...nodes,...added.map(({node})=>node)];
       for(const {id,node,source} of added) {
         const held=this.store.source(generation,'demographic:roster:'+id)?.work;
@@ -672,9 +673,9 @@ export class ActivityWorker {
       }
       const completion=saved.listedAt?await this.completeRoster(generation,saved.ids,body.date,{read:!page}):null;
       if(!completion){this.store.taskProgress(task,saved);return;}
-      const {added,departed,sources}=completion,ids=[...saved.ids,...added.map(({id})=>id)];
+      const {added,departed,unresolved,sources}=completion,ids=[...saved.ids,...added.map(({id})=>id)];
       this.recordDatedRosterGap(this.store.source(generation,'outside:roster:'+body.date),ids,{date:body.date,added,departed});
-      this.store.putSource(generation,'outside:roster:'+body.date,'outside-roster',{date:body.date,ids,sources:[...saved.sources,...sources],completion:{added:added.map(({id,reason})=>({id,reason}))}},saved.listedAt);
+      this.store.putSource(generation,'outside:roster:'+body.date,'outside-roster',{date:body.date,ids,sources:[...saved.sources,...sources],completion:{added:added.map(({id,reason})=>({id,reason})),unresolved}},saved.listedAt);
       this.classifyRetainedOutside(generation,body.date);
     } else if(task.kind==='outside-detail') {
       const endpoint='/speeches/'+body.id;
@@ -881,13 +882,13 @@ export class ActivityWorker {
   // The sitting members Parliament left out of a roster it listed for `date`, or
   // null while their records are still being read, one request a step.
   async completeRoster(generation,listed,date,{read,current=false}) {
-    if(!inCompletedTerm(date))return {added:[],departed:[],sources:[]};
+    if(!inCompletedTerm(date))return {added:[],departed:[],unresolved:[],sources:[]};
     this.rosterEvidence??=new RosterEvidence({request:(endpoint,params)=>this.request(endpoint,params),clock:()=>this.clock()});
     const {db}=this.store;
-    return completeRoster(this.rosterEvidence,{listed,date,read,
-      known:new Set(db.prepare('SELECT id FROM members').all().map(row=>row.id)),
+    const known=new Set(db.prepare('SELECT id FROM members').all().map(row=>row.id));
+    return completeRoster(this.rosterEvidence,{listed,date,read,known,
       // Sitting today says nothing about an earlier date; saved service dates do.
-      served:id=>current||Boolean(this.store.source(generation,'group-history:'+id)?.work.mandates?.some(({start,end})=>start<=date&&(!end||end>=date))),
+      served:id=>current?known.has(id):Boolean(this.store.source(generation,'group-history:'+id)?.work.mandates?.some(({start,end})=>start<=date&&(!end||end>=date))),
       groupCodes:new Map((this.store.source(generation,'group-history:catalogue')?.work.organizations||[]).map(body=>[body.id,body.label])),
       prior:id=>{const held=this.store.source(generation,'demographic:roster:'+id)?.work;return held?{name:held.label,groupCode:held.groupCode,country:held.fields?.['api:country-of-representation']?.[0]||null,source:{url:held.url,fetchedAt:held.retrievedAt}}:null;}});
   }

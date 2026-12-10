@@ -144,3 +144,18 @@ test('people the writer found missing from the roster are current members, witho
   assert.equal(out.after.names[0].name,'Same Name');
   assert.equal(out.calls.filter(url=>url.includes('/meps/show-current')).length,1);
 });
+
+test('a recent check replaces an older reading of the roster, so people who left drop out',async t=>{
+  const out=await run(t,`
+    const {setRosterCompletion}=await import(${moduleUrl});
+    const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Brussels',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+    let completion={};setRosterCompletion(()=>completion,()=>roster.slice(1));
+    globalThis.fetch=async url=>new URL(url).pathname.endsWith('/meps/show-current')?reply(roster):reply([person(256810)]);
+    const before=await odpProfile('256810');
+    completion={checkedAt:new Date(Date.now()+1000).toISOString(),date:today,added:[]};
+    const after=await odpProfile('256810');
+    completion={...completion,date:'2026-01-01'};
+    console.log(JSON.stringify([before,after,await odpProfile('256810')].map(profile=>profile.currentAffiliation.status)));process.exit(0);
+  `);
+  assert.deepEqual(out,['matched','not-current','matched']);
+});

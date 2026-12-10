@@ -89,7 +89,6 @@ export class RosterEvidence {
       const batch=unread.filter(id=>!this.omitted.has(id)).slice(0,BATCH),ids=batch.length?batch:unread.slice(0,1);
       const record=await this.request('/meps/'+ids.join(',')).catch(error=>{if(ids.length===1&&(error.status===404||error.code==='missing_person'))return {payload:{data:[]}};throw error;});
       const people=new Map(record.payload.data.map(person=>[personId(person),person])),source={url:record.url,fetchedAt:record.fetchedAt};
-      if(ids.length>1&&!people.size)throw new Error('MEP records are unavailable.');
       for(const id of ids) {
         if(people.has(id))this.records.set(id,compactRecord(people.get(id),source));
         else if(ids.length>1)this.omitted.add(id);
@@ -105,20 +104,21 @@ function unreadable(evidence,id,before) {
   const listed=evidence.term.get(id)||(before?.source?{node:{id:'person/'+id,type:'Person',identifier:id,label:before.name||undefined},source:before.source}:{});
   return {...listed,groups:[],country:null};
 }
-// `known` holds the last known sitting members, and `served` says whether one of
-// them sat on the date. That matters only for someone whose record cannot be
-// read or has no row for the term at all: nothing shows that they left.
+// `known` holds the last known sitting members, who are candidates even when the
+// term list loses them. `served` says whether other evidence places someone in
+// Parliament on the date. It matters only when their record cannot be read or
+// has no row for the term at all; without it they are left out as unresolved.
 // Null means that more has to be read first.
-export async function completeRoster(evidence,{listed,date,known=new Set(),served=()=>true,groupCodes=new Map(),prior=()=>null,read=true}) {
+export async function completeRoster(evidence,{listed,date,known=new Set(),served=id=>known.has(id),groupCodes=new Map(),prior=()=>null,read=true}) {
   const absent=await evidence.absent(new Set(listed),known,{read});
   if(!absent)return null;
-  const added=[],departed=[],sources=new Map(evidence.termSources.map(source=>[source.url,source]));
+  const added=[],departed=[],unresolved=[],sources=new Map(evidence.termSources.map(source=>[source.url,source]));
   for(const id of absent) {
     const record=evidence.records.get(id);
     const service=record?.service.filter(row=>covers(row,date))||[];
     const reason=service.length?service.some(row=>!row.lost)?'mandate-not-listed':'mandate-row-missing':
-      !known.has(id)||!served(id)?null:!record?'record-unavailable':!record.termRows?'no-term-rows':null;
-    if(!reason) {if(record)departed.push(id);continue;}
+      record?.termRows||!served(id)?null:record?'no-term-rows':'record-unavailable';
+    if(!reason) {(record?.termRows?departed:unresolved).push(id);continue;}
     const before=prior(id),{node,source,groups,country:represented}=record||unreadable(evidence,id,before);
     if(!node)continue;
     const org=groups.filter(row=>covers(row,date)).map(row=>row.org);
@@ -127,14 +127,16 @@ export async function completeRoster(evidence,{listed,date,known=new Set(),serve
       ...(country?{'api:country-of-representation':country}:{}),...(group?{'api:political-group':group}:{})}});
     sources.set(source.url,source);
   }
-  return {added,departed,sources:[...sources.values()]};
+  return {added,departed,unresolved,sources:[...sources.values()]};
 }
 
 // Saved dated rosters and author records were read once and kept, so the ones
 // read since the defect appeared are read again, one time. Jobs already under
 // way may finish on what they had read before, and a full queue may refuse some:
-// the repair repeats until nothing is left, or until it has had a day.
+// the repair repeats until nothing is left, or until it has had a day. A roster
+// with someone unresolved is read again too, as more evidence may have arrived.
 const REPAIR_VERSION=1,DEFECT_FIRST_READ='2026-12-01',REPAIR_INTERVAL=30*60_000,REPAIR_PASSES=48;
+const unrepaired=work=>!work.completion||work.completion.unresolved?.length>0;
 const repairOpen=store=>store.get('rosterRepairVersion')!==REPAIR_VERSION;
 export const rosterRepairDue=store=>repairOpen(store)&&(store.get('rosterRepair')?.nextAt||0)<=store.clock();
 // An index without a generation has nothing saved to repair.
@@ -148,9 +150,9 @@ export function scheduleRosterRepair(store,generation,enqueueAmendment) {
     const jobs=[],saved=(kind,from,to)=>store.db.prepare('SELECT key,body FROM sources WHERE generation=? AND key>=? AND key<? AND kind=? AND fetched_at>=?').all(generation,from,to,kind,DEFECT_FIRST_READ).map(row=>({key:row.key,work:JSON.parse(row.body)}));
     if(store.get('rosterFetchedAt')&&!store.get('rosterCompletion'))jobs.push(()=>store.enqueue(generation,'roster:completion','roster',{offset:0,nodes:[]},110,true));
     for(const {key,work} of saved('outside-roster','outside:roster:','outside:roster;'))
-      if(!work.completion&&work.basis!=='member-mandates'&&inCompletedTerm(work.date))jobs.push(()=>store.enqueue(generation,key,'outside-roster',{date:work.date,offset:0,ids:[],sources:[]},110,true));
+      if(unrepaired(work)&&work.basis!=='member-mandates'&&inCompletedTerm(work.date))jobs.push(()=>store.enqueue(generation,key,'outside-roster',{date:work.date,offset:0,ids:[],sources:[]},110,true));
     for(const {key,work} of saved('amendment-roster','amendment:roster:','amendment:roster;'))
-      if(!work.completion&&inCompletedTerm(work.date))jobs.push(()=>enqueueAmendment(store,generation,key,'amendment-roster',{date:work.date,offset:0,members:[],sources:[]},114,true,{deferOnCapacity:true}));
+      if(unrepaired(work)&&inCompletedTerm(work.date))jobs.push(()=>enqueueAmendment(store,generation,key,'amendment-roster',{date:work.date,offset:0,members:[],sources:[]},114,true,{deferOnCapacity:true}));
     for(const {key,work} of saved('amendment-member','amendment:member:','amendment:member;'))
       if(!work.serviceChecked&&!array(work.hasMembership).some(isMandate))jobs.push(()=>enqueueAmendment(store,generation,key,'amendment-member',{id:work.id},107,true,{deferOnCapacity:true}));
     const passes=(store.get('rosterRepair')?.passes||0)+1;

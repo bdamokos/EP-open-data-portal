@@ -536,8 +536,9 @@ export async function odp(
   return observeSource(entry,priority,signal);
 }
 // The writer completes the roster once a day (roster-completion.mjs). This
-// process reads the roster itself, at another moment, and adds the people who
-// sat at the last check and are missing from its own reading.
+// process reads the roster itself, at another moment. An older reading gives way
+// to a recent check; a newer one gets the people who sat at the check and are
+// missing from it.
 let rosterCompletion=()=>null,rosterSitting=()=>[];
 const completedRosters=new WeakMap();
 export function setRosterCompletion(read,readSitting){rosterCompletion=read;rosterSitting=readSitting;}
@@ -553,7 +554,8 @@ async function completedOdp(endpoint,params={},options={}) {
   const listed=new Set(record.payload.data.map(person=>String(person.identifier))),added=new Set(completion.added);
   let sitting;try {sitting=rosterSitting();}catch {return record;}
   const missing=sitting.filter(({identifier})=>!listed.has(identifier)&&(recent||added.has(identifier)));
-  const payload=missing.length?{...record.payload,data:[...record.payload.data,...missing]}:record.payload;
+  const superseded=recent&&sitting.length&&new Date(record.fetchedAt).getTime()<Date.parse(completion.checkedAt);
+  const payload=superseded?{...record.payload,data:sitting}:missing.length?{...record.payload,data:[...record.payload.data,...missing]}:record.payload;
   completedRosters.set(record.payload,{key,payload});
   return {...record,payload};
 }

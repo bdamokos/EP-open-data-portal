@@ -49,7 +49,7 @@ function withStore(fn) {return async()=>{
 test('a sitting member missing from the roster is added from any open term membership; people who left are not',async()=>{
   const calls=[],result=await complete(evidence(calls),{listed:['1'],date:today,groupCodes:new Map([['org/7018','PPE']])});
   assert.deepEqual(result.added.map(({id,reason})=>[id,reason]),[['2','mandate-row-missing'],['3','mandate-not-listed'],['6','mandate-row-missing']]);
-  assert.deepEqual(result.departed,['4','5']);
+  assert.deepEqual(result.departed,['4']);assert.deepEqual(result.unresolved,['5']);
   assert.deepEqual(calls,['/meps','/meps/2,3,4,5,6']);
   assert.equal(result.added[0].node['api:country-of-representation'],'GR');
   assert.equal(result.added[0].node['api:political-group'],'PPE');
@@ -83,8 +83,11 @@ test('a known member whose record is left out of the answer or gone is kept, wit
   assert.deepEqual((await complete(partial,{listed:['1'],date:today})).added.map(({id})=>id),['2','3','6']);assert.deepEqual(calls.slice(1),['/meps/2,3,4,5,6','/meps/2']);
   // Sitting today does not place someone on an earlier date.
   assert.deepEqual((await complete(evidence(),{listed:['1'],date:'2025-01-30',known:new Set(['5']),served:()=>false})).added.map(({id})=>id),['2','3','4','6']);
-  // An answer without any of the people asked for is a failed read.
-  await assert.rejects(complete(evidence([],{termList:['1','7','9']}),{listed:['1'],date:today}),/records are unavailable/);
+  // So is everyone in a batch that came back empty. Without other evidence they stay out, as unresolved.
+  const empty=[],none=await complete(evidence(empty,{termList:['1','7','9']}),{listed:['1'],date:today,known:new Set(['7'])});
+  assert.deepEqual(empty,['/meps','/meps/7,9','/meps/7','/meps/9']);assert.deepEqual([none.added.map(({id})=>id),none.unresolved],[['7'],['9']]);
+  // Someone who has left since still belongs on the roster of a day they served.
+  assert.deepEqual((await complete(evidence([],{termList:['1','9']}),{listed:['1'],date:'2025-01-30',served:id=>id==='9'})).added.map(({id})=>id),['9']);
 });
 test('the last listed country and group stand in when the record cannot supply them',async()=>{
   const prior=id=>id==='6'?{country:'MT',groupCode:'Renew'}:null;
@@ -134,7 +137,7 @@ test('a check that resumes after a newer one changes nothing, and older workers 
   await worker.task(store.nextTask(generation));
   const {offset,nodes,listing}=store.nextTask(generation).body;assert.deepEqual([offset,nodes,listing.offset],[0,[],1]);
   const newer={checkedAt:'2026-12-11T02:00:00.000Z',date:'2026-12-11',added:[]};
-  store.setMembers([{id:'77'}]);store.set('rosterCompletion',newer);await finish(worker,store,'roster');
+  store.setMembers([{id:'77'}]);store.set('rosterCompletion',newer);const calls=worker.requests;await finish(worker,store,'roster');assert.equal(worker.requests,calls);
   assert.deepEqual(store.get('rosterCompletion'),newer);assert.deepEqual(store.db.prepare('SELECT id FROM members').all().map(({id})=>id),['77']);
 }));
 test('a roster is not saved when the missing members cannot be checked',withStore(async(store,generation)=>{
@@ -159,7 +162,7 @@ test('the one-time repair re-reads only records read since the defect appeared a
   const queued=store.db.prepare("SELECT key FROM tasks WHERE generation=? AND kind IN ('roster','outside-roster') UNION ALL SELECT key FROM amendment_jobs WHERE generation=? ORDER BY key").all(generation,generation).map(task=>task.key);
   assert.deepEqual(queued,['amendment:member:2','amendment:roster:2026-12-07','outside:roster:2026-12-02','roster:completion']);
 
-  const worker=new ActivityWorker(store,{fetchRecord:upstream(),clock:()=>Date.parse(at)});
+  const worker=new ActivityWorker(store,{fetchRecord:upstream([],{termList:['1','2','3','4','6','9']}),clock:()=>Date.parse(at)});
   await finish(worker,store,'outside:roster:2026-12-02');
   const repaired=store.source(generation,'outside:roster:2026-12-02').work;
   assert.deepEqual(repaired.ids,['1','2','3','4','6']);assert.equal(repaired.completion.added.length,4);
@@ -178,6 +181,11 @@ test('the one-time repair re-reads only records read since the defect appeared a
   assert.equal(pass(),true);await jobs();
   const author2=store.source(generation,'amendment:member:2').work;assert.equal(author2.serviceChecked,true);assert.equal(author2.hasMembership.at(-1).basis,'term-membership');
   assert.deepEqual(store.source(generation,'amendment:roster:2026-12-07').work.members.map(({id})=>id),['1','2','3','6']);
+  // Nobody can place 9 yet; saved service dates do once they arrive.
+  assert.deepEqual(store.source(generation,'outside:roster:2026-12-02').work.completion.unresolved,['9']);
+  store.putSource(generation,'group-history:9','group-history',{mandates:[{id:'9',start:'2024-07-16',end:null}]},at);
+  assert.equal(pass(),true);await finish(worker,store,'outside:roster:2026-12-02');await jobs();
+  assert.deepEqual(store.source(generation,'outside:roster:2026-12-02').work.ids,['1','2','3','4','6','9']);
   assert.equal(pass(),false);assert.equal(store.get('rosterRepairVersion'),1);assert.equal(rosterRepairDue(store),false);
 }));
 
