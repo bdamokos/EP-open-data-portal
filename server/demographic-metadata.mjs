@@ -44,8 +44,17 @@ export function demographicMetadata(id,observations=[],attempt=null,rosterAttemp
   for(const field of fields) {
     // Country is representation on the roster, never citizenship on a profile.
     const relevant=observations.filter(o=>field!=='api:country-of-representation'||o.kind==='roster');
-    const sources=relevant.map(o=>({url:o.url,retrievedAt:o.retrievedAt,language:o.language,field,values:o.fields[field]||[]}));
-    const supplied=[...new Set(sources.flatMap(s=>s.values))];
+    // A carried value can be known even when its original citation is lost.
+    const supplied=[...new Set(relevant.flatMap(o=>o.fields[field]||[]))];
+    const sources=relevant.flatMap(o=>{
+      const values=o.fields[field]||[];
+      if(field==='api:country-of-representation'&&o.repairFields) {
+        const source=o.repairFields.country?.source;
+        if(!source?.url||!source.fetchedAt)return [];
+        return [{url:source.url,retrievedAt:iso(source.fetchedAt),language:o.language,field,values}];
+      }
+      return [{url:o.url,retrievedAt:o.retrievedAt,language:o.language,field,values}];
+    });
     const valid=value=>field==='bday'?validDay(value):field==='hasGender'?sourceGender(value)!==null:typeof value==='string'&&/^[A-Z]{2}$/.test(value);
     const profileObserved=relevant.some(o=>o.kind==='profile'),isAcquired=field==='api:country-of-representation'?relevant.length>0:profileObserved;
     const fieldAttempt=field==='api:country-of-representation'?rosterAttempt:attempt;

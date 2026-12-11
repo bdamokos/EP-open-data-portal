@@ -4,6 +4,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {ActivityStore} from './activity-index-store.mjs';
+import {demographicMetadata} from './demographic-metadata.mjs';
 import {ActivityWorker} from './activity-index-worker.mjs';
 import {RosterEvidence,completeRoster,scheduleRosterRepair,rosterRepairDue,serviceMemberships} from './roster-completion.mjs';
 import {recordRosterGap,rosterGapStatus} from './roster-gap-log.mjs';
@@ -233,6 +234,10 @@ test('successive repairs retain separate country and group observations',withSto
     const saved=store.source(generation,'demographic:roster:2').work;
     assert.equal(saved.groupCode,'G1');assert.deepEqual(saved.fields['api:country-of-representation'],['MT']);
     assert.deepEqual(saved.repairFields,repair.fields);
+    const country=row=>demographicMetadata('2',[row]).demographicProvenance['api:country-of-representation'];
+    assert.deepEqual(country(saved).sources.map(({url,retrievedAt})=>[url,retrievedAt]),[[prior.url,priorAt]]);
+    const unknown=country({...saved,repairFields:{country:{source:null}}});
+    assert.equal(unknown.value,'MT');assert.deepEqual(unknown.sources,[]);
     assert(!JSON.stringify(store.get('rosterSitting')).includes('repairFields'));
   }
 }));

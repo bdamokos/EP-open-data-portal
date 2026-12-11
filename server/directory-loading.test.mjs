@@ -373,6 +373,9 @@ test('expired membership projections refresh without a feed entry or a profile p
 
 test('directory stays uncacheable across renewal batches and settles after the last profile',async t=>{
   const out=await run(t,`
+    // Keep renewal independent of the Brussels midnight roster refresh.
+    const noon=Math.floor(Date.now()/86400000)*86400000+12*3600000;
+    Date.now=()=>noon;
     const {apiCachePolicy}=await import(${JSON.stringify(new URL('./response-cache.mjs',import.meta.url).href)});
     const policy=d=>apiCachePolicy({method:'GET'},new URL('https://example.test/api/directory'),d).cdnCacheControl;
     const people=Array.from({length:9},(_,i)=>person(41+i));
@@ -407,4 +410,34 @@ test('directory stays uncacheable across renewal batches and settles after the l
   assert.match(out.policies[3],/^public/);
   assert.equal(out.reads,9);assert.equal(out.old[0][0],'6572');
   assert(out.newRows.every(rows=>rows.length===0));
+});
+
+test('failed renewal keeps the directory transient until a successful retry',async t=>{
+  const out=await run(t,`
+    // Keep renewal independent of the Brussels midnight roster refresh.
+    const noon=Math.floor(Date.now()/86400000)*86400000+12*3600000;
+    Date.now=()=>noon;
+    const {apiCachePolicy}=await import(${JSON.stringify(new URL('./response-cache.mjs',import.meta.url).href)});
+    const policy=d=>apiCachePolicy({method:'GET'},new URL('https://example.test/api/directory'),d).cdnCacheControl;
+    await save('/meps/43',{},[person(43)],7*86400_000-60000);
+    let reads=0;
+    globalThis.fetch=async url=>{
+      const endpoint=new URL(url).pathname;
+      if(endpoint.endsWith('/meps/show-current'))return Response.json({data:[person(43)]});
+      if(endpoint.endsWith('/corporate-bodies/show-current'))return Response.json({data:[]});
+      if(endpoint.endsWith('/meps/43'))return ++reads===1?new Response('{}',{status:500}):Response.json({data:[person(43)]});
+      throw Error('Unexpected fixture source '+url);
+    };
+    const {odpDirectory,profileFreshness}=await import(${moduleUrl});
+    await until(async()=>(await odpDirectory()).index.complete);
+    let now=Date.now()+120000;Date.now=()=>now;
+    await odpDirectory();
+    await until(()=>profileFreshness().overdue===1&&!profileFreshness().due.length);
+    const failed=await odpDirectory(),during=reads;
+    now+=3600001;
+    const settled=await until(async()=>{const d=await odpDirectory();return !d.directoryCache.refreshInProgress&&d;});
+    console.log(JSON.stringify({during,reads,failed:policy(failed),settled:policy(settled)}));process.exit(0);
+  `);
+  assert.equal(out.during,1);assert.equal(out.failed,'no-store');
+  assert.equal(out.reads,2);assert.match(out.settled,/^public/);
 });
