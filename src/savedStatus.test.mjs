@@ -11,7 +11,7 @@ async function harness(t,items=[member()],v2=false,dossiers=[]) {
  window.localStorage.setItem('ep.following.dossiers.v1',JSON.stringify({version:1,items:dossiers}));
  const requests=[],opened=[],waiting=[];let root,loadModule,fail='',failureStatus=503,routeFailures={},delayedFailure='',rawFailure=null,conflict=0,defer=false,inflight=0,maxInflight=0,memberGate=null,statusGate=null,manifestGate=null;
  let status={epoch:'one',generation:5,marksReady:true,indexComplete:true,publishedAt:null};
- let ids=[['old',0,5]],entries=[],memberDetail=null,questionAnswers=[],membershipLists={incoming:{status:'fresh'},outgoing:{status:'fresh'}},invalidMembership=false;
+ let ids=[['old',0,5]],entries=[],memberDetail=null,questionAnswers=[],followups={ready:true,records:[]},membershipLists={incoming:{status:'fresh'},outgoing:{status:'fresh'}},invalidMembership=false;
  t.after(async()=>{if(root)await act(async()=>root.unmount());for(const finish of waiting.splice(0))finish();t.mock.timers.reset();if(loadModule)await loadModule.close();await window.happyDOM.close();for(const [key,value] of originals)value?Object.defineProperty(globalThis,key,value):delete globalThis[key];});
  t.mock.method(globalThis,'fetch',async(input,options)=>{
   const url=new URL(input,window.location.href),route=url.pathname.split('/').at(-1);requests.push({url,route,options});
@@ -34,7 +34,7 @@ async function harness(t,items=[member()],v2=false,dossiers=[]) {
    if(defer)await new Promise(resolve=>waiting.push(resolve));inflight--;
    return response;
   }
-  if(route==='saved')return Response.json({questions:(JSON.parse(options.body).questions||[]).map(id=>({id,status:'available',title:'Question',revision:'one',answers:questionAnswers})),coverage:{indexComplete:true}});
+  if(route==='saved')return Response.json({followups,questions:(JSON.parse(options.body).questions||[]).map(id=>({id,status:'available',title:'Question',revision:'one',answers:questionAnswers})),coverage:{indexComplete:true}});
   assert.fail('Unexpected route '+url);
  });
  loadModule=await freshLoader({configFile:false,server:{middlewareMode:true,hmr:false,ws:false,watch:null},optimizeDeps:{noDiscovery:true},oxc:{jsx:{runtime:'automatic'}}});
@@ -51,7 +51,7 @@ async function harness(t,items=[member()],v2=false,dossiers=[]) {
  const holdNextDetail=()=>{let started,release;const ready=new Promise(resolve=>started=resolve),wait=new Promise(resolve=>release=resolve);memberGate={started,wait};return {ready,release};};
  const holdNextStatus=()=>{let started,release;const ready=new Promise(resolve=>started=resolve),wait=new Promise(resolve=>release=resolve);statusGate={started,wait};return {ready,release};};
  const holdNextManifest=()=>{let started,release;const ready=new Promise(resolve=>started=resolve),wait=new Promise(resolve=>release=resolve);manifestGate={started,wait};return {ready,release};};
- return {load:path=>loadModule(path),setRawFailure:value=>rawFailure=value,setFailures:(errors,delayed='')=>{routeFailures=errors;delayedFailure=delayed;},holdNextManifest,tick,setMembershipLists:lists=>membershipLists=lists,invalidMembership:value=>invalidMembership=value,window,container,controls,requests,opened,holdNextDetail,holdNextStatus,setQuestionAnswers:answers=>questionAnswers=answers,render,click,check,background,setStatus:extra=>Object.assign(status,extra),setDetail:(next,rich=[])=>{ids=next;entries=rich;},setMemberDetail:value=>memberDetail=value,fail:(route,status=503)=>{fail=route;failureStatus=status;},conflict:()=>conflict++,item:()=>controls.savedStore.snapshot().items[0],clear:()=>act(async()=>root.render(null)),defer:()=>defer=true,finish:()=>act(async()=>{for(const finish of waiting.splice(0))finish();}),max:()=>maxInflight};
+ return {load:path=>loadModule(path),setRawFailure:value=>rawFailure=value,setFailures:(errors,delayed='')=>{routeFailures=errors;delayedFailure=delayed;},holdNextManifest,tick,setMembershipLists:lists=>membershipLists=lists,invalidMembership:value=>invalidMembership=value,window,container,controls,requests,opened,holdNextDetail,holdNextStatus,setFollowups:value=>followups=value,setQuestionAnswers:answers=>questionAnswers=answers,render,click,check,background,setStatus:extra=>Object.assign(status,extra),setDetail:(next,rich=[])=>{ids=next;entries=rich;},setMemberDetail:value=>memberDetail=value,fail:(route,status=503)=>{fail=route;failureStatus=status;},conflict:()=>conflict++,item:()=>controls.savedStore.snapshot().items[0],clear:()=>act(async()=>root.render(null)),defer:()=>defer=true,finish:()=>act(async()=>{for(const finish of waiting.splice(0))finish();}),max:()=>maxInflight};
 }
 const cards=h=>[...h.container.querySelectorAll('.explorer-saved-items>article')];
 const rows=card=>[...card.querySelectorAll('.explorer-saved-disclosure')];
@@ -203,6 +203,24 @@ test('a manual failure replaces the prepared deadline with a one-minute retry',a
  assert.equal(h.requests.filter(x=>x.route==='following-status').length,count+1);
  assert.equal(h.container.querySelector('.explorer-saved-count').textContent,'1 new');
 });
+test('Saved retries missing follow-ups in the same generation without reprocessing answers',async t=>{
+ const id='E-10-2026-003031',h=await harness(t,[{kind:'question',id,title:'Question',savedAt:1}],true);
+ const clock=installRetryClock(t);clock.pin(Date.now());
+ const posts=()=>h.requests.filter(x=>x.route==='saved').length;
+ h.setFollowups(null);
+ await h.render('en',false,false);await settle();
+ assert.equal(h.controls.savedStore.snapshot().questionCheckState,'available');
+ await h.background();assert.equal(posts(),1);
+ h.setFollowups({ready:true,records:[{id,followups:[]}]});
+ h.setQuestionAnswers([{id:'ignored-on-optional-retry'}]);
+ clock.jump(60_000);await h.tick(60_000);await settle();
+ assert.equal(posts(),2);
+ assert.equal(h.controls.savedStore.snapshot().followups.records[0].id,id);
+ assert.deepEqual(h.item().current.answerIds,[]);
+ clock.jump(4*60*60_000);await h.tick(4*60*60_000);await settle();
+ assert.equal(posts(),2);
+});
+
 test('question-only status failures recover on schedule despite a cached prepared status',async t=>{
  const start=Date.now();
  const h=await harness(t,[{kind:'question',id:'E-10-2026-003031',title:'Question',savedAt:1,baseline:{revision:'one',answerIds:[]},current:{revision:'one',answerIds:[]}}],true);const clock=installRetryClock(t);clock.pin(start);

@@ -15,5 +15,6 @@ export function createSavedStore(storage:Storage|null,notify?:()=>void, ui?: imp
  snapshot:()=>{followups?:SavedStates['followups'];items:SavedItem[];persistent:boolean;storageError:null|'quota'|'unavailable';unsavedSince:number|null;restarted:boolean;checkState:string;questionCheckState:string;epoch:string|null;manifest:FollowingManifest|null};
  publish:(mirror?:boolean)=>boolean;reload:(key?:string|null)=>void;retryStorage:()=>boolean;setCheckState:(state:string,kind?:'mep'|'question')=>void;
  toggle:(item:SavedItem)=>void;applyManifest:(manifest:FollowingManifest)=>boolean;materialize:(data:FollowingMember,expected?:SavedItem)=>boolean;
+ observeFollowups:(value:NonNullable<SavedStates['followups']>)=>void;
  observe:(states:SavedStates,expected?:SavedItem[])=>boolean;markRead:(key:string)=>boolean;markEntryRead:(key:string,kind:'activity'|'answer',id:string)=>boolean;openQuestion:(key:string)=>boolean;
 };

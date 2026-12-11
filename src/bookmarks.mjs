@@ -197,6 +197,7 @@ export function createSavedStore(storage,notify=()=>void 0, ui = defaultUi) {
       });
       if(reset)restarted=true;epoch=data.epoch;checkState='available';return publish(true);
     },
+    observeFollowups(value){followups=value;refresh();},
     observe(states,expected=items) {
       followups=states.followups??null;
       const selected=new Map(expected.map(item=>[savedKey(item),item])),read=readRecords();

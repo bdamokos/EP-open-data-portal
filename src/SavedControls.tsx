@@ -66,6 +66,8 @@ const readListeners=new Set<()=>void>();
 function publishReadState(patch:Partial<typeof readState>){readState={...readState,...patch};readListeners.forEach(listener=>listener());}
 export function useSavedReadState(){return useSyncExternalStore(callback=>{readListeners.add(callback);return()=>{readListeners.delete(callback);};},()=>readState);}
 
+// Retry optional context once at the short check interval, then at normal checks.
+let followupRetry: {at:number; fast:boolean}|null=null;
 let manifestDone='',questionsDone='',pendingLanguage='',readScope='',readGeneration='';
 const taskReads=new RetryReads();
 const taskKey=(language:string,items:SavedItem[])=>JSON.stringify([status?.epoch,status?.generation,status?.marksReady,language,items.map(item=>[savedKey(item),item.savedAt])]);
@@ -137,8 +139,23 @@ export function checkSaved(language:string,force=false, ui: import('./uiI18n.mjs
     // Start both tasks independently so even a pending/failed MEP request cannot
     // prevent question answers from becoming available in the store.
     const checkQuestions=async()=>{
-      if(questions.length&&questionsDone!==questionKey)try{
-        data=await read('questions:'+questionKey,()=>postSavedQuestions(language,questions.map(item=>item.id), ui));savedStore.observe(data,questions);questionsDone=questionKey;
+      if(!questions.length)return;
+      const ids=questions.map(item=>item.id);
+      if(questionsDone===questionKey){
+        if(!followupRetry||Date.now()<followupRetry.at)return;
+        followupRetry={at:Date.now()+4*60*60_000,fast:false};
+        try{
+          const retry=await postSavedQuestions(language,ids,ui);
+          if(retry.followups?.ready){
+            savedStore.observeFollowups(retry.followups);
+            followupRetry=null;
+          }
+        }catch{/* Optional context cannot invalidate a successful answer check. */}
+        return;
+      }
+      try{
+        data=await read('questions:'+questionKey,()=>postSavedQuestions(language,ids, ui));savedStore.observe(data,questions);questionsDone=questionKey;
+        followupRetry=data.followups?.ready?null:{at:lastStatus+60_000,fast:true};
         savedStore.setCheckState('available','question');
       }catch(error){savedStore.setCheckState('error','question');failures.push(error);}
     };
@@ -214,7 +231,7 @@ export function useSavedChecks(language:string,following=false) {
     const failed=()=>readState.key===key&&readState.language===language&&Boolean(readState.error);
     const delay=()=>{
       const saved=savedStore.snapshot(),hasMembers=saved.items.some(item=>item.kind==='mep'),hasQuestions=saved.items.some(item=>item.kind==='question');
-      const waiting=statusError||!status||hasMembers&&(!status.marksReady||status.membershipReady===false||status.groupsReady===false||saved.checkState!=='available'||membershipCheck==='error'||groupsCheck==='error')||hasQuestions&&saved.questionCheckState!=='available';
+      const waiting=statusError||!status||hasMembers&&(!status.marksReady||status.membershipReady===false||status.groupsReady===false||saved.checkState!=='available'||membershipCheck==='error'||groupsCheck==='error')||hasQuestions&&(saved.questionCheckState!=='available'||followupRetry?.fast);
       return waiting ? 60_000 : (4*60*60_000);
     };
     const schedule=()=>{
