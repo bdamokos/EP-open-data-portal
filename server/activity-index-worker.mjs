@@ -1,3 +1,4 @@
+import {speechSearchPage} from './speech-search-page.mjs';
 import {outsideWikidataDue} from './outside-wikidata-collector.mjs';
 import {VotingListCollector} from './voting-list-collector.mjs';
 import {HemicycleCollector} from './hemicycle.mjs';
@@ -25,7 +26,7 @@ import {STORY_FACTS_VERSION} from './story-facts-model.mjs';
 import {topicCollectionDue} from './topics-collector.mjs';
 import {validCommitteeWork,committeeDraftId} from './committee-amendments.mjs';
 import {prepareCommitteeList,scheduleCommitteeDiscovery,prepareCommitteeAmendments,committeePreparationDue} from './committee-amendments-worker.mjs';
-import {retainDemographicRecord,retainDemographicAttempt,retainRosterAttempt,demographicPerson} from './demographic-metadata.mjs';
+import {retainDemographicRecord,retainDemographicAttempt,retainRosterAttempt,demographicPerson,rosterRepairFields} from './demographic-metadata.mjs';
 import {cataloguePage,acquisitionMode,observeSource,finishAvailabilityWrite} from './availability-history.mjs';
 import {groupHistoryTask,scheduleGroupHistory} from './group-history.mjs';
 import {RosterEvidence,completeRoster,nameNode,inCompletedTerm,rosterRepairDue,scheduleRosterRepair} from './roster-completion.mjs';
@@ -363,7 +364,7 @@ export class ActivityWorker {
         if(new Set(nodes.map(p=>member(p).id)).size!==nodes.length)throw new Error('EP roster pagination repeated a member.');
         if(!nodes.length)throw new Error('Current MEP roster was empty.');
         // A short page ends the roster; an offset at its boundary is not reliable.
-        saved={nodes,offset:saved.offset+rows,...(rows<1000?{listedAt:r.fetchedAt,date:day(this.clock())}:{})};
+        saved={nodes,listingSources:[...(saved.listingSources||[]),{url:r.url,fetchedAt:r.fetchedAt}],offset:saved.offset+rows,...(rows<1000?{listedAt:r.fetchedAt,date:day(this.clock())}:{})};
       }
       const {nodes,date,listedAt}=saved;
       // A check that resumed late never replaces a newer one.
@@ -371,15 +372,21 @@ export class ActivityWorker {
       const completion=listedAt?await this.completeRoster(generation,nodes.map(p=>member(p).id),date,{read:!page,current:true}):null;
       if(!completion){this.store.taskProgress(task,listedAt?{offset:0,nodes:[],listing:saved}:saved);return;}
       const {added,departed}=completion,sitting=[...nodes,...added.map(({node})=>node)];
-      for(const {id,node,source} of added) {
+      for(const {id,node,source,fields} of added) {
         const held=this.store.source(generation,'demographic:roster:'+id)?.work;
-        if(!held||held.groupCode!==(node['api:political-group']??null))retainDemographicRecord(this.store,generation,id,{...source,payload:{data:[node]}},{kind:'roster'});
+        if(!held||held.groupCode!==(node['api:political-group']??null)||
+          (held.fields?.['api:country-of-representation']?.[0]??null)!==(node['api:country-of-representation']??null))
+          retainDemographicRecord(this.store,generation,id,{...source,payload:{data:[node]}},{kind:'roster',repairFields:fields});
       }
       this.controller.signal.throwIfAborted();
       this.store.setMembers(sitting.map(member));
       this.store.transaction(()=>{
         this.store.assertWriter();
         // The HTTP process completes the roster it reads itself from these.
+        // Keep only the latest check, atomically with the rows it explains.
+        // Never attach evidence to member nodes or the public gap summary.
+        this.store.set('rosterEvidence',{date,checkedAt:listedAt,listing:saved.listingSources||[],
+          sources:completion.sources,repairs:added.map(({id,reason,source,fields})=>({id,reason,source,fields}))});
         this.store.set('rosterSitting',sitting);
         this.store.set('rosterCompletion',{checkedAt:listedAt,date,added:added.map(({id})=>id)});
         recordRosterGap(this.store,{checkedAt:listedAt,date,scope:'current',listed:nodes.length,sitting:sitting.length,missing:added.map(({id,reason,node})=>({id,reason,name:node.label||''})),departed});
@@ -438,8 +445,7 @@ export class ActivityWorker {
         this.store.finishTask(task);return;
       }
       const hits=r.payload.searchResults?.hits;
-      const graph=new Map(r.payload.data.map(node=>[node.id,node]));
-      const matched=hits ? hits.map(hit=>({hit,node:graph.get(hit.id)})) : r.payload.data.filter(node=>node.activity_id).map(node=>({hit:{id:node.id},node}));
+      const matched=speechSearchPage(r.payload);
       const missing=matched.filter(({node})=>!node?.activity_id);
       // EP can return 250 search references but only 249 graph nodes. Preserve
       // every missing reference as a durable detail retry; never drop it or
@@ -890,7 +896,12 @@ export class ActivityWorker {
       // Sitting today says nothing about an earlier date; saved service dates do.
       served:id=>current?known.has(id):Boolean(this.store.source(generation,'group-history:'+id)?.work.mandates?.some(({start,end})=>start<=date&&(!end||end>=date))),
       groupCodes:new Map((this.store.source(generation,'group-history:catalogue')?.work.organizations||[]).map(body=>[body.id,body.label])),
-      prior:id=>{const held=this.store.source(generation,'demographic:roster:'+id)?.work;return held?{name:held.label,groupCode:held.groupCode,country:held.fields?.['api:country-of-representation']?.[0]||null,source:{url:held.url,fetchedAt:held.retrievedAt}}:null;}});
+      prior:id=>{
+        const held=this.store.source(generation,'demographic:roster:'+id)?.work;
+        if(!held)return null;
+        return {name:held.label,groupCode:held.groupCode,country:held.fields?.['api:country-of-representation']?.[0]||null,
+          source:{url:held.url,fetchedAt:held.retrievedAt},repairFields:rosterRepairFields(held)};
+      }});
   }
   // A dated roster read again shows whom the saved one had left out, and when.
   recordDatedRosterGap(previous,ids,{date,departed,added,names=new Map()}) {

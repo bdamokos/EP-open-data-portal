@@ -4,6 +4,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {ActivityStore} from './activity-index-store.mjs';
+import {demographicMetadata} from './demographic-metadata.mjs';
 import {ActivityWorker} from './activity-index-worker.mjs';
 import {RosterEvidence,completeRoster,scheduleRosterRepair,rosterRepairDue,serviceMemberships} from './roster-completion.mjs';
 import {recordRosterGap,rosterGapStatus} from './roster-gap-log.mjs';
@@ -75,6 +76,8 @@ test('a known member whose record is left out of the answer or gone is kept, wit
   const prior=id=>id==='8'?{name:'Off LIST',country:'MT',groupCode:'S&D',source:{url:'https://example.test/roster',fetchedAt:at}}:null;
   const {added,departed}=await complete(evidence([],{termList:['1','2','7','9']}),{listed:['1'],date:today,known:new Set(['1','2','7','8']),prior});
   assert.deepEqual(added.map(({id,reason,node})=>[id,reason,node.label]),[['2','mandate-row-missing','Lost ROW'],['7','record-unavailable','Term 7'],['8','record-unavailable','Off LIST']]);
+  assert.deepEqual(added[2].fields.group,{basis:'prior-observation',source:prior('8').source});
+  assert.deepEqual(added[2].fields.country,added[2].fields.group);
   assert.equal(added[2].node['api:country-of-representation'],'MT');assert.deepEqual(departed,[]);
   const single=new RosterEvidence({clock:()=>Date.parse(at),request:async endpoint=>{if(endpoint==='/meps')return upstream([],{termList:['1','7']})(endpoint);throw Object.assign(new Error('Not found'),{status:404});}});
   assert.deepEqual((await complete(single,{listed:['1'],date:today,known:new Set(['7'])})).added.map(({id})=>id),['7']);
@@ -125,6 +128,15 @@ test('the daily roster task saves the completed roster, member details and the g
   assert.deepEqual(store.db.prepare('SELECT id FROM members ORDER BY id').all().map(member=>member.id),['1','2','3','6']);
   assert.deepEqual(store.get('rosterCompletion').added,['2','3','6']);
   assert.deepEqual(store.get('rosterSitting').map(node=>[node.identifier,node['api:country-of-representation']]),[['1','FR'],['2','GR'],['3','FR'],['6',undefined]]);
+  const audit=store.get('rosterEvidence');
+  assert.equal(audit.checkedAt,at);assert.match(audit.listing[0].url,/show-current/);
+  const repair=audit.repairs.find(row=>row.id==='2');
+  assert.equal(repair.reason,'mandate-row-missing');
+  assert.equal(repair.fields.group.organization,'org/7018');
+  assert.equal(repair.fields.country.basis,'mandate');
+  assert.match(repair.fields.country.source.url,/meps\/2,3,4,5,6/);
+  assert.equal(repair.fields.country.source.fetchedAt,at);
+  assert(!store.get('rosterSitting').some(row=>'fields' in row||'reason' in row));
   const saved=store.source(generation,'demographic:roster:2').work;
   assert.equal(saved.groupCode,'PPE');assert.deepEqual(saved.fields['api:country-of-representation'],['GR']);assert.match(saved.url,/\/meps\/2,3,4,5,6/);
   const gap=store.status().rosterGap;
@@ -197,4 +209,38 @@ test('the gap history separates people who return to the roster from people who 
   const {history,missing,people}=rosterGapStatus(store.db);
   assert.deepEqual(history.map(({missing,newlyMissing,backOnRoster,leftParliament})=>[missing,newlyMissing,backOnRoster,leftParliament]),[[3,3,0,0],[2,1,1,1],[0,0,2,0]]);
   assert.equal(missing,0);assert.deepEqual(people,[]);
+}));
+
+test('successive repairs retain separate country and group observations',withStore(async(store,generation)=>{
+  const priorAt='2026-12-09T01:00:00.000Z';
+  const original=new ActivityWorker(store,{clock:()=>Date.parse(priorAt),fetchRecord:async()=>({
+    fetchedAt:priorAt,payload:{data:[{...listed(2),'api:country-of-representation':'MT','api:political-group':'G0'}]},
+  })});
+  const prior=await original.request('/meps/show-current',{limit:1000,offset:0});
+  store.putSource(generation,'group-history:catalogue','group-catalogue',{organizations:[{id:'org/7018',label:'G1'}]},at);
+  for(const [key,when] of [['first',at],['second','2026-12-11T02:14:00.000Z']]) {
+    const read=upstream([],{termList:['1','2']});
+    const worker=new ActivityWorker(store,{clock:()=>Date.parse(when),fetchRecord:async(endpoint,params)=>{
+      const record=await read(endpoint,params);
+      if(key==='second'&&endpoint==='/meps/2')record.payload.data=[person(2,[term(2,'2024-07-16')])];
+      return {...record,fetchedAt:when};
+    }});
+    store.enqueue(generation,key,'roster',{offset:0,nodes:[]},200);
+    await finish(worker,store,key);
+    const repair=store.get('rosterEvidence').repairs.find(row=>row.id==='2');
+    assert.deepEqual(repair.fields.country.source,{url:prior.url,fetchedAt:priorAt});
+    assert.equal(repair.fields.group.source.fetchedAt,at);
+    assert.match(repair.fields.group.source.url,/meps\/2\?/);
+    const saved=store.source(generation,'demographic:roster:2').work;
+    assert.equal(saved.groupCode,'G1');assert.deepEqual(saved.fields['api:country-of-representation'],['MT']);
+    assert.deepEqual(saved.repairFields,repair.fields);
+    const country=row=>demographicMetadata('2',[row]).demographicProvenance['api:country-of-representation'];
+    assert.deepEqual(country(saved).sources.map(({url,retrievedAt})=>[url,retrievedAt]),[[prior.url,priorAt]]);
+    const legacy={...saved};
+    delete legacy.repairFields;
+    assert.equal(country(legacy).value,'MT');assert.deepEqual(country(legacy).sources,[]);
+    const unknown=country({...saved,repairFields:{country:{source:null}}});
+    assert.equal(unknown.value,'MT');assert.deepEqual(unknown.sources,[]);
+    assert(!JSON.stringify(store.get('rosterSitting')).includes('repairFields'));
+  }
 }));

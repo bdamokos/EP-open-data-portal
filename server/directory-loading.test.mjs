@@ -114,7 +114,7 @@ test('a partial membership retry retains successful profiles and requests only m
     const {odpDirectory}=await import(${moduleUrl});await odpDirectory();
     const partial=await until(async()=>{const value=await odpDirectory();return value.index.error&&value;});
     const before={...calls};recover=true;
-    const now=Date.now();Date.now=()=>now+8*86400_000;
+    const now=Date.now();Date.now=()=>now+60_000;
     const complete=await until(async()=>{const value=await odpDirectory();return value.index.complete&&value;});
     console.log(JSON.stringify({partial,before,complete,calls}));process.exit(0);
   `);
@@ -317,4 +317,127 @@ test('slim directory strips historical rows, omits ambiguous partyId, and trims 
  assert.equal(out.localized.committees[0].start,undefined);
  assert.equal(out.localized.committees[0].end,undefined);
  assert.equal(out.full.listedAt,undefined);
+});
+
+test('an unavailable member does not block automatic feed updates for another member',async t=>{
+  const out=await run(t,`
+    const {unlink}=await import('node:fs/promises');
+    await unlink(process.env.ODP_CACHE_DIR+'/sync-state.json');
+    await save('/meps/43',{},[person(43)],3600_000);
+    const updated=new Date(Date.now()-60_000).toISOString();
+    const entry=id=>'<entry><id>https://data.europarl.europa.eu/person/'+id+'</id><updated>'+updated+'</updated></entry>';
+    let feeds=0;
+    globalThis.fetch=async url=>{
+      const endpoint=new URL(url).pathname;
+      if(endpoint.endsWith('/meps/show-current'))return Response.json({data:[person(43),person(44)]});
+      if(endpoint.endsWith('/corporate-bodies/show-current'))return Response.json({data:[]});
+      if(endpoint.endsWith('/meps/feed')){feeds++;return new Response('<feed>'+entry(44)+entry(43)+'</feed>');}
+      if(endpoint.endsWith('/corporate-bodies/feed'))return new Response('<feed/>');
+      if(endpoint.endsWith('/meps/44'))return new Response('{}',{status:500});
+      if(endpoint.endsWith('/meps/43'))return Response.json({data:[{...person(43),hasMembership:[]}]});
+      throw Error('Unexpected fixture source '+url);
+    };
+    const {odpDirectory}=await import(${moduleUrl});
+    const result=await until(async()=>{const d=await odpDirectory();return d.sync.error&&d.members.find(m=>m.id===43).committees?.length===0&&d;});
+    console.log(JSON.stringify({result,feeds}));process.exit(0);
+  `);
+  assert.equal(out.feeds,1);
+  assert.equal(out.result.index.complete,false);
+  assert.equal(out.result.sync.lastSuccess,null);
+  assert.equal(out.result.members.find(m=>m.id===44).committees,null);
+});
+
+test('expired membership projections refresh without a feed entry or a profile page visit',async t=>{
+  const out=await run(t,`
+    let reads=0;
+    globalThis.fetch=async url=>{
+      const endpoint=new URL(url).pathname;
+      if(endpoint.endsWith('/meps/show-current'))return Response.json({data:[person(43)]});
+      if(endpoint.endsWith('/corporate-bodies/show-current'))return Response.json({data:[]});
+      if(endpoint.endsWith('/meps/43'))return Response.json({data:[++reads===1?person(43):{...person(43),hasMembership:[]}]});
+      if(endpoint.endsWith('/feed'))return new Response('<feed/>');
+      throw Error('Unexpected fixture source '+url);
+    };
+    const {odpDirectory,profileFreshness}=await import(${moduleUrl});
+    const first=await until(async()=>{const d=await odpDirectory();return d.index.complete&&d;});
+    const now=Date.now();Date.now=()=>now+8*86400_000;
+    const expired=profileFreshness();
+    const after=await until(async()=>{const d=await odpDirectory();return d.members[0].committees?.length===0&&d;});
+    console.log(JSON.stringify({first,after,reads,expired,fresh:profileFreshness()}));process.exit(0);
+  `);
+  assert.equal(out.first.members[0].committees[0][0],'6572');
+  assert.equal(out.expired.overdue,1);assert.equal(out.fresh.overdue,0);
+  assert(out.expired.oldest<out.fresh.oldest);
+  assert.equal(out.after.index.complete,true);assert.equal(out.reads,2);
+});
+
+test('directory stays uncacheable across renewal batches and settles after the last profile',async t=>{
+  const out=await run(t,`
+    // Keep renewal independent of the Brussels midnight roster refresh.
+    const noon=Math.floor(Date.now()/86400000)*86400000+12*3600000;
+    Date.now=()=>noon;
+    const {apiCachePolicy}=await import(${JSON.stringify(new URL('./response-cache.mjs',import.meta.url).href)});
+    const policy=d=>apiCachePolicy({method:'GET'},new URL('https://example.test/api/directory'),d).cdnCacheControl;
+    const people=Array.from({length:9},(_,i)=>person(41+i));
+    for(const p of people)await save('/meps/'+p.identifier,{},[p],7*86400_000-60000);
+    let release,finishLast,reads=0;
+    const last=new Promise(resolve=>finishLast=resolve);
+    const gate=new Promise(resolve=>release=resolve);
+    globalThis.fetch=async url=>{
+      const endpoint=new URL(url).pathname;
+      if(endpoint.endsWith('/meps/show-current'))return Response.json({data:people});
+      if(endpoint.endsWith('/corporate-bodies/show-current'))return Response.json({data:[]});
+      const id=endpoint.split('/').at(-1);
+      if(!people.some(p=>p.identifier===id))throw Error('Unexpected fixture source '+url);
+      reads++;
+      await (reads===9?last:gate);
+      return Response.json({data:[{...person(id),hasMembership:[]}]});
+    };
+    const {odpDirectory,profileFreshness}=await import(${moduleUrl});
+    const first=await until(async()=>{const d=await odpDirectory();return d.index.complete&&d;});
+    const now=Date.now();Date.now=()=>now+120000;
+    const pending=await odpDirectory();
+    await until(()=>reads===1);
+    release();
+    await until(()=>profileFreshness().overdue===1);
+    const second=await odpDirectory();
+    finishLast();
+    const done=await until(async()=>{const d=await odpDirectory();return !d.directoryCache.refreshInProgress&&d;});
+    console.log(JSON.stringify({policies:[first,pending,second,done].map(policy),reads,old:pending.members[0].committees,newRows:done.members.map(m=>m.committees)}));process.exit(0);
+  `);
+  assert.match(out.policies[0],/^public/);
+  assert.deepEqual(out.policies.slice(1,3),['no-store','no-store']);
+  assert.match(out.policies[3],/^public/);
+  assert.equal(out.reads,9);assert.equal(out.old[0][0],'6572');
+  assert(out.newRows.every(rows=>rows.length===0));
+});
+
+test('failed renewal keeps the directory transient until a successful retry',async t=>{
+  const out=await run(t,`
+    // Keep renewal independent of the Brussels midnight roster refresh.
+    const noon=Math.floor(Date.now()/86400000)*86400000+12*3600000;
+    Date.now=()=>noon;
+    const {apiCachePolicy}=await import(${JSON.stringify(new URL('./response-cache.mjs',import.meta.url).href)});
+    const policy=d=>apiCachePolicy({method:'GET'},new URL('https://example.test/api/directory'),d).cdnCacheControl;
+    await save('/meps/43',{},[person(43)],7*86400_000-60000);
+    let reads=0;
+    globalThis.fetch=async url=>{
+      const endpoint=new URL(url).pathname;
+      if(endpoint.endsWith('/meps/show-current'))return Response.json({data:[person(43)]});
+      if(endpoint.endsWith('/corporate-bodies/show-current'))return Response.json({data:[]});
+      if(endpoint.endsWith('/meps/43'))return ++reads===1?new Response('{}',{status:500}):Response.json({data:[person(43)]});
+      throw Error('Unexpected fixture source '+url);
+    };
+    const {odpDirectory,profileFreshness}=await import(${moduleUrl});
+    await until(async()=>(await odpDirectory()).index.complete);
+    let now=Date.now()+120000;Date.now=()=>now;
+    await odpDirectory();
+    await until(()=>profileFreshness().overdue===1&&!profileFreshness().due.length);
+    const failed=await odpDirectory(),during=reads;
+    now+=3600001;
+    const settled=await until(async()=>{const d=await odpDirectory();return !d.directoryCache.refreshInProgress&&d;});
+    console.log(JSON.stringify({during,reads,failed:policy(failed),settled:policy(settled)}));process.exit(0);
+  `);
+  assert.equal(out.during,1);assert.equal(out.failed,'no-store');
+  assert.equal(out.reads,2);assert.match(out.settled,/^public/);
 });

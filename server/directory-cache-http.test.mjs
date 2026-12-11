@@ -18,7 +18,8 @@ test('directory polling and conditional reads cannot retain a loading membership
     for (const [key, value] of Object.entries({limit: 1000, offset: 0, format: 'application/ld+json'})) url.searchParams.set(key, value);
     await writeFile(path.join(directory, createHash('sha256').update(url.href).digest('hex') + '.json'), JSON.stringify({url: url.href, fetchedAt: Date.now(), payload: {data}}));
   }
-  await writeFile(path.join(directory, 'sync-state.json'), JSON.stringify({lastSuccess: new Date().toISOString(), lastAttempt: new Date(Date.now() + 86400_000).toISOString()}));
+  const lastSuccess = new Date().toISOString();
+  await writeFile(path.join(directory, 'sync-state.json'), JSON.stringify({lastSuccess, lastAttempt: new Date(Date.now() + 86400_000).toISOString()}));
   let finishProfile;
   const profileReady = new Promise(resolve => {finishProfile = resolve;});
   globalThis.fetch = async value => {
@@ -41,6 +42,7 @@ test('directory polling and conditional reads cannot retain a loading membership
   const first = await originalFetch(url);
   assert.equal(first.status, 200);
   const initial = await first.json();
+  assert.equal(initial.sync.lastSuccess, lastSuccess);
   assert.equal(initial.index.complete, false);
   assert.equal(initial.index.loaded, 0);
   assert.equal(initial.members[0].committees, null);

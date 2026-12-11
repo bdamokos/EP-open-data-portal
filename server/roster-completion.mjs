@@ -122,8 +122,16 @@ export async function completeRoster(evidence,{listed,date,known=new Set(),serve
     const before=prior(id),{node,source,groups,country:represented}=record||unreadable(evidence,id,before);
     if(!node)continue;
     const org=groups.filter(row=>covers(row,date)).map(row=>row.org);
-    const group=(org.length===1?groupCodes.get(org[0]):null)||before?.groupCode||null,country=before?.country||represented;
-    added.push({id,reason,source,node:{...node,
+    const activeGroup=org.length===1?groupCodes.get(org[0]):null;
+    const group=activeGroup||before?.groupCode||null,country=before?.country||represented;
+    const previous=field=>before?.repairFields
+      ? before.repairFields[field]??{basis:'prior-observation',source:null}
+      : {basis:'prior-observation',source:before?.source||null};
+    const fields={
+      country:before?.country?previous('country'):represented?{basis:'mandate',source}:null,
+      group:activeGroup?{basis:'group-membership',organization:org[0],source}:group?previous('group'):null,
+    };
+    added.push({id,reason,source,fields,node:{...node,
       ...(country?{'api:country-of-representation':country}:{}),...(group?{'api:political-group':group}:{})}});
     sources.set(source.url,source);
   }

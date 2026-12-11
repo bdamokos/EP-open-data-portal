@@ -19,10 +19,12 @@ function writeObservation(store,generation,key,kind,observation,at) {
   store.db.prepare('INSERT OR REPLACE INTO sources VALUES (?,?,?,?,?,1)').run(generation,key,kind,JSON.stringify(observation),at);
   store.set('demographicRevision',(store.get('demographicRevision')||0)+1);
 }
-export function retainDemographicRecord(store,generation,id,record,{kind='profile'}={}) {
+export function retainDemographicRecord(store,generation,id,record,{kind='profile',repairFields}={}) {
   const person=record.payload?.data?.find(node=>demographicPerson(node,id));
   if(!person)throw Object.assign(Error('Missing exact demographic person.'),{code:'missing_person'});
   const observation=demographicObservation(person,{id,url:record.url,retrievedAt:record.fetchedAt,kind});
+  // Writer-only evidence. A subsequent real listing replaces it with a raw observation.
+  if(kind==='roster'&&repairFields)observation.repairFields=repairFields;
   store.transaction(()=>{
     const prior=store.source(generation,`demographic:${kind}:${id}`)?.work;
     if(prior&&Date.parse(prior.retrievedAt)>Date.parse(observation.retrievedAt))return;
@@ -37,13 +39,28 @@ export function retainDemographicAttempt(store,generation,id,{url=ODP_BASE+'/mep
 export function retainRosterAttempt(store,generation,{url,status,at=new Date(store.clock()).toISOString()}) {
   store.transaction(()=>writeObservation(store,generation,'demographic:roster-attempt','demographic-roster-attempt',{id:null,url,status,at},at));
 }
+// Only an actual listing can supply a record-level citation for both fields.
+// Older repairs saved a person or term URL without individual field origins.
+export function rosterRepairFields(observation) {
+  return observation.repairFields??(observation.url?.split('?')[0]===ODP_BASE+'/meps/show-current'?null:{});
+}
 export function demographicMetadata(id,observations=[],attempt=null,rosterAttempt=null) {
   const result={},provenance={};
   for(const field of fields) {
     // Country is representation on the roster, never citizenship on a profile.
     const relevant=observations.filter(o=>field!=='api:country-of-representation'||o.kind==='roster');
-    const sources=relevant.map(o=>({url:o.url,retrievedAt:o.retrievedAt,language:o.language,field,values:o.fields[field]||[]}));
-    const supplied=[...new Set(sources.flatMap(s=>s.values))];
+    // A carried value can be known even when its original citation is lost.
+    const supplied=[...new Set(relevant.flatMap(o=>o.fields[field]||[]))];
+    const sources=relevant.flatMap(o=>{
+      const values=o.fields[field]||[];
+      const repair=field==='api:country-of-representation'&&rosterRepairFields(o);
+      if(repair) {
+        const source=repair.country?.source;
+        if(!source?.url||!source.fetchedAt)return [];
+        return [{url:source.url,retrievedAt:iso(source.fetchedAt),language:o.language,field,values}];
+      }
+      return [{url:o.url,retrievedAt:o.retrievedAt,language:o.language,field,values}];
+    });
     const valid=value=>field==='bday'?validDay(value):field==='hasGender'?sourceGender(value)!==null:typeof value==='string'&&/^[A-Z]{2}$/.test(value);
     const profileObserved=relevant.some(o=>o.kind==='profile'),isAcquired=field==='api:country-of-representation'?relevant.length>0:profileObserved;
     const fieldAttempt=field==='api:country-of-representation'?rosterAttempt:attempt;
