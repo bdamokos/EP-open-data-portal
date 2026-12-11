@@ -26,7 +26,7 @@ import {STORY_FACTS_VERSION} from './story-facts-model.mjs';
 import {topicCollectionDue} from './topics-collector.mjs';
 import {validCommitteeWork,committeeDraftId} from './committee-amendments.mjs';
 import {prepareCommitteeList,scheduleCommitteeDiscovery,prepareCommitteeAmendments,committeePreparationDue} from './committee-amendments-worker.mjs';
-import {retainDemographicRecord,retainDemographicAttempt,retainRosterAttempt,demographicPerson} from './demographic-metadata.mjs';
+import {retainDemographicRecord,retainDemographicAttempt,retainRosterAttempt,demographicPerson,rosterRepairFields} from './demographic-metadata.mjs';
 import {cataloguePage,acquisitionMode,observeSource,finishAvailabilityWrite} from './availability-history.mjs';
 import {groupHistoryTask,scheduleGroupHistory} from './group-history.mjs';
 import {RosterEvidence,completeRoster,nameNode,inCompletedTerm,rosterRepairDue,scheduleRosterRepair} from './roster-completion.mjs';
@@ -899,11 +899,8 @@ export class ActivityWorker {
       prior:id=>{
         const held=this.store.source(generation,'demographic:roster:'+id)?.work;
         if(!held)return null;
-        // Legacy repairs have no per-field origins. Only a real roster can
-        // supply a fallback citation for both fields.
-        const listed=held.url?.split('?')[0]===ODP_BASE+'/meps/show-current';
         return {name:held.label,groupCode:held.groupCode,country:held.fields?.['api:country-of-representation']?.[0]||null,
-          source:{url:held.url,fetchedAt:held.retrievedAt},repairFields:held.repairFields??(listed?null:{})};
+          source:{url:held.url,fetchedAt:held.retrievedAt},repairFields:rosterRepairFields(held)};
       }});
   }
   // A dated roster read again shows whom the saved one had left out, and when.

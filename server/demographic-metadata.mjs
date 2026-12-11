@@ -39,6 +39,11 @@ export function retainDemographicAttempt(store,generation,id,{url=ODP_BASE+'/mep
 export function retainRosterAttempt(store,generation,{url,status,at=new Date(store.clock()).toISOString()}) {
   store.transaction(()=>writeObservation(store,generation,'demographic:roster-attempt','demographic-roster-attempt',{id:null,url,status,at},at));
 }
+// Only an actual listing can supply a record-level citation for both fields.
+// Older repairs saved a person or term URL without individual field origins.
+export function rosterRepairFields(observation) {
+  return observation.repairFields??(observation.url?.split('?')[0]===ODP_BASE+'/meps/show-current'?null:{});
+}
 export function demographicMetadata(id,observations=[],attempt=null,rosterAttempt=null) {
   const result={},provenance={};
   for(const field of fields) {
@@ -48,8 +53,9 @@ export function demographicMetadata(id,observations=[],attempt=null,rosterAttemp
     const supplied=[...new Set(relevant.flatMap(o=>o.fields[field]||[]))];
     const sources=relevant.flatMap(o=>{
       const values=o.fields[field]||[];
-      if(field==='api:country-of-representation'&&o.repairFields) {
-        const source=o.repairFields.country?.source;
+      const repair=field==='api:country-of-representation'&&rosterRepairFields(o);
+      if(repair) {
+        const source=repair.country?.source;
         if(!source?.url||!source.fetchedAt)return [];
         return [{url:source.url,retrievedAt:iso(source.fetchedAt),language:o.language,field,values}];
       }

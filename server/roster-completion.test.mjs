@@ -236,6 +236,9 @@ test('successive repairs retain separate country and group observations',withSto
     assert.deepEqual(saved.repairFields,repair.fields);
     const country=row=>demographicMetadata('2',[row]).demographicProvenance['api:country-of-representation'];
     assert.deepEqual(country(saved).sources.map(({url,retrievedAt})=>[url,retrievedAt]),[[prior.url,priorAt]]);
+    const legacy={...saved};
+    delete legacy.repairFields;
+    assert.equal(country(legacy).value,'MT');assert.deepEqual(country(legacy).sources,[]);
     const unknown=country({...saved,repairFields:{country:{source:null}}});
     assert.equal(unknown.value,'MT');assert.deepEqual(unknown.sources,[]);
     assert(!JSON.stringify(store.get('rosterSitting')).includes('repairFields'));
