@@ -23,10 +23,22 @@ export function FollowupBatch({ids,language,children,saved}:{ids:string[];langua
     const controller=new AbortController();
     // Public lists reuse the same private, read-only status check as Following.
     // The local selection is never put into the page URL or a GET query.
-    postSavedQuestions(language,key.split(','),undefined,controller.signal).then(response=>{
-      if(!controller.signal.aborted)setResult({key,language,data:response.followups??null});
-    }).catch(()=>{/* Optional context. The question and answer remain usable. */});
-    return ()=>controller.abort();
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    const delays=[2000,6000];
+    const lookup=async()=>{
+      try{
+        const response=await postSavedQuestions(language,key.split(','),undefined,controller.signal);
+        if(controller.signal.aborted)return;
+        // A busy reader returns null. Do not retry empty matches or HTTP errors.
+        if(response.followups===null&&delays.length){
+          timer=setTimeout(lookup,delays.shift());
+          return;
+        }
+        setResult({key,language,data:response.followups??null});
+      }catch{/* Optional context. The question and answer remain usable. */}
+    };
+    lookup();
+    return ()=>{clearTimeout(timer);controller.abort();};
   },[key,language,standalone]);
   const page=standalone?(result?.key===key&&result.language===language?result.data:null):saved;
   const entries=new Map(useContext(Batch));

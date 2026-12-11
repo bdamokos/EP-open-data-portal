@@ -51,7 +51,7 @@ async function harness(t,items=[member()],v2=false,dossiers=[]) {
  const holdNextDetail=()=>{let started,release;const ready=new Promise(resolve=>started=resolve),wait=new Promise(resolve=>release=resolve);memberGate={started,wait};return {ready,release};};
  const holdNextStatus=()=>{let started,release;const ready=new Promise(resolve=>started=resolve),wait=new Promise(resolve=>release=resolve);statusGate={started,wait};return {ready,release};};
  const holdNextManifest=()=>{let started,release;const ready=new Promise(resolve=>started=resolve),wait=new Promise(resolve=>release=resolve);manifestGate={started,wait};return {ready,release};};
- return {load:path=>loadModule(path),setRawFailure:value=>rawFailure=value,setFailures:(errors,delayed='')=>{routeFailures=errors;delayedFailure=delayed;},holdNextManifest,tick,setMembershipLists:lists=>membershipLists=lists,invalidMembership:value=>invalidMembership=value,window,container,controls,requests,opened,holdNextDetail,holdNextStatus,setFollowups:value=>followups=value,setQuestionAnswers:answers=>questionAnswers=answers,render,click,check,background,setStatus:extra=>Object.assign(status,extra),setDetail:(next,rich=[])=>{ids=next;entries=rich;},setMemberDetail:value=>memberDetail=value,fail:(route,status=503)=>{fail=route;failureStatus=status;},conflict:()=>conflict++,item:()=>controls.savedStore.snapshot().items[0],clear:()=>act(async()=>root.render(null)),defer:()=>defer=true,finish:()=>act(async()=>{for(const finish of waiting.splice(0))finish();}),max:()=>maxInflight};
+ return {mount:node=>act(async()=>root.render(node)),load:path=>loadModule(path),setRawFailure:value=>rawFailure=value,setFailures:(errors,delayed='')=>{routeFailures=errors;delayedFailure=delayed;},holdNextManifest,tick,setMembershipLists:lists=>membershipLists=lists,invalidMembership:value=>invalidMembership=value,window,container,controls,requests,opened,holdNextDetail,holdNextStatus,setFollowups:value=>followups=value,setQuestionAnswers:answers=>questionAnswers=answers,render,click,check,background,setStatus:extra=>Object.assign(status,extra),setDetail:(next,rich=[])=>{ids=next;entries=rich;},setMemberDetail:value=>memberDetail=value,fail:(route,status=503)=>{fail=route;failureStatus=status;},conflict:()=>conflict++,item:()=>controls.savedStore.snapshot().items[0],clear:()=>act(async()=>root.render(null)),defer:()=>defer=true,finish:()=>act(async()=>{for(const finish of waiting.splice(0))finish();}),max:()=>maxInflight};
 }
 const cards=h=>[...h.container.querySelectorAll('.explorer-saved-items>article')];
 const rows=card=>[...card.querySelectorAll('.explorer-saved-disclosure')];
@@ -203,6 +203,20 @@ test('a manual failure replaces the prepared deadline with a one-minute retry',a
  assert.equal(h.requests.filter(x=>x.route==='following-status').length,count+1);
  assert.equal(h.container.querySelector('.explorer-saved-count').textContent,'1 new');
 });
+test('A public question list recovers from a busy reader without navigation and bounds retries',async t=>{
+ const h=await harness(t,[],true),id='E-10-2026-003031';
+ const {FollowupBatch,FollowupList}=await h.load('/src/QuestionFollowups.tsx');
+ const mount=()=>h.mount(createElement(FollowupBatch,{ids:[id],language:'en'},createElement(FollowupList,{id,language:'en',renderQuestion:()=>null})));
+ const posts=()=>h.requests.filter(x=>x.route==='saved').length;
+ h.setFollowups(null);await mount();assert.equal(posts(),1);
+ h.setFollowups({ready:true,records:[{id,followups:[{id:'E-10-2026-004284',title:'Later question',date:'2026-10-01',authors:[],sameAuthor:true}]}]});
+ await h.tick(2000);assert.equal(h.container.querySelector('.followup-title').textContent,'Later question');
+ await h.tick(10000);assert.equal(posts(),2);
+ await h.clear();h.setFollowups(null);await mount();
+ await h.tick(2000);await h.tick(6000);await h.tick(60000);assert.equal(posts(),5);
+ await h.clear();await mount();await h.clear();await h.tick(60000);assert.equal(posts(),6);
+});
+
 test('Saved retries missing follow-ups in the same generation without reprocessing answers',async t=>{
  const id='E-10-2026-003031',h=await harness(t,[{kind:'question',id,title:'Question',savedAt:1}],true);
  const clock=installRetryClock(t);clock.pin(Date.now());
