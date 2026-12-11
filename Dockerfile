@@ -1,19 +1,4 @@
 ARG NODE_IMAGE=node:26.14.0-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389
-# The API process runs on Node's unofficial pointer-compression build of the
-# same version: its V8 heap needs fewer bytes per object, so the API process
-# uses about a quarter less memory. Each isolate's heap is capped at 4 GiB.
-FROM scratch AS node-pc-amd64
-ADD --checksum=sha256:53cfacd566d0e8cf7dc9bf118eb00d032211a3f752f57811afc42115dca0be64 \
-    https://unofficial-builds.nodejs.org/download/release/v26.14.0/node-v26.14.0-linux-x64-pointer-compression.tar.gz /node.tar.gz
-FROM scratch AS node-pc-arm64
-ADD --checksum=sha256:e3a362e0a538d63e3d43c5828ff3b9f479050230dbd15cc342c8bd0d0912ccd1 \
-    https://unofficial-builds.nodejs.org/download/release/v26.14.0/node-v26.14.0-linux-arm64-pointer-compression.tar.gz /node.tar.gz
-FROM node-pc-${TARGETARCH} AS node-pc-archive
-FROM ${NODE_IMAGE} AS node-pc
-RUN --mount=from=node-pc-archive,target=/archive \
-    mkdir -p /opt/node-pc && tar -xzf /archive/node.tar.gz -C /opt/node-pc \
-      --no-same-owner --strip-components=1 --wildcards '*/bin/node'
-
 FROM ${NODE_IMAGE} AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -48,8 +33,6 @@ ENV NODE_ENV=production HOST=0.0.0.0 PORT=8790 APP_REVISION=${APP_REVISION} \
 # the largest freed block and keep such blocks. Measured a further ~25 MiB less
 # resident memory, with no measurable CPU change.
 ENV MALLOC_ARENA_MAX=2 MALLOC_MMAP_THRESHOLD_=131072 MALLOC_TRIM_THRESHOLD_=262144
-ENV EXPLORER_API_NODE=/opt/node-pc/bin/node
-COPY --from=node-pc /opt/node-pc /opt/node-pc
 COPY --from=dependencies /app/node_modules ./node_modules
 COPY --from=dependencies /app/package.json /app/package-lock.json ./
 COPY --from=build /runtime-server ./server

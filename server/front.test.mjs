@@ -16,7 +16,7 @@ writeFileSync(path.join(root,'dist','assets','app.js'),'export {};');
 process.env.EXPLORER_DIST_DIR=path.join(root,'dist');
 process.env.ERROR_LOG_DIR=path.join(root,'diagnostics');
 // The config module reads the environment once, so load the server modules after setting it.
-const {apiExecPath,createFront,stopFrontServices}=await import('./front.mjs');
+const {createFront,stopFrontServices}=await import('./front.mjs');
 const {HttpError}=await import('./http-utils.mjs');
 test.after(()=>rmSync(root,{recursive:true,force:true}));
 
@@ -39,11 +39,6 @@ const get=(port,path,headers={},method='GET')=>new Promise((resolve,reject)=>{
     response.on('end',()=>resolve({response,body:Buffer.concat(chunks).toString()}));
   });
   request.on('error',reject);request.end();
-});
-
-test('the API process runs on EXPLORER_API_NODE when it is set',loopback,()=>{
-  assert.equal(apiExecPath({}),process.execPath);
-  assert.equal(apiExecPath({EXPLORER_API_NODE:'/opt/node-pc/bin/node'}),'/opt/node-pc/bin/node');
 });
 
 test('health checks and static files never reach the API process',loopback,async t=>{
