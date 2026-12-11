@@ -143,7 +143,7 @@ export function checkSaved(language:string,force=false, ui: import('./uiI18n.mjs
       const ids=questions.map(item=>item.id);
       if(questionsDone===questionKey){
         if(!followupRetry||Date.now()<followupRetry.at)return;
-        followupRetry={at:Date.now()+4*60*60_000,fast:false};
+        followupRetry={at:lastStatus+4*60*60_000,fast:false};
         try{
           const retry=await postSavedQuestions(language,ids,ui);
           if(retry.followups?.ready){

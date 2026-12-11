@@ -221,6 +221,27 @@ test('Saved retries missing follow-ups in the same generation without reprocessi
  assert.equal(posts(),2);
 });
 
+test('A failed optional retry preserves answers and waits for the next regular check',async t=>{
+ const id='E-10-2026-003031',h=await harness(t,[{kind:'question',id,title:'Question',savedAt:1}],true);
+ const clock=installRetryClock(t);clock.pin(Date.now());
+ const posts=()=>h.requests.filter(x=>x.route==='saved').length;
+ h.setFollowups(null);
+ await h.render('en',false,false);await settle();
+ h.fail('saved');
+ const gate=h.holdNextStatus();
+ clock.jump(60_000);await h.tick(60_000);await gate.ready;
+ clock.jump(500);gate.release();await settle();
+ assert.equal(posts(),2);
+ assert.equal(h.controls.savedStore.snapshot().questionCheckState,'available');
+ h.fail('');h.setFollowups({ready:true,records:[]});
+ clock.jump(60_000);await h.tick(60_000);await settle();
+ assert.equal(posts(),2);
+ const rest=4*60*60_000-60_000-500;
+ clock.jump(rest);await h.tick(rest);await settle();
+ assert.equal(posts(),3);
+ assert.equal(h.controls.savedStore.snapshot().followups.ready,true);
+});
+
 test('question-only status failures recover on schedule despite a cached prepared status',async t=>{
  const start=Date.now();
  const h=await harness(t,[{kind:'question',id:'E-10-2026-003031',title:'Question',savedAt:1,baseline:{revision:'one',answerIds:[]},current:{revision:'one',answerIds:[]}}],true);const clock=installRetryClock(t);clock.pin(start);
