@@ -141,6 +141,9 @@ test('people the writer found missing from the roster are current members, witho
   assert.deepEqual(ids(out.waiting),[124760,197410,256810,256960]);assert.equal(out.waiting.directoryCache.awaitingRosterCheck,true);
   assert.equal(out.after.directory.directoryCache.awaitingRosterCheck,false);
   assert.deepEqual([out.after.profile.countryCode,out.after.profile.groupCode,out.after.profile.currentAffiliation.status],['FI','PPE','matched']);
+  assert.deepEqual(out.after.profile.currentAffiliation.sources,[]);
+  assert.equal(out.after.profile.sources.length,1);
+  assert.deepEqual(Object.keys(out.after.profile.currentAffiliation).sort(),['day','error','personId','sources','status']);
   assert.equal(out.after.names[0].name,'Same Name');
   assert.equal(out.calls.filter(url=>url.includes('/meps/show-current')).length,1);
 });

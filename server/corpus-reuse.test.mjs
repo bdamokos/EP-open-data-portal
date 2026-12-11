@@ -580,3 +580,23 @@ test('odpSpeeches restarts the 51 saved / 52 public continuation when retained r
   const unbound=await odpSpeeches('42','en',50,{request,readCorpusPage});
   assert.equal(unbound.offset,0);assert.equal(unbound.restarted,true);
 });
+
+test('public speech pages consume missing hits without repeating the last resolved speech',async()=>{
+  const {odpSpeeches}=await import('./odp.mjs');
+  const rows=Array.from({length:51},(_,i)=>activity(i+1));
+  const read=async(offset,total,omitAll=false)=>odpSpeeches('42','en',offset,{catalogue:'public',request:async()=>{
+    const page=rows.slice(offset,offset+50);
+    return {fetchedAt,payload:{data:omitAll?[]:page.filter(row=>row!==rows[1]),meta:{total},
+      searchResults:{hits:page.map(({id})=>({id}))}}};
+  }});
+  const first=await read(0,51);
+  assert.equal(first.items.length,49);assert.equal(first.coverage.missing,1);
+  assert.equal(first.pagination.nextOffset,50);
+  const last=await read(first.pagination.nextOffset,51);
+  assert.deepEqual(last.items.map(row=>row.id),[rows[50].activity_id]);
+  assert.equal(last.pagination.nextOffset,null);
+  const unknown=await read(0,undefined,true);
+  assert.equal(unknown.total,null);assert.equal(unknown.coverage.missing,50);
+  assert.equal(unknown.pagination.nextOffset,50);
+  assert.equal((await read(50)).pagination.nextOffset,null);
+});

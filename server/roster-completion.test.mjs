@@ -75,6 +75,8 @@ test('a known member whose record is left out of the answer or gone is kept, wit
   const prior=id=>id==='8'?{name:'Off LIST',country:'MT',groupCode:'S&D',source:{url:'https://example.test/roster',fetchedAt:at}}:null;
   const {added,departed}=await complete(evidence([],{termList:['1','2','7','9']}),{listed:['1'],date:today,known:new Set(['1','2','7','8']),prior});
   assert.deepEqual(added.map(({id,reason,node})=>[id,reason,node.label]),[['2','mandate-row-missing','Lost ROW'],['7','record-unavailable','Term 7'],['8','record-unavailable','Off LIST']]);
+  assert.deepEqual(added[2].fields.group,{basis:'prior-observation',source:prior('8').source});
+  assert.deepEqual(added[2].fields.country,added[2].fields.group);
   assert.equal(added[2].node['api:country-of-representation'],'MT');assert.deepEqual(departed,[]);
   const single=new RosterEvidence({clock:()=>Date.parse(at),request:async endpoint=>{if(endpoint==='/meps')return upstream([],{termList:['1','7']})(endpoint);throw Object.assign(new Error('Not found'),{status:404});}});
   assert.deepEqual((await complete(single,{listed:['1'],date:today,known:new Set(['7'])})).added.map(({id})=>id),['7']);
@@ -125,6 +127,15 @@ test('the daily roster task saves the completed roster, member details and the g
   assert.deepEqual(store.db.prepare('SELECT id FROM members ORDER BY id').all().map(member=>member.id),['1','2','3','6']);
   assert.deepEqual(store.get('rosterCompletion').added,['2','3','6']);
   assert.deepEqual(store.get('rosterSitting').map(node=>[node.identifier,node['api:country-of-representation']]),[['1','FR'],['2','GR'],['3','FR'],['6',undefined]]);
+  const audit=store.get('rosterEvidence');
+  assert.equal(audit.checkedAt,at);assert.match(audit.listing[0].url,/show-current/);
+  const repair=audit.repairs.find(row=>row.id==='2');
+  assert.equal(repair.reason,'mandate-row-missing');
+  assert.equal(repair.fields.group.organization,'org/7018');
+  assert.equal(repair.fields.country.basis,'mandate');
+  assert.match(repair.fields.country.source.url,/meps\/2,3,4,5,6/);
+  assert.equal(repair.fields.country.source.fetchedAt,at);
+  assert(!store.get('rosterSitting').some(row=>'fields' in row||'reason' in row));
   const saved=store.source(generation,'demographic:roster:2').work;
   assert.equal(saved.groupCode,'PPE');assert.deepEqual(saved.fields['api:country-of-representation'],['GR']);assert.match(saved.url,/\/meps\/2,3,4,5,6/);
   const gap=store.status().rosterGap;

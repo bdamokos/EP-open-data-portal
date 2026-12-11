@@ -1,3 +1,4 @@
+import {speechSearchPage} from './speech-search-page.mjs';
 import {backfillContext,checkBackfillCapacity} from './base-source-backfill-context.mjs';
 import {retainBaseObservation} from './base-source-store.mjs';
 import {retainedSpeechPage} from './corpus-speeches.mjs';
@@ -541,6 +542,8 @@ export async function odp(
 // missing from it.
 let rosterCompletion=()=>null,rosterSitting=()=>[];
 const completedRosters=new WeakMap();
+// Rows supplied by the writer are not evidence from the HTTP reader's URL.
+const writerRosterRows=new WeakSet();
 export function setRosterCompletion(read,readSitting){rosterCompletion=read;rosterSitting=readSitting;}
 function readRosterCompletion(){try {return rosterCompletion()||null;}catch{/* No saved index: the roster stands as supplied. */return null;}}
 async function completedOdp(endpoint,params={},options={}) {
@@ -555,6 +558,7 @@ async function completedOdp(endpoint,params={},options={}) {
   let sitting;try {sitting=rosterSitting();}catch {return record;}
   const missing=sitting.filter(({identifier})=>!listed.has(identifier)&&(recent||added.has(identifier)));
   const superseded=recent&&sitting.length&&new Date(record.fetchedAt).getTime()<Date.parse(completion.checkedAt);
+  for(const row of superseded?sitting:missing)writerRosterRows.add(row);
   const payload=superseded?{...record.payload,data:sitting}:missing.length?{...record.payload,data:[...record.payload.data,...missing]}:record.payload;
   completedRosters.set(record.payload,{key,payload});
   return {...record,payload};
@@ -743,7 +747,7 @@ let directoryDetailsPromise;
 let directoryDetailWork;
 let committeeDetails = {complete:false,loaded:0,total:0,failed:0,error:null};
 export const DIRECTORY_VERSION = 8;
-export const PROFILE_VERSION = 10;
+export const PROFILE_VERSION = 11;
 let directoryError = null;
 let indexPromise;
 let indexState = {
@@ -754,6 +758,8 @@ let indexState = {
   error: null,
 };
 const profileIndex = new Map();
+const PROFILE_TTL=7*24*60*60*1000;
+const profileRetryAt=new Map();
 async function directoryData() {
   const day = today(), completedAt = readRosterCompletion()?.checkedAt || null;
   if (
@@ -805,7 +811,7 @@ async function directoryData() {
     startDirectoryDetails(directoryDetailWork);
     directoryError = null;
     const ids = new Set(directory.members.map(member => member.id));
-    for (const id of profileIndex.keys()) if (!ids.has(id)) profileIndex.delete(id);
+    for (const id of profileIndex.keys()) if (!ids.has(id)) {profileIndex.delete(id);profileRetryAt.delete(id);}
     const loaded = directory.members.filter(member => profileIndex.has(member.id)).length;
     indexState = {
       complete: loaded === directory.members.length,
@@ -909,7 +915,7 @@ async function mepRecord(id, force = false, {priority='interactive',memory=true}
   const record = await odp(
     `/meps/${id}`,
     {},
-    { force, ttl: 7 * 24 * 60 * 60 * 1000, priority, memory, validate },
+    { force, ttl: PROFILE_TTL, priority, memory, validate },
   );
   const person = record.payload.data[0];
   if (!person || String(person.identifier) !== String(id))
@@ -936,7 +942,7 @@ async function loadProfile(id, force = false, {priority='interactive',memory=tru
   if (matches.length > 1) affiliationError = 'Current roster affiliation is ambiguous.';
   const current = matches.length === 1 ? memberSummary(matches[0]) : null;
   const sourceSummary = source => ({url:source.url,fetchedAt:new Date(source.fetchedAt).toISOString(),stale:Boolean(source.stale)});
-  const affiliationSources = (roster?.sources || []).map(sourceSummary);
+  const affiliationSources = current&&writerRosterRows.has(matches[0])?[]:(roster?.sources || []).map(sourceSummary);
   const result = {
     ...memberSummary(person),
     countryCode: current?.countryCode ?? null,
@@ -957,7 +963,12 @@ async function loadProfile(id, force = false, {priority='interactive',memory=tru
     fetchedAt: new Date(record.fetchedAt).toISOString(),
     sources: [sourceSummary(record), ...affiliationSources],
   };
-  profileIndex.set(Number(id), result);
+  // An older read can finish its roster lookup after a forced feed refresh.
+  const key=Number(id);
+  if(!(Date.parse(profileIndex.get(key)?.fetchedAt)>record.fetchedAt)) {
+    profileIndex.set(key,result);
+    profileRetryAt.delete(key);
+  }
   return {profile:result,record};
 }
 export async function odpProfile(id, force = false, options={}) {
@@ -1011,6 +1022,36 @@ export async function odpProfileWithMemberships(id) {
     membershipHistory:wireMembershipHistory(membershipHistory),
     committeeMemberships:wireCommitteeMemberships(currentRosterMatched?committeeMemberships:{...committeeMemberships,items:committeeMemberships.items.map(card=>({...card,roles:[],periods:card.periods.map(period=>({...period,current:false}))}))}),
   };
+}
+// Keep the last usable projection while refreshing a bounded batch. This
+// runs independently of missing profiles and shares the background queue.
+let renewingProfiles=false;
+// Internal diagnostics only. A missing profile is tracked by indexState.
+export function profileFreshness(now=Date.now()) {
+  let oldest=null,overdue=0;
+  const due=[];
+  for(const {id} of directory?.members||[]) {
+    const fetchedAt=profileIndex.get(id)?.fetchedAt;
+    if(!fetchedAt)continue;
+    if(!oldest||fetchedAt<oldest)oldest=fetchedAt;
+    if(now-Date.parse(fetchedAt)<PROFILE_TTL)continue;
+    overdue++;
+    if(!(profileRetryAt.get(id)>now)&&due.length<8)due.push(id);
+  }
+  return {oldest,overdue,due};
+}
+function refreshExpiredProfiles() {
+  if(renewingProfiles)return;
+  const {due}=profileFreshness();
+  if(!due.length)return;
+  renewingProfiles=true;
+  void (async()=>{
+    for(const id of due) {
+      if(!(Date.now()-Date.parse(profileIndex.get(id)?.fetchedAt)>=PROFILE_TTL))continue;
+      try {await odpProfile(id,false,{priority:'background',memory:false});}
+      catch {profileRetryAt.set(id,Date.now()+60*60_000);}
+    }
+  })().finally(()=>{renewingProfiles=false;});
 }
 function startIndex() {
   if (indexPromise || indexState.complete) return;
@@ -1097,7 +1138,8 @@ export async function odpDirectory({retryCommitteeDetails=false,lang=null}={}) {
   const d = await directoryData();
   if (directoryDetailWork) startDirectoryDetails(directoryDetailWork,{retry:retryCommitteeDetails});
   startIndex();
-  if (indexState.complete) scheduleSync();
+  scheduleSync();
+  refreshExpiredProfiles();
   await retainNationalParties();
   const day = today(), completion = readRosterCompletion();
   const members = d.members.map(m => {
@@ -1146,19 +1188,17 @@ export async function odpDirectory({retryCommitteeDetails=false,lang=null}={}) {
   };
 }
 export function orderedSpeeches(payload) {
-  const nodes = new Map(payload.data.map((n) => [n.id, n]));
-  const hits = payload.searchResults?.hits;
-  const activities = hits?.length
-    ? hits.map((h) => nodes.get(h.id)).filter(Boolean)
-    : payload.data;
-  return activities
+  return speechSummaries(speechSearchPage(payload));
+}
+function speechSummaries(page) {
+  return page.map(({node})=>node).filter(node=>node?.activity_id)
     .map(speechSummary)
     .sort(
       (a, b) => Date.parse(b.start || b.date) - Date.parse(a.start || a.date),
     );
 }
 export {speechSummary,transcriptFragments,chooseTranscript} from './speech-summary.mjs';
-export const SPEECH_LIST_VERSION=3;
+export const SPEECH_LIST_VERSION=4;
 export async function odpSpeeches(id, language, offset, {request=odp,readCorpusPage=request===odp?retainedSpeechPage:null,catalogue=null,revision=null}={}) {
   if(catalogue!==null&&!['retained','public'].includes(catalogue)||revision!==null&&!/^\d+:\d+$/.test(revision))throw new HttpError(400,'invalid_pagination','Invalid speech continuation.');
   // Older callers have only an offset. Restart their walk rather than guess
@@ -1190,12 +1230,19 @@ export async function odpSpeeches(id, language, offset, {request=odp,readCorpusP
     if(error.code!=='odp_no_content')throw error;
     return {items:[],total:null,offset,restarted,pagination:{catalogue:'public',revision:null,nextOffset:null},status:'unavailable',coverage:{status:'unavailable'},fetchedAt:error.source?new Date(error.source.fetchedAt).toISOString():null};
   }
-  const items=orderedSpeeches(record.payload),total=record.payload.meta?.total??items.length;
+  const page=speechSearchPage(record.payload),items=speechSummaries(page);
+  const end=offset+page.length,declared=record.payload.meta?.total;
+  const total=Number.isSafeInteger(declared)&&declared>=end?declared:null;
+  const more=total===null?page.length===50:end<total;
+  const missing=page.length-items.length;
+  const nextOffset=page.length&&more&&end<10000?end:null;
+  const partial=missing>0||total===null||(more&&nextOffset===null);
   return {
     items,
     total,
     offset,restarted,
-    pagination:{catalogue:'public',revision:null,nextOffset:items.length&&offset+items.length<total?offset+items.length:null},
+    pagination:{catalogue:'public',revision:null,nextOffset},
+    ...(partial?{coverage:{status:'partial',missing,total}}:{}),
     fetchedAt: new Date(record.fetchedAt).toISOString(),
   };
 }
@@ -1426,11 +1473,17 @@ export async function syncOdpFeeds({ force = false } = {}) {
       let changedMeps = 0,
         changedCommittees = 0;
       const current = new Set(d.members.map((m) => String(m.id)));
+      let profileFailure;
       for (const update of people.filter((p) => current.has(p.id))) {
-        const p = await odpProfile(update.id,false,{priority:'background'});
-        if (Date.parse(update.updated) > Date.parse(p.fetchedAt)) {
-          await odpProfile(update.id,true,{priority:'background'});
-          changedMeps++;
+        try {
+          const p = await odpProfile(update.id,false,{priority:'background'});
+          if (Date.parse(update.updated) > Date.parse(p.fetchedAt)) {
+            await odpProfile(update.id,true,{priority:'background'});
+            changedMeps++;
+          }
+        } catch(error) {
+          // Keep the previous watermark, but let unrelated updates through.
+          profileFailure??=error;
         }
       }
       // Retained bodies follow the feed in background batches on disk. A failure
@@ -1460,6 +1513,7 @@ export async function syncOdpFeeds({ force = false } = {}) {
         }
         changedCommittees++;
       }
+      if(profileFailure)throw profileFailure;
       syncState = {
         lastSuccess: began,
         lastAttempt: began,
