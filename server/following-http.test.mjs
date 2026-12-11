@@ -55,7 +55,7 @@ test('following and saved POST transports validate, version, cache and revalidat
     const r=await read(route);assert.equal(r.status,400,route);noStore(r);
   }
   const post=(body,route='saved?lang=fr&v='+API_VERSION,headers={})=>read(route,{method:'POST',headers:{'Content-Type':'application/json',...headers},body:typeof body==='string'?body:JSON.stringify(body)});
-  const posted=await post({questions:[id]});assert.equal(posted.status,200);noStore(posted);assert.equal(posted.body.questions[0].title,'Français');assert.equal(posted.body.members,undefined);
+  const posted=await post({questions:[id]});assert.equal(posted.status,200);noStore(posted);assert.equal(posted.body.questions[0].title,'Français');assert.equal(posted.body.members,undefined);assert.equal(posted.body.followups,null);
   const legacy=await read('saved?questions='+id+'&lang=fr&v='+API_VERSION);assert.equal(legacy.status,200);assert.deepEqual(posted.body.questions,legacy.body.questions);assert.equal((await read('saved?members=42&v='+API_VERSION)).status,400);
   assert.equal((await post({questions:[]})).status,200);
   assert.equal((await post({questions:Array.from({length:100},(_,i)=>'E-10-2026-'+String(i).padStart(6,'0'))})).status,200);

@@ -481,6 +481,29 @@ export function corpus() {
   const store=new CorpusStore(directory,{indexFile,readOnly:readerMode}),worker=readerMode?null:new CorpusWorker(store,options);
   service={store,worker,diskLimit,reader:new CorpusReader(directory,{indexFile})};return service;
 }
+// Optional page annotations must not monopolise the interactive search slot.
+let followupReader;
+const followupJobs=new Map();
+export async function corpusFollowups(ids,language,expectedGeneration) {
+  // The saved POST already validates at most 100 unique question IDs. Keep
+  // answer checks available when the optional corpus is offline or rebuilding.
+  if(!ids.length||!expectedGeneration||!booleanFromEnvironment('CORPUS_ENABLED'))return null;
+  try {
+    const {reader}=corpus();
+    followupReader??=new CorpusReader(reader.directory,{indexFile:reader.indexFile,timeoutMs:3000});
+    const key=JSON.stringify([expectedGeneration,language,ids]);
+    if(followupJobs.has(key))return followupJobs.get(key);
+    // A visible list and the background Following check can arrive together.
+    // Share identical work and allow just one waiting batch behind the reader.
+    if(followupJobs.size>=2)return null;
+    const pending=followupJobs.values().next().value;
+    const job=Promise.resolve(pending)
+      .then(()=>followupReader.query('question-followups',{ids,language,expectedGeneration}))
+      .catch(()=>null).finally(()=>followupJobs.delete(key));
+    followupJobs.set(key,job);
+    return job;
+  } catch {return null;}
+}
 export async function corpusStatus() {
   const {store,diskLimit,reader}=corpus();
   return reader.query('status',{diskBytes:await store.diskBytes(),diskLimit});

@@ -24,6 +24,8 @@ import {useEffect,useMemo,useRef,useState,type ReactNode} from 'react';
 import {Status} from './Status';
 import {savedKey,type SavedItem,type SavedStates} from './bookmarks.mjs';
 import {followEntries,isNewEntry,itemHasNew,readTogether,summarizeByType,LIST_LIMIT,NEW_WINDOW_MS,type FollowEntry} from './followUpdates.mjs';
+import {QuestionFollowups} from './InsightReaders';
+import {FollowupBatch} from './QuestionFollowups';
 import {humanDate} from './InsightCharts';
 import {SaveButton,useSaved,checkSaved,savedStore as store,requestedKeys,useSavedNow,useResolveSavedMembers} from './SavedControls';
 
@@ -72,7 +74,7 @@ function FollowCard({item,directoryMember,language,onMember,renderActivity,now,r
     </div>
     {item.availability==='outside-roster'&&membership.members[item.id]?.status!=='former'&&<p><UiMessage id="Saved.no_longer_on_the_current_roster"/></p>}
     {item.kind==='question'&&<p>{item.current?.answerIds?.length ? ui.t("Saved.answer_available") : ((item.availability==='available') ? ui.t("Saved.no_answer_yet") : ui.t("Saved.answer_availability_has_not_been_checked"))}</p>}
-    
+    {item.kind==='question'&&<QuestionFollowups id={item.id} language={language}/>}
     {!item.indexComplete&&<small><UiMessage id="Saved.some_updates_could_not_be_checked"/></small>}
     <div className="explorer-saved-actions">{(item.kind==='mep'||item.memberId)&&<button onClick={()=>{if(item.kind==='question')store.openQuestion(key);onMember(member,(item.kind==='question') ? item.id : undefined);}}>{(item.kind==='mep') ? ui.t("interface.profile") : (item.current?.answerIds?.length ? ui.t("parliamentsearchresults.read_question_and_answers.d9f136") : ui.t("textsearch.read_question"))}</button>}
     {item.kind==='question'&&item.availability==='not-saved'&&<p><UiMessage id="Saved.details_not_available_yet"/></p>}
@@ -91,6 +93,7 @@ export function Saved({members,language,onBack,onMember,renderActivity}:SavedPro
   useDossierChecks();
   const dossiers=useDossiers(),dossierChecking=useDossierChecking();
   const membershipCheck=useMembershipCheck(),membership=useMembership(),groups=useGroups(),saved=useSaved(),now=useSavedNow(),resolver=useResolveSavedMembers(language),items=saved.items,[checking,setChecking]=useState(false),[error,setError]=useState('');
+  const savedQuestions=items.filter(item=>item.kind==='question');
   // Before the first manifest, persisted signals still identify unread MEPs.
   const cards=[...items,...dossiers.items].map(item=>({item,hasNew:itemHasNew(((item.kind==='mep') && (!saved.manifest)) ? ({...item,unresolved:{activity:true,answer:true}}) : item,now)||item.kind==='mep'&&(membershipEntries(membership,item.id,now).fresh.length>0||groupEntries(groups,item.id,now).fresh.length>0)}))
     .sort((a,b)=>Number(b.hasNew)-Number(a.hasNew));
@@ -151,7 +154,9 @@ export function Saved({members,language,onBack,onMember,renderActivity}:SavedPro
     {!dossiers.persistent&&dossiers.items.length>0&&<p><UiMessage id="Saved.dossier_follows_last_only_for_this_tab"/></p>}
     {dossiers.storageError&&<p role="alert"><UiMessage id="Saved.dossier_changes_couldn_t_be_saved_in_this_browser"/> </p>}
     {empty&&<div className="explorer-saved-empty"><p lang={ui.messageLocale('Saved.emptyLead')}><UiMessage id="Saved.emptyLead"/></p>{saved.persistent&&<p lang={ui.messageLocale('Saved.emptyStorage')}><UiMessage id="Saved.emptyStorage"/></p>}<nav className="explorer-saved-empty-links">{emptyLinks.map(({id,href})=><a key={id} href={href} lang={ui.messageLocale(id)} onClick={dossierLinkClick}><UiMessage id={id}/></a>)}</nav></div>}
+    <FollowupBatch ids={savedQuestions.map(item=>item.id)} language={language} saved={saved.followups??null}>
     <div className="explorer-saved-items">{cards.map(({item})=>(item.kind==='dossier') ? <DossierCard key={'dossier:'+item.id+':'+item.savedAt} item={item} language={language} now={now}/> : <FollowCard key={cardId(item)} item={item} directoryMember={membersById.get(item.id)} language={language} onMember={onMember} renderActivity={renderActivity} now={now} retained={retained.get(cardId(item))||[]} openEntry={openEntry} resolution={resolver.resolution(item)} retry={()=>resolver.retry(item)} checkState={(item.kind==='question') ? saved.questionCheckState : saved.checkState} check={check}/>)}</div>
+    </FollowupBatch>
     <FollowSuggestions language={language}/>
   </section>;
 }

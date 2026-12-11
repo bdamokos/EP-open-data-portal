@@ -92,9 +92,10 @@ function migrate(item,now=Date.now(), ui = defaultUi) {
 }
 export function savedLinks(item) {return item.entries||[];}
 export function createSavedStore(storage,notify=()=>void 0, ui = defaultUi) {
+  let followups=null; // Transient text excerpts never enter the persisted bookmark data.
   let items=[],openedRecords={},epoch=null,legacyKeys=[],manifest=null,storageError=null,unsavedSince=null,restarted=false,checkState='pending',questionCheckState='pending';
   let tabOnly=!storage,snapshot;
-  const refresh=()=>{snapshot={items,persistent:!tabOnly,storageError,unsavedSince,restarted,checkState,questionCheckState,epoch,manifest};notify();};
+  const refresh=()=>{snapshot={items,followups,persistent:!tabOnly,storageError,unsavedSince,restarted,checkState,questionCheckState,epoch,manifest};notify();};
   const failure=error=>{storageError=error?.name==='QuotaExceededError'?'quota':'unavailable';unsavedSince??=Date.now();};
   function load() {
     let migration=false;
@@ -197,6 +198,7 @@ export function createSavedStore(storage,notify=()=>void 0, ui = defaultUi) {
       if(reset)restarted=true;epoch=data.epoch;checkState='available';return publish(true);
     },
     observe(states,expected=items) {
+      followups=states.followups??null;
       const selected=new Map(expected.map(item=>[savedKey(item),item])),read=readRecords();
       items=items.map(item=>{const prior=selected.get(savedKey(item)),state=states.questions?.find(s=>s.id===item.id);return item.kind==='question'&&prior&&same(item,prior)&&state?{...savedObservation(item,state,read),indexComplete:states.coverage?.indexComplete===true}:item;});return publish(true);
     },

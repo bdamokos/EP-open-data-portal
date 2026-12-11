@@ -61,7 +61,7 @@ import { amendmentsPage, amendmentFailures } from './amendments-store.mjs';
 import {CATEGORIES} from './activity-index-model.mjs';
 import {speechMedia} from './mmc.mjs';
 import {outsideDirectory,outsideSpeaker,outsideQuery} from './outside-store.mjs';
-import {corpusSearch,corpusStatus,corpusText,corpusSearchOptions,useCorpusReader} from './corpus-worker.mjs';
+import {corpusFollowups,corpusSearch,corpusStatus,corpusText,corpusSearchOptions,useCorpusReader} from './corpus-worker.mjs';
 import {speechTranscript} from './speech-transcript.mjs';
 import {CORPUS_LIMITS,corpusQuery} from './corpus-store.mjs';
 import {createRequestBudget,runWithRequestSignal,waitForRequest,cancelledRequest,requestSignal} from './request-budget.mjs';
@@ -338,7 +338,9 @@ async function handleApi(request,response,url,apiPrefix){
       requireQuery(url.searchParams,['lang']);
       const body=await jsonRequestBody(request,{limit:8192,subject:'saved questions',size:'8 KiB'});
       requestSignal()?.throwIfAborted();
-      result=savedStates(activityIndex().store,savedPostQuery(url.searchParams,body));
+      const selection=savedPostQuery(url.searchParams,body);
+      result=savedStates(activityIndex().store,selection);
+      result.followups=await corpusFollowups(selection.questions,selection.language,result.coverage.servingGeneration);
     }
     else if (segments.length === 2 && segments[0] === 'insights') {
       insightService ??= createInsights(activityIndex().store,{officialSources:official().sources,eurovocCatalog:official().catalog});

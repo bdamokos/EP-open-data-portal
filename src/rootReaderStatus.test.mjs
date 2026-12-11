@@ -21,7 +21,7 @@ const questionItem={id:'question:'+questionId,sourceId:questionId,date:'2026-10-
 const speechItem={id:'speech:'+speechId,sourceId:speechId,date:'2026-03-25',title:'Plenary speech fixture',titles:{en:'Plenary speech fixture'},recordKind:'speech',category:'plenary-contributions',categoryLabel:'Plenary contributions',reference:speechId,files:[],speechKind:'PLENARY_DEBATE_SPEECH',start:'2026-03-25T10:00:00Z',end:'2026-03-25T10:01:00Z',websiteUrl:'https://www.europarl.europa.eu/doceo/document/CRE-10-2026-03-25-INT-2017069380111_EN.html',websiteLanguage:'en',provenance:{role:'SPEAKER'}};
 const page=items=>({categories:{'written-questions':'Written questions','plenary-contributions':'Plenary contributions'},categoryGroups:[],categoryCoverage:{},items,selectedItems:[],indexedTotal:items.length,nextOffset:null,cache:{complete:true}});
 
-async function harness(t,{items=[questionItem],activity,module='activities',language='en',stored=false,summary=null,category,search}={}) {
+async function harness(t,{items=[questionItem],followups,activity,module='activities',language='en',stored=false,summary=null,category,search}={}) {
   const query=new URLSearchParams({member:String(member.id),module,lang:language});if(activity)query.set('activity',activity);
   if(category)query.set('mep-speech-category',category);
   if(search)query.set('mep-speech-fts-search',search);
@@ -48,7 +48,9 @@ async function harness(t,{items=[questionItem],activity,module='activities',lang
     for(const [key,descriptor] of originals)descriptor?Object.defineProperty(globalThis,key,descriptor):delete globalThis[key];
     assert.deepEqual(unexpected,[],'all app requests use isolated public-source fixtures');
   });
-  t.mock.method(globalThis,'fetch',async(input,options)=>{const classification=topicFixture(input);if(classification)return classification;
+  t.mock.method(globalThis,'fetch',async(input,options)=>{
+    if(followups&&new URL(input,location.href).pathname==='/api/insights/saved')return followups(JSON.parse(options.body).questions);
+    const classification=topicFixture(input);if(classification)return classification;
     const url=new URL(input,location.href),route=url.pathname.split('/api/')[1];if(route!=='corpus/search')assert.equal(url.searchParams.get('v'),String(API_VERSION));url.searchParams.delete('v');
     if(route?.startsWith('speech-transcript/')&&!stored)return Response.json({id:route.split('/')[1],available:false});
     if(stored&&route?.startsWith('speech-transcript/'))return new Promise(resolve=>pending.push({route:route+url.search,resolve,finished:false}));
@@ -420,4 +422,25 @@ test('saved category and first-page source 204 remain unknown until a fresh visi
   assert.equal(calls,2);
   assert.match(h.container.textContent,/No matching contributions/);
   assert(!h.container.textContent.includes('Contributions unavailable'));
+});
+
+test('member question keeps one follow-up disclosure when its reader opens while the batch is pending',async t=>{
+  const lookups=[];let finish;
+  const h=await harness(t,{items:[{...questionItem,answerStatus:'answered'}],followups:ids=>{
+    lookups.push(...ids);
+    return new Promise(resolve=>{finish=resolve;});
+  }});
+  const toggle=h.container.querySelector('.explorer-speech-toggle');
+  assert.equal(toggle.querySelector('.explorer-question-status').dataset.answered,'true');
+  await h.click(toggle);
+  await h.finish(`document/${questionId}?member=${member.id}&lang=en`,documentResult());
+  await act(async()=>finish(Response.json({questions:[],followups:{ready:true,records:[{id:questionId,followups:[{
+    id:'E-10-2026-003032',title:'A later question',titleLanguage:'en',date:'2026-11-02',
+    sameAuthor:true,authors:[{id:String(member.id),name:'Mika Aaltola'}],
+  }]}]}})));
+  assert.deepEqual(lookups,[questionId]);
+  assert.equal(h.container.querySelectorAll('.question-followups').length,1);
+  assert.equal(toggle.nextElementSibling.querySelector('.followup-title').textContent,'A later question');
+  await h.click(toggle);
+  assert.equal(h.container.querySelectorAll('.question-followups').length,1);
 });

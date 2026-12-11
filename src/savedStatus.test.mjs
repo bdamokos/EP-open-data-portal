@@ -574,3 +574,13 @@ test('Following drops the empty state once an MEP is followed',async t=>{
  const followed=await harness(t,[member()],true);await followed.render();
  assert(!followed.container.querySelector('.explorer-saved-empty'));assert(!followed.container.textContent.includes('Your votes'));
 });
+
+test('follow-ups use the existing saved answer check without exposing the selection or persisting excerpts',async t=>{
+ const id='E-10-2026-000101',h=await harness(t,[{kind:'question',id,memberId:'42',title:id,savedAt:1,baseline}]);
+ await h.render();
+ await act(async()=>h.controls.savedStore.observe({questions:[{id,status:'available',answers:[]}],coverage:{indexComplete:true},
+   followups:{ready:true,records:[{id,followups:[{id:'P-10-2026-000111',title:'Later question',authors:[],sameAuthor:true,date:'2026-10-21',excerpt:'private selection test'}]}]}}));
+ assert.equal(h.container.querySelector('.question-followups .followup-title').textContent,'Later question');
+ assert.ok(!h.requests.some(r=>r.url.search.includes(id)));
+ assert.doesNotMatch(h.window.localStorage.getItem('ep.following.v2')||'',/private selection test/);
+});
