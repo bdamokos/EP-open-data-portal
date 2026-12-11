@@ -196,6 +196,10 @@ test('a member catalogue 204 is unavailable rather than an observed zero',async(
   assert.equal(result.total,null);assert.equal(result.status,'unavailable');assert.deepEqual(result.items,[]);
   const empty=await odpSpeeches(256956,'en',0,{request:async()=>({fetchedAt:Date.now(),payload:{data:[],meta:{total:0}}})});
   assert.equal(empty.total,0);
+  assert.equal(empty.pagination.nextOffset,null);
+  const gap=await odpSpeeches(256956,'en',50,{catalogue:'public',request:async()=>({fetchedAt:Date.now(),payload:{data:[],meta:{total:60}}})});
+  assert.equal(gap.pagination.nextOffset,null);
+  assert.equal(gap.coverage.status,'partial');
 });
 
 test('the public member speech walk breaks same-date ties by numbering',async()=>{

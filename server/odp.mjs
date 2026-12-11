@@ -1238,7 +1238,7 @@ export async function odpSpeeches(id, language, offset, {request=odp,readCorpusP
   const total=Number.isSafeInteger(declared)&&declared>=end?declared:null;
   const more=total===null?page.length===50:end<total;
   const missing=page.length-items.length;
-  const nextOffset=page.length&&more&&end<10000?end:null;
+  const nextOffset=page.length>0&&more&&end<10000?end:null;
   const partial=missing>0||total===null||(more&&nextOffset===null);
   return {
     items,
