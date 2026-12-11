@@ -1138,6 +1138,9 @@ export async function odpDirectory({retryCommitteeDetails=false,lang=null}={}) {
   const d = await directoryData();
   if (directoryDetailWork) startDirectoryDetails(directoryDetailWork,{retry:retryCommitteeDetails});
   startIndex();
+  // Include persisted sync metadata in the first ETag, even while profiles
+  // are loading. Upstream synchronization itself stays in the background.
+  await loadSyncState();
   scheduleSync();
   refreshExpiredProfiles();
   await retainNationalParties();
@@ -1384,7 +1387,7 @@ let syncState = {
   error: null,
 };
 let syncPromise;
-let syncLoaded = false;
+let syncStateRead;
 // Parliament republishes its records nightly; a daily check is enough, except
 // during a plenary sitting and two hours after it, when records change hourly.
 const SYNC_MS = 24 * 60 * 60 * 1000;
@@ -1431,9 +1434,10 @@ async function inPlenaryWindow(now = Date.now()) {
   }
   return false;
 }
-async function loadSyncState() {
-  if (syncLoaded) return;
-  syncLoaded = true;
+function loadSyncState() {
+  return syncStateRead??=readSyncState();
+}
+async function readSyncState() {
   if (cacheDir)
     try {
       const saved = JSON.parse(
