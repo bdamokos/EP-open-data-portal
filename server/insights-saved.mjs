@@ -5,7 +5,7 @@ import {HttpError} from './http-utils.mjs';
 import {documentFiles} from './activity-index-model.mjs';
 import {questionFromSource} from './insights-model.mjs';
 import {odpLanguage} from './odp.mjs';
-export const SAVED_INSIGHTS_VERSION=3;
+export const SAVED_INSIGHTS_VERSION=4;
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 function selectedTitle(titles,language,fallback) {
   const code=languagePreference(Object.keys(titles||{}).filter(code=>titles[code]?.trim()),language)[0];

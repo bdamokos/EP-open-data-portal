@@ -26,6 +26,8 @@ import {ParliamentaryService} from './ParliamentaryService';
 import {ProfileMemberships} from './ProfileMemberships';
 import {SaveButton} from './SavedControls';
 import {interfaceTerm} from './terms.mjs';
+import {QuestionFollowups} from './InsightReaders';
+import {FollowupBatch} from './QuestionFollowups';
 import {QuestionStatus} from './QuestionStatus';
 import {MotionStatuses,MotionOutcome} from './MotionOutcome';
 import {Suspense,useEffect,useId,useLayoutEffect,useMemo,useRef,useState,type MutableRefObject} from "react";
@@ -124,6 +126,7 @@ function PublicationText({ sourceId, member, lang, heading, headingDate, shownDa
   return <section className="explorer-document-text" lang={ui.language} id={'document-'+sourceId}><RecordTopics id={sourceId} full language={lang}/>
     <Status scope={`document:${sourceId}:${member}:${requestedLanguage}`} pending={state.loading||state.retrying} message={failed ? ui.t("app.documentStatusUnavailable", {heading: String(heading)}) : (state.data ? ((text?.status==='available') ? ui.t("app.documentStatusLoaded", {heading: String(heading)}) : ui.t("app.documentStatusNoText", {heading: String(heading)})) : null)}/>
     <div className="explorer-reader-heading"><h3>{headingDate ? <><UiMessage id="batch4.questiontopics.tsx.answer.date" values={{date: <span lang={lang}>{date(headingDate,lang)}</span>}}/></> : heading}</h3>{question&&<a lang="" href={"#document-"+question.id} title={question.title}><span lang={ui.language}><UiMessage id="textsearch.read_question"/></span></a>}</div>
+    {questionDocument&&!sourceId.endsWith('-ASW')&&<QuestionFollowups id={sourceId} language={lang} inReader/>}
     {pickerText&&<TextLanguagePicker available={pickerText.availableTextLanguages} requested={lang} value={text ? text.textLanguage : requestedLanguage} onChange={setRequestedLanguage} title={(text?.translationType==='original') ? ui.t("textsearch.original_text") : undefined} note={<TextLanguageFallback requested={requestedLanguage} actual={text?.textLanguage??null} interfaceLanguage={lang}/>}/>}
     {/^(?:A|B|RC)-/.test(sourceId)&&<AmendmentTrailLink document={sourceId} language={lang}><UiMessage id="app.amendments_to_this_document"/></AmendmentTrailLink>}
     {sourceId.endsWith('-ASW')&&<QuestionAnswerer answerer={state.data?.answerer}/>}
@@ -291,15 +294,18 @@ function Activities({ id, lang, memberName, initialActivity, onOpen, category, o
       {open && pinned.loading && !items.some(isOpen) && <p role="status"><UiMessage id="insightshared.loading"/></p>}
       {open && pinned.error && <ErrorView message={pinned.error} retry={pinned.retry} />}
       {open && state.data && !pinned.loading && !items.some(isOpen) && <LinkedActivityFallback key={sourceId} sourceId={sourceId} member={id} lang={lang} complete={page.cache.complete} />}
+      <FollowupBatch ids={items.map(item=>item.sourceId)} language={lang}>
       <TopicBatch ids={items.map(item=>item.sourceId)} language={lang}>{items.map(item=>{
         const key=`${item.category}:${item.sourceId}`;
         return <article className="explorer-speech" id={`publication-${item.id}`} key={key}><RecordTopics id={item.sourceId}/>
           <button className="explorer-speech-toggle" aria-expanded={isOpen(item)} onClick={()=>{const next=isOpen(item) ? null : key;onOpen(next);}}><span><small><span><>{((item.recordKind === "answer") ? ui.t("textsearch.answer") : ((item.category === "written-questions") ? ui.t("batch4.questiontopics.tsx.written.question") : ((item.category === "oral-questions") ? ui.t("batch4.questiontopics.tsx.oral.question") : item.categoryLabel)))} · {<time lang={lang} dateTime={item.date}>{date(item.date,lang)}</time>}</></span></small><strong lang={item.titleLanguage||""}><OfficialTitle title={item.title} language={item.titleLanguage} agenda={item.recordKind==='speech'}/></strong>{item.recordKind!=="answer"&&item.answerStatus&&<QuestionStatus answered={item.answerStatus==="answered"}/>} {item.resolutionOutcome&&<MotionStatuses outcome={item.resolutionOutcome} related={item.relatedJointMotions} sourceId={item.sourceId}/>}</span><b aria-hidden="true">{isOpen(item) ? "−" : "+"}</b></button>
 
+          {item.recordKind!=='answer'&&<QuestionFollowups id={item.sourceId} language={lang}/>}
           {!isOpen(item)&&item.provenance.role.startsWith('RAPPORTEUR')&&<ActivityDossierLinks procedureIds={item.procedureIds} person={id} language={lang}/>}
           {isOpen(item) && <JoinedDetails item={item} lang={lang} member={id} memberName={memberName} motionQuery={motionQuery} onMotionChange={onMotionChange} />}
         </article>;
       })}</TopicBatch>
+      </FollowupBatch>
       {state.data && <div className="explorer-category-top">{offset>0 && <button onClick={()=>{moveToResults.current=true;onOffset(Math.max(0,offset-10));onOpen(null);}}><UiMessage id="textsearch.previous"/></button>}{state.data.nextOffset!==null && <button onClick={()=>{moveToResults.current=true;onOffset(state.data!.nextOffset!);onOpen(null);}}><UiMessage id="app.next_10"/></button>}</div>}
       {page.cache.lastSuccessfulRefresh&&<p className="explorer-source-join"><UiMessage id="outsidevoices.updated_tolocaledatestring.62ed42" values={{date:<span lang={lang}>{date(page.cache.lastSuccessfulRefresh,lang)}</span>}}/></p>}
     </>}

@@ -17,7 +17,7 @@ const questions=(selectedStats=stats(),people=authors())=>({window:{start:'2026-
   analysis:{language:'en',unassignedQuestions:0,missingEnglishTitles:0},coverage:{indexComplete:true,truncated:false},
   questions:[{id:'E-10-2026-000001',date:'2026-10-01',kind:'QUESTION_WRITTEN',title:'Fixture question',titleLanguage:'en',authors:people,answers:[]}],offset:0,nextOffset:null});
 
-async function harness(t,{response=questions(),language='en'}={}) {
+async function harness(t,{response=questions(),language='en',followups={ready:false},documents={}}={}) {
   const window=new Window({url:'http://localhost/?view=questions'});
   const globals={window,document:window.document,location:window.location,history:window.history,Event:window.Event,CSS:window.CSS,
     HTMLElement:window.HTMLElement,HTMLButtonElement:window.HTMLButtonElement,ResizeObserver:class {observe(){} disconnect(){}},
@@ -28,11 +28,22 @@ async function harness(t,{response=questions(),language='en'}={}) {
   let loadModule,root;
   t.after(async()=>{if(root)await act(async()=>root.unmount());if(loadModule)await loadModule.close();await window.happyDOM.close();for(const [key,descriptor] of originals)descriptor?Object.defineProperty(globalThis,key,descriptor):delete globalThis[key];});
   const calls=[],memberCalls=[];
-  t.mock.method(globalThis,'fetch',async input=>{
+  t.mock.method(globalThis,'fetch',async (input,options)=>{
     const url=new URL(input,window.location.href);calls.push(url);
     assert.equal(url.origin,'http://localhost','membership tests must never use remote source data');
     if(/^\/api\/portrait\/\d+$/.test(url.pathname))return new Response('',{status:404});
-    assert(url.pathname.endsWith('/insights/questions'),'only the fixture Questions endpoint and portrait placeholders are allowed');
+    if(url.pathname==='/api/insights/saved'){
+      assert.equal(options.method,'POST');
+      assert(!url.searchParams.has('ids'));
+      url.posted=JSON.parse(options.body).questions;
+      return Response.json({questions:[],followups});
+    }
+    if(url.pathname==='/api/insights/record-topics')return Response.json({ready:false});
+    if(url.pathname.startsWith('/api/document/')){
+      const id=url.pathname.split('/').at(-1);assert(Object.hasOwn(documents,id));
+      return Response.json(documents[id]);
+    }
+    assert(url.pathname.endsWith('/insights/questions'),'only the configured question and portrait fixtures are allowed');
     return Response.json(response);
   });
   loadModule=await freshLoader({configFile:false,server:{middlewareMode:true,hmr:false,ws:false,watch:null},optimizeDeps:{noDiscovery:true},oxc:{jsx:{runtime:'automatic'}}});
@@ -120,4 +131,42 @@ test('political groups count dated contributions while person demographics retai
   assert.match(h.container.querySelector('.insight-demographics').textContent,/3 of 4 contributions assigned · Percentages of assigned contributions/);
   assert.equal(h.container.querySelector('.insight-country-table li strong').textContent,'1');
   assert.match(h.caption().textContent,/Country, gender and age: Current MEPs: 1 · former MEPs: 2 · each person counted once/);
+});
+
+test('Questions batches follow-ups, prioritises a shared author and reads the new question without the former member scope',async t=>{
+  const response=questions(),original=response.questions[0];
+  original.answers=[{id:original.id+'-ASW'}];
+  response.questions.push({...original,id:'P-10-2026-000009',answers:[]});
+  const followup=(id,sameAuthor,name)=>({id,sameAuthor,title:'Follow-up '+id,titleLanguage:'fr',date:'2026-10-16',
+    authors:name?[{id:sameAuthor?'1001':'2001',name}]:[],excerpt:'In reply to E-000001/2026…',
+    sourceUrl:'https://data.europarl.europa.eu/'+id,fetchedAt:'2026-10-17T00:00:00Z'});
+  const other=followup('P-10-2026-000004',false,'Other MEP'),same=followup('E-10-2026-000002',true,'Current author');
+  const records=[{id:original.id,followups:[other,followup('E-10-2026-000003',null),same]}];
+  const doc=id=>({id,selectedDocumentId:id,files:[],answers:[],selectedText:{status:'available',paragraphs:['Full text '+id],textLanguage:'en',availableTextLanguages:['en']}});
+  const {container,calls}=await harness(t,{response,followups:{ready:true,records},documents:{[other.id]:doc(other.id),[original.id]:doc(original.id)}});
+  const article=container.querySelector('.insight-question-list article');
+  const groups=[...article.querySelectorAll('.question-followups > details')];
+  assert.deepEqual(groups.map(g=>g.dataset.sharedAuthor),['true','false','unknown']);
+  assert.match(groups[0].querySelector('summary').textContent,/original author \(1\)/);
+  assert.match(groups[1].querySelector('summary').textContent,/other authors \(1\)/);
+  assert.equal(groups[2].querySelector('summary').textContent,'Follow-up questions (1)');
+  assert.equal(container.querySelectorAll('.question-followups').length,1);
+  assert.equal(article.querySelector('.explorer-question-status').dataset.answered,'true');
+  assert.equal(groups[1].querySelector('.followup-title span').lang,'fr');
+  assert.match(groups[1].textContent,/Other MEP/);
+  assert(!calls.some(u=>u.pathname.includes('/document/')));
+  const button=groups[1].querySelector('button');
+  await act(async()=>{groups[1].open=true;button.click();});
+  assert.equal(button.getAttribute('aria-expanded'),'true');
+  assert.equal(groups[1].querySelector('blockquote').lang,'en');
+  assert.equal(groups[1].querySelector('a').href,other.sourceUrl);
+  assert.match(groups[1].querySelector('.insight-reader-text').textContent,/Full text P-10-2026-000004/);
+  assert(!calls.find(u=>u.pathname.endsWith(other.id)).searchParams.has('member'));
+  await act(async()=>button.click());
+  assert.equal(groups[1].querySelector('.insight-inline-reader'),null);
+  await act(async()=>article.querySelector('.insight-reading-actions button').click());
+  assert.equal(article.querySelectorAll('.question-followups').length,1);
+  const lookups=calls.filter(u=>u.pathname.endsWith('/saved'));
+  assert.equal(lookups.length,1);
+  assert.deepEqual(lookups[0].posted,[original.id,'P-10-2026-000009']);
 });
