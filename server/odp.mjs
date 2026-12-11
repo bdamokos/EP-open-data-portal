@@ -1183,7 +1183,7 @@ export async function odpDirectory({retryCommitteeDetails=false,lang=null}={}) {
       // The writer checks the day's roster for missing members in the early hours.
       awaitingRosterCheck: Boolean(completion) && (completion.date !== day || completion.checkedAt !== d.completedAt),
       stale: directoryStale || d.day !== day || Date.now() - d.listedAt >= TTL,
-      refreshInProgress: Boolean(directoryPromise || directoryDetailsPromise) || directorySources.some(source => pending.has(source.url)),
+      refreshInProgress: Boolean(directoryPromise || directoryDetailsPromise || renewingProfiles || profileFreshness().due.length) || directorySources.some(source => pending.has(source.url)),
       refreshError: directoryError || directorySources.map(source => refreshFailures.get(source.url)?.message).find(Boolean) || null,
     },
     members,

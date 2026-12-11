@@ -19,10 +19,12 @@ function writeObservation(store,generation,key,kind,observation,at) {
   store.db.prepare('INSERT OR REPLACE INTO sources VALUES (?,?,?,?,?,1)').run(generation,key,kind,JSON.stringify(observation),at);
   store.set('demographicRevision',(store.get('demographicRevision')||0)+1);
 }
-export function retainDemographicRecord(store,generation,id,record,{kind='profile'}={}) {
+export function retainDemographicRecord(store,generation,id,record,{kind='profile',repairFields}={}) {
   const person=record.payload?.data?.find(node=>demographicPerson(node,id));
   if(!person)throw Object.assign(Error('Missing exact demographic person.'),{code:'missing_person'});
   const observation=demographicObservation(person,{id,url:record.url,retrievedAt:record.fetchedAt,kind});
+  // Writer-only evidence. A subsequent real listing replaces it with a raw observation.
+  if(kind==='roster'&&repairFields)observation.repairFields=repairFields;
   store.transaction(()=>{
     const prior=store.source(generation,`demographic:${kind}:${id}`)?.work;
     if(prior&&Date.parse(prior.retrievedAt)>Date.parse(observation.retrievedAt))return;

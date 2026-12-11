@@ -372,9 +372,11 @@ export class ActivityWorker {
       const completion=listedAt?await this.completeRoster(generation,nodes.map(p=>member(p).id),date,{read:!page,current:true}):null;
       if(!completion){this.store.taskProgress(task,listedAt?{offset:0,nodes:[],listing:saved}:saved);return;}
       const {added,departed}=completion,sitting=[...nodes,...added.map(({node})=>node)];
-      for(const {id,node,source} of added) {
+      for(const {id,node,source,fields} of added) {
         const held=this.store.source(generation,'demographic:roster:'+id)?.work;
-        if(!held||held.groupCode!==(node['api:political-group']??null))retainDemographicRecord(this.store,generation,id,{...source,payload:{data:[node]}},{kind:'roster'});
+        if(!held||held.groupCode!==(node['api:political-group']??null)||
+          (held.fields?.['api:country-of-representation']?.[0]??null)!==(node['api:country-of-representation']??null))
+          retainDemographicRecord(this.store,generation,id,{...source,payload:{data:[node]}},{kind:'roster',repairFields:fields});
       }
       this.controller.signal.throwIfAborted();
       this.store.setMembers(sitting.map(member));
@@ -894,7 +896,15 @@ export class ActivityWorker {
       // Sitting today says nothing about an earlier date; saved service dates do.
       served:id=>current?known.has(id):Boolean(this.store.source(generation,'group-history:'+id)?.work.mandates?.some(({start,end})=>start<=date&&(!end||end>=date))),
       groupCodes:new Map((this.store.source(generation,'group-history:catalogue')?.work.organizations||[]).map(body=>[body.id,body.label])),
-      prior:id=>{const held=this.store.source(generation,'demographic:roster:'+id)?.work;return held?{name:held.label,groupCode:held.groupCode,country:held.fields?.['api:country-of-representation']?.[0]||null,source:{url:held.url,fetchedAt:held.retrievedAt}}:null;}});
+      prior:id=>{
+        const held=this.store.source(generation,'demographic:roster:'+id)?.work;
+        if(!held)return null;
+        // Legacy repairs have no per-field origins. Only a real roster can
+        // supply a fallback citation for both fields.
+        const listed=held.url?.split('?')[0]===ODP_BASE+'/meps/show-current';
+        return {name:held.label,groupCode:held.groupCode,country:held.fields?.['api:country-of-representation']?.[0]||null,
+          source:{url:held.url,fetchedAt:held.retrievedAt},repairFields:held.repairFields??(listed?null:{})};
+      }});
   }
   // A dated roster read again shows whom the saved one had left out, and when.
   recordDatedRosterGap(previous,ids,{date,departed,added,names=new Map()}) {

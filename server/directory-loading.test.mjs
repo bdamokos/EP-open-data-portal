@@ -370,3 +370,41 @@ test('expired membership projections refresh without a feed entry or a profile p
   assert(out.expired.oldest<out.fresh.oldest);
   assert.equal(out.after.index.complete,true);assert.equal(out.reads,2);
 });
+
+test('directory stays uncacheable across renewal batches and settles after the last profile',async t=>{
+  const out=await run(t,`
+    const {apiCachePolicy}=await import(${JSON.stringify(new URL('./response-cache.mjs',import.meta.url).href)});
+    const policy=d=>apiCachePolicy({method:'GET'},new URL('https://example.test/api/directory'),d).cdnCacheControl;
+    const people=Array.from({length:9},(_,i)=>person(41+i));
+    for(const p of people)await save('/meps/'+p.identifier,{},[p],7*86400_000-60000);
+    let release,finishLast,reads=0;
+    const last=new Promise(resolve=>finishLast=resolve);
+    const gate=new Promise(resolve=>release=resolve);
+    globalThis.fetch=async url=>{
+      const endpoint=new URL(url).pathname;
+      if(endpoint.endsWith('/meps/show-current'))return Response.json({data:people});
+      if(endpoint.endsWith('/corporate-bodies/show-current'))return Response.json({data:[]});
+      const id=endpoint.split('/').at(-1);
+      if(!people.some(p=>p.identifier===id))throw Error('Unexpected fixture source '+url);
+      reads++;
+      await (reads===9?last:gate);
+      return Response.json({data:[{...person(id),hasMembership:[]}]});
+    };
+    const {odpDirectory,profileFreshness}=await import(${moduleUrl});
+    const first=await until(async()=>{const d=await odpDirectory();return d.index.complete&&d;});
+    const now=Date.now();Date.now=()=>now+120000;
+    const pending=await odpDirectory();
+    await until(()=>reads===1);
+    release();
+    await until(()=>profileFreshness().overdue===1);
+    const second=await odpDirectory();
+    finishLast();
+    const done=await until(async()=>{const d=await odpDirectory();return !d.directoryCache.refreshInProgress&&d;});
+    console.log(JSON.stringify({policies:[first,pending,second,done].map(policy),reads,old:pending.members[0].committees,newRows:done.members.map(m=>m.committees)}));process.exit(0);
+  `);
+  assert.match(out.policies[0],/^public/);
+  assert.deepEqual(out.policies.slice(1,3),['no-store','no-store']);
+  assert.match(out.policies[3],/^public/);
+  assert.equal(out.reads,9);assert.equal(out.old[0][0],'6572');
+  assert(out.newRows.every(rows=>rows.length===0));
+});

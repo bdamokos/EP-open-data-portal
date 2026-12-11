@@ -209,3 +209,30 @@ test('the gap history separates people who return to the roster from people who 
   assert.deepEqual(history.map(({missing,newlyMissing,backOnRoster,leftParliament})=>[missing,newlyMissing,backOnRoster,leftParliament]),[[3,3,0,0],[2,1,1,1],[0,0,2,0]]);
   assert.equal(missing,0);assert.deepEqual(people,[]);
 }));
+
+test('successive repairs retain separate country and group observations',withStore(async(store,generation)=>{
+  const priorAt='2026-12-09T01:00:00.000Z';
+  const original=new ActivityWorker(store,{clock:()=>Date.parse(priorAt),fetchRecord:async()=>({
+    fetchedAt:priorAt,payload:{data:[{...listed(2),'api:country-of-representation':'MT','api:political-group':'G0'}]},
+  })});
+  const prior=await original.request('/meps/show-current',{limit:1000,offset:0});
+  store.putSource(generation,'group-history:catalogue','group-catalogue',{organizations:[{id:'org/7018',label:'G1'}]},at);
+  for(const [key,when] of [['first',at],['second','2026-12-11T02:14:00.000Z']]) {
+    const read=upstream([],{termList:['1','2']});
+    const worker=new ActivityWorker(store,{clock:()=>Date.parse(when),fetchRecord:async(endpoint,params)=>{
+      const record=await read(endpoint,params);
+      if(key==='second'&&endpoint==='/meps/2')record.payload.data=[person(2,[term(2,'2024-07-16')])];
+      return {...record,fetchedAt:when};
+    }});
+    store.enqueue(generation,key,'roster',{offset:0,nodes:[]},200);
+    await finish(worker,store,key);
+    const repair=store.get('rosterEvidence').repairs.find(row=>row.id==='2');
+    assert.deepEqual(repair.fields.country.source,{url:prior.url,fetchedAt:priorAt});
+    assert.equal(repair.fields.group.source.fetchedAt,at);
+    assert.match(repair.fields.group.source.url,/meps\/2\?/);
+    const saved=store.source(generation,'demographic:roster:2').work;
+    assert.equal(saved.groupCode,'G1');assert.deepEqual(saved.fields['api:country-of-representation'],['MT']);
+    assert.deepEqual(saved.repairFields,repair.fields);
+    assert(!JSON.stringify(store.get('rosterSitting')).includes('repairFields'));
+  }
+}));
