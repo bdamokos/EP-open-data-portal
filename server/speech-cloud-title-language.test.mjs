@@ -9,6 +9,7 @@ const member='125065';
 const query=value=>speechCloudQuery(new URLSearchParams(value),{now:now()});
 const xml=(tag,text='Climate energy transport.')=>`<oralStatements><speech xml:lang="${tag}"><from><person refersTo="person/${member}">Public speaker</person></from><p>${text}</p></speech></oralStatements>`;
 const activity=(number,{titles={en:'English title'},fragments={en:xml('en')}}={})=>({
+  id:'eli/dl/event/'+sitting+'-OTH-'+number,
   activity_id:sitting+'-OTH-'+number,activity_date:date,activity_label:titles,
   had_activity_type:'def/ep-activities/PLENARY_DEBATE_SPEECH',
   had_participation:{had_participant_person:'person/'+member},
@@ -43,6 +44,17 @@ function serviceFor(t,{data=[],labels={},detail}={}) {
 
 beforeEach(t=>{
   t.mock.method(globalThis,'fetch',async()=>assert.fail('Focused metadata tests must use injected public-shaped records'));
+});
+
+test('a matching activity_id alone cannot establish a search hit',async t=>{
+  const row=activity(1);
+  delete row.id;
+  const {service}=serviceFor(t,{data:[row]});
+  const result=await service.query(query('member='+member+'&days=term'));
+  assert.deepEqual(result.speeches,[]);
+  assert.deepEqual(result.words,[]);
+  assert.equal(result.coverage.sourceRecords.missingHits,1);
+  assert.equal(result.coverage.complete,false);
 });
 
 test('speech titles retain requested/English/fixed fallback selection with their actual language',async t=>{
