@@ -441,3 +441,28 @@ test('failed renewal keeps the directory transient until a successful retry',asy
   assert.equal(out.during,1);assert.equal(out.failed,'no-store');
   assert.equal(out.reads,2);assert.match(out.settled,/^public/);
 });
+
+test('a mixed feed applies exact updates but keeps the last successful checkpoint',async t=>{
+  const out=await run(t,`
+    const {readFile}=await import('node:fs/promises');
+    const saved=async()=>JSON.parse(await readFile(process.env.ODP_CACHE_DIR+'/sync-state.json','utf8'));
+    const before=await saved();
+    await save('/meps/43',{},[person(43)],3600_000);
+    const entry=id=>'<entry><id>https://data.europarl.europa.eu/person/'+id+'</id><updated>'+new Date().toISOString()+'</updated></entry>';
+    globalThis.fetch=async url=>{
+      const endpoint=new URL(url).pathname;
+      if(endpoint.endsWith('/meps/show-current'))return Response.json({data:[person(43)]});
+      if(endpoint.endsWith('/corporate-bodies/show-current'))return Response.json({data:[]});
+      if(endpoint.endsWith('/meps/feed'))return new Response('<feed>'+entry('unknown-format')+entry('43')+'</feed>');
+      if(endpoint.endsWith('/corporate-bodies/feed'))return new Response('<feed/>');
+      if(endpoint.endsWith('/meps/43'))return Response.json({data:[{...person(43),hasMembership:[]}]});
+      throw Error('Unexpected fixture source '+url);
+    };
+    const {odpDirectory,syncOdpFeeds}=await import(${moduleUrl});
+    const sync=await syncOdpFeeds({force:true});
+    console.log(JSON.stringify({before,sync,after:await saved(),member:(await odpDirectory()).members[0]}));process.exit(0);
+  `);
+  assert.match(out.sync.error,/entries/);
+  assert.equal(out.sync.lastSuccess,out.before.lastSuccess);assert.deepEqual(out.after,out.before);
+  assert.deepEqual(out.member.committees,[]);
+});

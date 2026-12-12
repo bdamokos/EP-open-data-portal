@@ -234,3 +234,25 @@ test("the request monitor reports the size of this thread's response cache", () 
   assert.ok(Number.isInteger(cache.entries) && cache.entries >= 0);
   assert.ok(Number.isInteger(cache.bytes) && cache.bytes >= 0);
 });
+
+test('Atom feeds reject incomplete XML and pagination, compare instants and bound identifier diagnostics',t=>{
+  const warnings=[];
+  t.mock.method(console,'warn',(...args)=>warnings.push(args));
+  const entry=(id,time)=>'<entry><id>https://data.europarl.europa.eu/org/'+id+'</id><updated>'+time+'</updated></entry>';
+  const late='2026-10-02T10:00:00Z',early='2026-10-02T11:00:00+02:00';
+  const read=xml=>parseFeed(xml,'org');
+  assert.throws(()=>read('<feed><entry></feed>'),{code:'feed_invalid'});
+  assert.throws(()=>read('<feed><link rel="self"/><link rel="next" href="ignored"/></feed>'),{code:'feed_incomplete'});
+  assert.throws(()=>read('<feed>'+entry('43','invalid')+'</feed>'),{code:'feed_invalid'});
+  for(let i=0;i<20;i++)assert.throws(()=>read('<feed>'+entry('unexpected-private-'+i,late)+'</feed>'),{code:'feed_invalid'});
+  assert.deepEqual(warnings,[['[odp-feed-id]','org','unexpected-suffix']]);
+  assert.deepEqual(read('<feed>'+entry('43',early)+entry('43',late)+'</feed>'),[{id:'43',updated:late}]);
+});
+
+test('organisation feed accepts term bodies and skips known non-reader keys without losing the checkpoint',t=>{
+  t.mock.method(console,'warn',()=>assert.fail('recognised feed shape'));
+  const read=ids=>parseFeed('<feed>'+ids.map(id=>'<entry><id>https://data.europarl.europa.eu/org/'+id+'</id><updated>2026-12-10T10:00:00Z</updated></entry>').join('')+'</feed>','org',()=>assert.fail('feed marked incomplete'));
+  const aliases=['ep-0','MONE','D1','THE-LEFT','EU_PARLIAMENT'];
+  assert.deepEqual(read(aliases),[]);
+  assert.deepEqual(read([...aliases,'ep-1','ep-10','6572']).map(row=>row.id),['ep-1','ep-10','6572']);
+});
