@@ -1349,18 +1349,27 @@ export function parseFeed(xml, entity, incomplete=()=>{}) {
     throw new HttpError(502,'feed_incomplete','Parliament returned a paginated update feed.');
   const entries = parsed.feed?.entry===undefined ? [] : [parsed.feed.entry].flat();
   const updates = new Map();
-  const pattern=new RegExp('^https://data\\.europarl\\.europa\\.eu/'+entity+'/([0-9]+)$');
+  const prefix='https://data.europarl.europa.eu/'+entity+'/';
+  let ignored=0;
   for (const entry of entries) {
     const id=typeof entry?.id==='string'?entry.id:'';
-    const match=pattern.exec(id);
-    if(!match){reportFeedId(entity,id);incomplete();continue;}
+    const key=id.startsWith(prefix)?id.slice(prefix.length):'';
+    // The organisation feed also lists aliases and ep-0. Neither is a
+    // retained body key. Never map an alias to a numeric committee by name.
+    if(entity==='org'&&(key==='ep-0'||/^[A-Z]+(?:[0-9]+|[-_][A-Z]+)?$/.test(key))) {
+      ignored++;
+      continue;
+    }
+    if(!(entity==='org'?bodyId.test(key):/^[1-9]\d*$/.test(key))) {
+      reportFeedId(entity,id);incomplete();continue;
+    }
     const timestamp=typeof entry.updated==='string'?Date.parse(entry.updated):NaN;
     if(!Number.isFinite(timestamp)){incomplete();continue;}
-    const existing = updates.get(match[1]);
+    const existing = updates.get(key);
     if (!existing || timestamp>Date.parse(existing.updated))
-      updates.set(match[1], { id: match[1], updated: entry.updated });
+      updates.set(key, { id:key, updated:entry.updated });
   }
-  if(entries.length&&!updates.size)
+  if(entries.length>ignored&&!updates.size)
     throw new HttpError(502,'feed_invalid','Parliament returned no usable update entries.');
   return [...updates.values()];
 }

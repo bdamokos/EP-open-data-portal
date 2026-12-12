@@ -34,7 +34,6 @@ function recordAlternatives(state,languages,requested) {
 function publicCloudPage({data,searchResults},state,scan) {
   const hits=searchResults?.hits;
   if(hits===undefined)return {rows:data,consumed:data.length,newHits:false};
-  if(!Array.isArray(hits))throw new HttpError(502,'speech_source_shape','Parliament returned unreadable speech references.');
   const nodes=data.filter(node=>typeof node?.id==='string'&&node.id);
   const ids=new Set(),ambiguous=new Set();
   for(const node of nodes) {
@@ -184,6 +183,8 @@ export class SpeechCloudInsights {
       requestSignal()?.throwIfAborted();
       if(!Array.isArray(record.payload?.data))throw new HttpError(502,'speech_source_shape','Parliament returned unreadable speech text.');
       if(Buffer.byteLength(JSON.stringify(record.payload))>12*1024*1024)throw new HttpError(502,'speech_source_size','Parliament’s speech response is too large.');
+      const hits=record.payload.searchResults?.hits;
+      if(hits!==undefined&&!Array.isArray(hits))throw new HttpError(502,'speech_source_shape','Parliament returned unreadable speech references.');
       state.sources.push({url:record.url,fetchedAt:new Date(record.fetchedAt).toISOString(),stale:Boolean(record.stale)});
       let scan=state.scans.get(date);
       if(!scan){scan={ids:new Set(),totals:new Set(),ended:false};state.scans.set(date,scan);}

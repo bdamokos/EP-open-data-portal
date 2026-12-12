@@ -12,11 +12,11 @@ const source=offset=>({url:'https://data.europarl.europa.eu/api/v2/speeches?offs
 const activity=i=>({activity_id:sitting+'-OTH-'+i,activity_date:date,had_activity_type:'def/ep-activities/PLENARY_DEBATE_SPEECH',activity_label:{en:'Climate debate'},recorded_in_a_realization_of:[{'api:xmlFragment':{en:'<root><p>Climate energy transport.</p></root>'}}]});
 
 test('a failed public source page preserves successful pages, cursor and provenance for explicit retry',async()=>{
-  for(const failure of ['proxy','shape']) {
+  for(const failure of ['proxy','shape','hits']) {
     const offsets=[];let failed=false;
     const cloud=new SpeechCloudInsights(store,{clock:now,legislation,readCorpusPage:null,request:async(endpoint,{offset})=>{
       assert.equal(endpoint,'/speeches');offsets.push(offset);
-      if(offset===100&&!failed){failed=true;if(failure==='proxy')throw new HttpError(502,'odp_unavailable','Parliament data is unavailable (500). Please try again.');return {...source(offset),payload:{data:null}};}
+      if(offset===100&&!failed){failed=true;if(failure==='proxy')throw new HttpError(502,'odp_unavailable','Parliament data is unavailable (500). Please try again.');return {...source(offset),payload:failure==='hits'?{data:[],searchResults:{hits:{}}}:{data:null}};}
       return {...source(offset),payload:{meta:{total:120},data:Array.from({length:Math.min(50,120-offset)},(_,i)=>activity(offset+i))}};
     }});
     await cloud.query(query);

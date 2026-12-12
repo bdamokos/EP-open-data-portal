@@ -248,3 +248,11 @@ test('Atom feeds reject incomplete XML and pagination, compare instants and boun
   assert.deepEqual(warnings,[['[odp-feed-id]','org','unexpected-suffix']]);
   assert.deepEqual(read('<feed>'+entry('43',early)+entry('43',late)+'</feed>'),[{id:'43',updated:late}]);
 });
+
+test('organisation feed accepts term bodies and skips known non-reader keys without losing the checkpoint',t=>{
+  t.mock.method(console,'warn',()=>assert.fail('recognised feed shape'));
+  const read=ids=>parseFeed('<feed>'+ids.map(id=>'<entry><id>https://data.europarl.europa.eu/org/'+id+'</id><updated>2026-12-10T10:00:00Z</updated></entry>').join('')+'</feed>','org',()=>assert.fail('feed marked incomplete'));
+  const aliases=['ep-0','MONE','D1','THE-LEFT','EU_PARLIAMENT'];
+  assert.deepEqual(read(aliases),[]);
+  assert.deepEqual(read([...aliases,'ep-1','ep-10','6572']).map(row=>row.id),['ep-1','ep-10','6572']);
+});
