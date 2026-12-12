@@ -269,6 +269,13 @@ export class ActivityWorker {
       if(includeCore)this.store.db.prepare("DELETE FROM tasks WHERE generation=? AND (done IN (-1,0) OR done IS NULL) AND key NOT LIKE 'outside:agenda-membership:%'").run(generation);
     });
   }
+  async catalogueRecord(endpoint,{params,offset}) {
+    const record=await this.request(endpoint,{...params,limit:250,offset},{preserveStatus:true});
+    // A terminal 204 is only evidence after an earlier page advanced this walk.
+    if(record.status===204&&!offset)
+      throw Object.assign(new Error('EP catalogue first page returned no content.'),{status:204});
+    return record;
+  }
   async request(endpoint,params={},opts={}) {
     this.store.assertWriter();this.requests++;
     const cycle=this.store.get('working');if(cycle)this.store.updateCycle({requests:(cycle.requests||0)+1});
@@ -393,7 +400,7 @@ export class ActivityWorker {
       });
       this.store.finishTask(task);
     } else if(task.kind==='catalog') {
-      const r=await this.request(body.endpoint,{...body.params,limit:250,offset:body.offset});
+      const r=await this.catalogueRecord(body.endpoint,body);
       const nodes=r.payload.data;
       const availabilityCheck=cataloguePage(body,r,{sourceKey:body.endpoint,endpoint:body.endpoint,params:{...body.params,limit:250,offset:body.offset},acquisition:acquisitionMode(this.store,task),complete:!nodes.length});
       if(!nodes.length){this.store.finishTask({...task,body:{...body,availabilityCheck}});return;}
@@ -429,7 +436,7 @@ export class ActivityWorker {
       this.saveSpeech(generation,activity,r.fetchedAt,body.outsideOnly,r.url,task.groupVoiceJob,{acquisition:acquisitionMode(this.store,task),declaredParent:body.declaredParent});
       this.store.finishTask(task);
     } else if(task.kind==='speeches') {
-      const r=await this.request('/speeches',{...body.params,limit:250,offset:body.offset});
+      const r=await this.catalogueRecord('/speeches',body);
       this.controller.signal.throwIfAborted();this.store.assertWriter();
       // The search total saturates at 10,000. Partition the date window before
       // paging so a full term cannot be mistaken for a truncated search result.

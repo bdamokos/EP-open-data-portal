@@ -397,3 +397,35 @@ test('a localized activity keeps the titles and file links its reader shows',()=
   assert.deepEqual(lt.files.map(f=>f.language),['de'],'the language the reader falls back to keeps its files');
   assert.deepEqual(localize({...row,files:[{...file('de','pdf'),language:null}]},'en').files.map(f=>f.language),[null]);
 });
+
+test('catalogue 204 needs an earlier page before it can establish availability',async t=>{
+  const {recordTaskGap}=await import('./refresh-policy.mjs');
+  for(const [kind,endpoint] of [['catalog','/plenary-documents'],['speeches','/speeches']]) {
+    const dir=temp(),store=new ActivityStore(dir,{clock:instant});
+    t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});
+    store.acquire();const {generation}=store.beginCycle();
+    let mode='missing';
+    const worker=new ActivityWorker(store,{clock:instant,fetchRecord:async(path,params,options)=>{
+      assert.equal(path,endpoint);assert.equal(options.preserveStatus,true);
+      if(mode==='missing'||params.offset)return {status:204,payload:{data:[]},fetchedAt};
+      const row=kind==='catalog'?report:{id:'eli/dl/event/MTG-PL-2026-10-07-OTH-1',activity_id:'MTG-PL-2026-10-07-OTH-1',activity_date:'2026-10-07',had_activity_type:'def/ep-activities/PLENARY_DEBATE_SPEECH'};
+      return {payload:{data:mode==='empty'?[]:[row]},fetchedAt};
+    }});
+    const enqueue=key=>store.enqueue(generation,key,kind,{endpoint,params:{},offset:0},200);
+    const checks=()=>store.db.prepare('SELECT pages FROM source_checks ORDER BY rowid').all().map(row=>row.pages);
+    enqueue('missing');
+    const task=store.nextTask(generation);
+    await assert.rejects(worker.task(task),error=>{
+      assert.equal(error.status,204);
+      assert.equal(recordTaskGap(worker,task,error),false);
+      assert(recordTaskGap(worker,{...task,attempts:4},error));
+      return true;
+    });
+    assert.deepEqual(checks(),[]);
+    assert.equal(store.db.prepare('SELECT COUNT(*) n FROM refresh_gaps').get().n,1);
+    mode='empty';enqueue('empty');await worker.task(store.nextTask(generation));assert.deepEqual(checks(),[1]);
+    mode='page';enqueue('page');await worker.task(store.nextTask(generation));
+    const next=store.nextTask(generation);assert.equal(next.body.offset,1);
+    await worker.task(next);assert.deepEqual(checks(),[1,2]);
+  }
+});

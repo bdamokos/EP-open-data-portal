@@ -11,7 +11,7 @@ import {CacheDiskBudget} from './cache-disk-budget.mjs';
 import {agendaFreshMs,agendaSettledAfter} from './plenary-cache-policy.mjs';
 import path from "node:path";
 import { createHash,randomUUID } from "node:crypto";
-import { XMLParser } from "fast-xml-parser";
+import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { transcriptLanguage } from "./transcript-language.mjs";
 import {retryAfterSeconds} from './upstream-queue.mjs';
 import {ODP_RATE_LIMIT,createUpstreamServices,adoptUpstreamServices} from './upstream-services.mjs';
@@ -1319,9 +1319,20 @@ export async function odpSpeech(id, language) {
   };
 }
 
-export function parseFeed(xml, entity) {
-  if (/<!DOCTYPE|<!ENTITY/i.test(xml))
-    throw new HttpError(502, "feed_invalid", "Unexpected feed declaration.");
+// Log only a fixed classification once per feed and shape per process.
+// Never log the supplied identifier, feed body or parser error.
+const reportedFeedIds=new Set();
+function reportFeedId(entity,id) {
+  const shape=!id?'missing':!id.startsWith('https://data.europarl.europa.eu/')?'unexpected-origin':
+    id.startsWith('https://data.europarl.europa.eu/'+entity+'/')?'unexpected-suffix':'unexpected-path';
+  const key=entity+':'+shape;
+  if(reportedFeedIds.has(key))return;
+  reportedFeedIds.add(key);
+  console.warn('[odp-feed-id]',entity,shape);
+}
+export function parseFeed(xml, entity, incomplete=()=>{}) {
+  if(!['org','person'].includes(entity)||/<!DOCTYPE|<!ENTITY/i.test(xml)||XMLValidator.validate(xml)!==true)
+    throw new HttpError(502, "feed_invalid", "Parliament returned an invalid update feed.");
   const parsed = new XMLParser({
     ignoreAttributes: false,
     removeNSPrefix: true,
@@ -1334,20 +1345,26 @@ export function parseFeed(xml, entity) {
       "feed_invalid",
       "Parliament returned an invalid update feed.",
     );
-  const entries = parsed.feed?.entry ? [parsed.feed.entry].flat() : [];
+  if([parsed.feed?.link].flat().some(link=>link?.['@_rel']==='next'))
+    throw new HttpError(502,'feed_incomplete','Parliament returned a paginated update feed.');
+  const entries = parsed.feed?.entry===undefined ? [] : [parsed.feed.entry].flat();
   const updates = new Map();
+  const pattern=new RegExp('^https://data\\.europarl\\.europa\\.eu/'+entity+'/([0-9]+)$');
   for (const entry of entries) {
-    const match = String(entry.id || "").match(
-      new RegExp(`^https://data\\.europarl\\.europa\\.eu/${entity}/([0-9]+)$`),
-    );
-    if (!match || !Number.isFinite(Date.parse(entry.updated))) continue;
+    const id=typeof entry?.id==='string'?entry.id:'';
+    const match=pattern.exec(id);
+    if(!match){reportFeedId(entity,id);incomplete();continue;}
+    const timestamp=typeof entry.updated==='string'?Date.parse(entry.updated):NaN;
+    if(!Number.isFinite(timestamp)){incomplete();continue;}
     const existing = updates.get(match[1]);
-    if (!existing || entry.updated > existing.updated)
+    if (!existing || timestamp>Date.parse(existing.updated))
       updates.set(match[1], { id: match[1], updated: entry.updated });
   }
+  if(entries.length&&!updates.size)
+    throw new HttpError(502,'feed_invalid','Parliament returned no usable update entries.');
   return [...updates.values()];
 }
-async function feed(endpoint, params, entity) {
+async function feed(endpoint, params, entity, incomplete) {
   const url = new URL(ODP_BASE + endpoint);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
   return boundedUpstream(async()=>{
@@ -1376,7 +1393,7 @@ async function feed(endpoint, params, entity) {
         "feed_size",
         "Parliament update feed exceeded the allowed size.",
       );
-    return parseFeed(xml, entity);
+    return parseFeed(xml, entity, incomplete);
   },{priority:'background'});
 }
 let syncState = {
@@ -1468,12 +1485,14 @@ export async function syncOdpFeeds({ force = false } = {}) {
       .slice(0, 10);
     syncState = { ...syncState, lastAttempt: began, error: null };
     try {
+      let partial=false;
+      const incomplete=()=>{partial=true;};
       const people = await feed(
         "/meps/feed",
         { timeframe: "custom", "start-date": start },
-        "person",
+        "person",incomplete,
       );
-      const bodies = await feed("/corporate-bodies/feed", {}, "org");
+      const bodies = await feed("/corporate-bodies/feed", {}, "org",incomplete);
       let changedMeps = 0,
         changedCommittees = 0;
       const current = new Set(d.members.map((m) => String(m.id)));
@@ -1518,6 +1537,7 @@ export async function syncOdpFeeds({ force = false } = {}) {
         changedCommittees++;
       }
       if(profileFailure)throw profileFailure;
+      if(partial)throw new HttpError(502,'feed_incomplete','Some Parliament update entries were unavailable.');
       syncState = {
         lastSuccess: began,
         lastAttempt: began,

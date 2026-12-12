@@ -201,3 +201,37 @@ test('question facets intersect time, country and topic in any order; weekly tot
   assert.equal(a.counts.selectedQuestions,2);assert.deepEqual(a.questions,b.questions);assert.equal(a.facets.countries.find(c=>c.code==='ES').count,1);assert.equal(a.facets.countries.find(c=>c.code==='EL').count,2);assert.equal(a.trend.bins.reduce((sum,b)=>sum+b.count,0),3);assert(a.words.some(w=>w.word==='digital-services-act'&&w.contextQuestionCount===2));
   for(const value of ['from=2026-09-01','from=2026-02-30&to=2026-09-01','from=2026-09-10&to=2026-09-01','from=2024-01-01&to=2026-09-01'])assert.throws(()=>q(value),error=>error.status===400);
 }));
+
+test('public cloud omits unreferenced words and consumes a missing hit before the next page',()=>storeFor(async store=>{
+  const first=structuredClone(pagination.pages[0]),offsets=[];
+  const excluded=first.payload.data[0];
+  excluded.recorded_in_a_realization_of=[{'api:xmlFragment':{en:'<root><p>Zephyrquartz.</p></root>'}}];
+  first.payload.searchResults.hits.find(hit=>hit.id===excluded.id).id='eli/dl/event/MTG-PL-2026-10-08-OTH-99999';
+  const cloud=new SpeechCloudInsights(store,{clock:now,legislation:oct8Catalogue,request:async(_,params)=>{
+    offsets.push(params.offset);return params.offset===0?first:pagination.pages[1];
+  }});
+  const result=await cloud.query(oct8Query());
+  assert.equal(result.coverage.sourceRecords.unique,49);
+  assert.equal(result.coverage.sourceRecords.missingHits,1);
+  assert.equal(result.coverage.complete,false);assert.equal(result.nextPage,1);
+  assert(!result.speeches.some(row=>row.id===excluded.activity_id));
+  assert(!result.words.some(word=>word.word==='zephyrquartz'||word.speechIds.includes(excluded.activity_id)));
+  const next=await cloud.query({...oct8Query(),page:1});
+  assert.deepEqual(offsets,[0,50]);assert.equal(next.coverage.sourceRecords.unique,99);
+  assert.equal(next.coverage.sourceRecords.missingHits,1);assert.equal(next.coverage.complete,false);
+}));
+
+test('a full reference page without graph nodes advances once and stops on repetition',()=>storeFor(async store=>{
+  const missing=structuredClone(pagination.pages[0]),offsets=[];
+  missing.payload.data=[];
+  const cloud=new SpeechCloudInsights(store,{clock:now,legislation:oct8Catalogue,request:async(_,params)=>{
+    offsets.push(params.offset);return missing;
+  }});
+  const first=await cloud.query(oct8Query());
+  assert.equal(first.nextPage,1);assert.equal(first.coverage.sourceRecords.missingHits,50);
+  assert.deepEqual(first.words,[]);assert.deepEqual(first.speeches,[]);
+  const repeated=await cloud.query({...oct8Query(),page:1});
+  assert.deepEqual(offsets,[0,50]);assert.equal(repeated.nextPage,null);
+  assert(repeated.coverage.sourceRecords.issues.includes('no-progress'));
+  assert.equal(repeated.coverage.complete,false);
+}));

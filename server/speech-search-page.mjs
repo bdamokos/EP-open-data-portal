@@ -4,5 +4,5 @@ export function speechSearchPage({data,searchResults}) {
   const hits=searchResults?.hits;
   if(!hits)return data.filter(node=>node.activity_id).map(node=>({hit:{id:node.id},node}));
   const graph=new Map(data.map(node=>[node.id,node]));
-  return hits.map(hit=>({hit,node:graph.get(hit.id)}));
+  return hits.map(hit=>({hit,node:graph.get(hit?.id)}));
 }

@@ -1,3 +1,4 @@
+import {speechSearchPage} from './speech-search-page.mjs';
 import {weekCloudMemberDigest} from './week-cloud-projection.mjs';
 import {sourceAvailability} from './source-availability.mjs';
 import {missingSitting,calendarNeedsRefresh} from './meetings-reader.mjs';
@@ -26,6 +27,34 @@ const alternativeLanguages=state=>[...state.missingLanguageAlternatives].sort(([
 function recordAlternatives(state,languages,requested) {
   for(const language of new Set(languages))if(language!==requested&&speechWordLanguages.includes(language))
     state.missingLanguageAlternatives.set(language,(state.missingLanguageAlternatives.get(language)||0)+1);
+}
+// A reference consumes a search offset even when its graph node is missing.
+// Track progress separately from usable text so an omitted page can be crossed
+// but repeated references cannot keep a walk alive.
+function publicCloudPage({data,searchResults},state,scan) {
+  const hits=searchResults?.hits;
+  if(hits===undefined)return {rows:data,consumed:data.length,newHits:false};
+  if(!Array.isArray(hits))throw new HttpError(502,'speech_source_shape','Parliament returned unreadable speech references.');
+  const nodes=data.filter(node=>typeof node?.id==='string'&&node.id);
+  const ids=new Set(),ambiguous=new Set();
+  for(const node of nodes) {
+    if(ids.has(node.id))ambiguous.add(node.id);
+    ids.add(node.id);
+  }
+  const rows=[],matched=speechSearchPage({data:nodes,searchResults});
+  scan.hits??=new Set();
+  const before=scan.hits.size;
+  if(data.length!==hits.length)state.sourceIssues.add('search-hit-mismatch');
+  for(const {hit,node} of matched) {
+    if(typeof hit?.id==='string'&&hit.id)scan.hits.add(hit.id);
+    if(!node||ambiguous.has(hit.id)||tail(hit.id)!==node.activity_id) {
+      state.sourceIssues.add('search-hit-mismatch');
+      state.missingHits=(state.missingHits||0)+1;
+      continue;
+    }
+    rows.push(node);
+  }
+  return {rows,consumed:matched.length,newHits:scan.hits.size>before};
 }
 function displayTitle(titles,language,fallback=null) {
   const code=languagePreference(Object.keys(titles||{}).filter(code=>typeof titles[code]==='string'&&titles[code].trim()),language)[0];
@@ -163,20 +192,16 @@ export class SpeechCloudInsights {
       if(knownTotal){scan.totals.add(declaredTotal);if(scan.totals.size>1)state.sourceIssues.add('total-changed');}
       else state.sourceIssues.add('total-unavailable');
       const activities=[],before=scan.ids.size;
-      for(const activity of record.payload.data) {
+      const {rows,consumed,newHits}=publicCloudPage(record.payload,state,scan);
+      for(const activity of rows) {
         if(!activity||typeof activity!=='object'){state.sourceIssues.add('invalid-source-row');continue;}
         const id=activity.activity_id,people=participants(activity);
         if(!/^MTG-PL-\d{4}-\d{2}-\d{2}-[A-Z0-9-]+$/.test(id||'')||tail(activity.had_activity_type)!=='PLENARY_DEBATE_SPEECH'||!/^\d{4}-\d{2}-\d{2}$/.test(activity.activity_date||'')||!id.startsWith('MTG-PL-'+activity.activity_date+'-')||activity.activity_date<window.start||activity.activity_date>window.end||query.member&&!people.includes(query.member)) {state.sourceIssues.add('invalid-source-row');continue;}
         if(scan.ids.has(id)){state.duplicates++;state.sourceIssues.add('overlapping-pages');continue;}
         scan.ids.add(id);activities.push(activity);
       }
-      const hits=record.payload.searchResults?.hits;
-      if(Array.isArray(hits)) {
-        const hitIds=hits.map(hit=>tail(hit?.id)),graphIds=new Set(record.payload.data.map(activity=>activity?.activity_id));
-        if(hitIds.length!==record.payload.data.length||hitIds.some(id=>!graphIds.has(id))||graphIds.size!==new Set(hitIds).size)state.sourceIssues.add('search-hit-mismatch');
-      }
-      const shortPage=knownTotal&&offset+record.payload.data.length<declaredTotal&&record.payload.data.length<CLOUD_LIMITS.pageSize;
-      const noProgress=record.payload.data.length>0&&scan.ids.size===before;
+      const shortPage=knownTotal&&offset+consumed<declaredTotal&&consumed<CLOUD_LIMITS.pageSize;
+      const noProgress=consumed>0&&scan.ids.size===before&&!newHits;
       if(shortPage)state.sourceIssues.add('short-page');
       if(noProgress)state.sourceIssues.add('no-progress');
       for(const activity of activities) {
@@ -201,15 +226,15 @@ export class SpeechCloudInsights {
       state.page++;state.dirty=true;
       if(shortPage||noProgress)state.cursor=null;
       if(state.cursor) {
-        const more=record.payload.data.length>=CLOUD_LIMITS.pageSize&&(!knownTotal||offset+CLOUD_LIMITS.pageSize<declaredTotal);
+        const more=consumed>=CLOUD_LIMITS.pageSize&&(!knownTotal||offset+consumed<declaredTotal);
         if(!more)scan.ended=true;
-        state.cursor=more?{date,offset:offset+CLOUD_LIMITS.pageSize}:date+1<state.scope.dates.length?{date:date+1,offset:0}:null;
+        state.cursor=more?{date,offset:offset+consumed}:date+1<state.scope.dates.length?{date:date+1,offset:0}:null;
       }
       if((scan.ended||shortPage||noProgress)&&knownTotal&&scan.ids.size!==declaredTotal)state.sourceIssues.add('source-total-mismatch');
       if(state.page>=limits.pages-1&&state.cursor){state.sourceIssues.add('page-limit');state.cursor=null;}
     }
     const records=[...state.records.values()],words=await cooperativeWork(analyzeSpeechCloudSteps(records,query.language),{signal:requestSignal()});
-    const scans=[...state.scans.values()],sourceRecords={unique:scans.reduce((sum,scan)=>sum+scan.ids.size,0),declared:scans.every(scan=>scan.totals.size===1)?scans.reduce((sum,scan)=>sum+[...scan.totals][0],0):null,duplicates:state.duplicates,issues:[...state.sourceIssues]};
+    const scans=[...state.scans.values()],sourceRecords={...(state.missingHits?{missingHits:state.missingHits}:{}),unique:scans.reduce((sum,scan)=>sum+scan.ids.size,0),declared:scans.every(scan=>scan.totals.size===1)?scans.reduce((sum,scan)=>sum+[...scan.totals][0],0):null,duplicates:state.duplicates,issues:[...state.sourceIssues]};
     state.truncated=state.sourceIssues.size>0;
     state.result={view:'speech-cloud',availability:state.availability||sourceAvailability({sourceKey:'speech-text',family:'speeches',stage:'text',language:query.language,start:state.scope.dates[0]?.start,end:state.scope.dates.at(-1)?.end,limited:true,route:'public-api',observedRecords:records.length,checkedAt:state.sources.map(source=>source.fetchedAt).filter(Boolean).sort().at(-1),retention:state.corpusFirst?.missingRetainedLanguage?{reason:'language-not-retained',policy:state.corpusFirst.coverage?.availability?.text?.retention||null}:null}),scope:{kind:state.scope.kind,member:query.member,sitting:query.sitting,week:query.week,topic:query.topic,title:state.scope.title,titleLanguage:state.scope.titleLanguage,phase:state.scope.phase},language:query.language,availableAnalysisLanguages:speechWordLanguages,window:{start:state.scope.dates[0]?.start||null,end:state.scope.dates.at(-1)?.end||null,days:query.days},country:query.country,words,speeches:records.map(publicSpeech),coverage:{...calendarEvidence(state.scope),transcripts:records.length,matchedSpeechRecords:state.rawRecords,missingLanguage:state.missingLanguage,missingLanguageAlternatives:alternativeLanguages(state),unreadableText:state.invalidText,complete:state.cursor===null&&!state.truncated&&state.scope.catalogueComplete!==false,truncated:state.truncated,sourceRecords,associationUnavailable:state.scope.kind==='topic'&&!state.scope.dates.length,xmlBytes:state.xmlBytes,textBytes:state.textBytes},nextPage:state.cursor?state.page+1:null,sources:state.sources,computedAt:new Date(this.clock()).toISOString()};
     state.dirty=false;releaseTexts(state);
