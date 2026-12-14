@@ -268,6 +268,9 @@ test('long initial loads reconcile records arriving after the starting calendar 
     const tasks=s.db.prepare('SELECT kind,body FROM tasks WHERE generation=?').all(cycle.generation);
     assert(tasks.some(task=>task.kind==='feed'));assert(tasks.some(task=>task.kind==='roster'));
     assert(tasks.filter(task=>task.kind==='catalog').every(task=>JSON.parse(task.body).deltaOnly===true));
+    // A generation carried into a new day still returns to late-published sittings.
+    const speeches=JSON.parse(tasks.find(task=>task.kind==='speeches').body).params;
+    assert.equal(speeches['sitting-date-end'],'2026-10-14');assert.ok(speeches['sitting-date']<='2026-09-02',speeches['sitting-date']);
   } finally{s.close();rmSync(dir,{recursive:true,force:true});}
 });
 

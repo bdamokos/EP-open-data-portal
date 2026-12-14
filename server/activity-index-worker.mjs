@@ -897,7 +897,7 @@ export class ActivityWorker {
     scheduleMembership(this.store,cycle.generation,'catchup:'+today+':');
     scheduleGroupHistory(this.store,cycle.generation,'catchup:'+today+':');
     this.store.enqueue(cycle.generation,'catchup:'+today+':roster','roster',{offset:0,nodes:[]},110);
-    const start=day(Date.parse(cycle.startedAt)-2*DAY);
+    const {start}=speechRefreshWindow(cycle.startedAt,this.clock());
     this.store.enqueue(cycle.generation,'catchup:'+today+':speeches','speeches',{endpoint:'/speeches',params:{'parliamentary-term':10,'activity-type':'PLENARY_DEBATE_SPEECH,PLENARY_DEBATE_WRITTEN_STATEMENT','sort-by':'sitting-date:desc,numbering:desc','sitting-date':start,'sitting-date-end':today},offset:0},100);
     this.store.updateCycle({catchupDay:today});return true;
   }
