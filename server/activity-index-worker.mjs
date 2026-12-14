@@ -87,6 +87,15 @@ function exactProcedure(record,id) {
   if(matches.length!==1||identity(work.id)!==expected||Object.hasOwn(work,'@id')&&identity(work['@id'])!==expected||work.process_id!=null&&work.process_id!==''&&work.process_id!==id)throw sourceRuleError('Invalid or conflicting exact procedure metadata.');
   return matches[0];
 }
+// EP publishes a sitting's speech records days or weeks after the sitting,
+// sometimes only part of a day at first. A daily read limited to the days
+// since the last success never returns to those sittings, so it re-reads the
+// metadata of recent sitting days every cycle.
+const SPEECH_PUBLICATION_LAG_DAYS=42;
+export function speechRefreshWindow(lastSuccess,now) {
+  const since=Date.parse(lastSuccess)-2*DAY,lag=now-SPEECH_PUBLICATION_LAG_DAYS*DAY;
+  return {start:day(Number.isFinite(since)?Math.min(since,lag):lag),end:day(now)};
+}
 export function speechWindows(until) {
   const windows=[];
   for(let year=2024,month=6;year*12+month<=Number(until.slice(0,4))*12+Number(until.slice(5,7))-1;month++) {
@@ -313,7 +322,7 @@ export class ActivityWorker {
     // IDs only. Existing detail records are never blanket-refreshed.
     if(cycle.initial)for (const collection of collections(new Date(this.clock()).getUTCFullYear())) this.store.enqueue(generation,'catalog:'+collection.endpoint+':'+JSON.stringify(collection.params),'catalog',{...collection,offset:0,deltaOnly:true},100);
     const base={'parliamentary-term':10,'activity-type':'PLENARY_DEBATE_SPEECH,PLENARY_DEBATE_WRITTEN_STATEMENT','sort-by':'sitting-date:desc,numbering:desc'};
-    const windows=cycle.initial?speechWindows(day(this.clock())):[{start:day(Date.parse(last)-2*DAY),end:day(this.clock())}];
+    const windows=cycle.initial?speechWindows(day(this.clock())):[speechRefreshWindow(last,this.clock())];
     for(const range of windows)this.store.enqueue(generation,'catalog:/speeches:'+range.start+':'+range.end,'speeches',{endpoint:'/speeches',params:{...base,'sitting-date':range.start,'sitting-date-end':range.end},offset:0},100);
     scheduleMembership(this.store,generation);
     this.store.enqueue(generation,'roster','roster',{offset:0,nodes:[]},110);
@@ -888,7 +897,7 @@ export class ActivityWorker {
     scheduleMembership(this.store,cycle.generation,'catchup:'+today+':');
     scheduleGroupHistory(this.store,cycle.generation,'catchup:'+today+':');
     this.store.enqueue(cycle.generation,'catchup:'+today+':roster','roster',{offset:0,nodes:[]},110);
-    const start=day(Date.parse(cycle.startedAt)-2*DAY);
+    const {start}=speechRefreshWindow(cycle.startedAt,this.clock());
     this.store.enqueue(cycle.generation,'catchup:'+today+':speeches','speeches',{endpoint:'/speeches',params:{'parliamentary-term':10,'activity-type':'PLENARY_DEBATE_SPEECH,PLENARY_DEBATE_WRITTEN_STATEMENT','sort-by':'sitting-date:desc,numbering:desc','sitting-date':start,'sitting-date-end':today},offset:0},100);
     this.store.updateCycle({catchupDay:today});return true;
   }
