@@ -206,6 +206,15 @@ test('full-term speech indexing partitions the 10,000-hit search ceiling without
   } finally{s.close();rmSync(dir,{recursive:true,force:true});}
 });
 
+test('daily speech refresh returns to sittings whose speeches were published after the sitting',async()=> {
+  const {speechRefreshWindow}=await import('./activity-index-worker.mjs');
+  // A 9–12 Nov sitting first appeared in the API after daily reads had moved on.
+  const now=Date.parse('2026-12-14T03:00:00Z');
+  const daily=speechRefreshWindow('2026-12-13T05:39:51Z',now);
+  assert.ok(daily.start<='2026-11-09'&&daily.end==='2026-12-14',JSON.stringify(daily));
+  // After a long outage the window still reaches back to the last success.
+  assert.equal(speechRefreshWindow('2026-09-01T05:00:00Z',now).start,'2026-08-30');
+});
 
 test('accepted activity GUIDs resolve to exact source IDs without inventing categories or roles',()=> {
   for(const value of ['QEREP_E-10-2026-003031-ASW_EN','written-questions:E-10-2026-003031-ASW','E-10-2026-003031-ASW'])assert.equal(activitySourceId(value),'E-10-2026-003031-ASW');
