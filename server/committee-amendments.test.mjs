@@ -333,6 +333,20 @@ for(const mode of ['preparation','discovery'])for(const phase of ['published','n
   });
 }
 
+test('blocked committee producers cannot outlast their delay and starve the dependencies behind them',async t=>{
+  const x=setup(t);let now=Date.parse(at);x.store.clock=x.worker.clock=()=>now;
+  const insert=x.store.db.prepare('INSERT INTO amendment_jobs(generation,key,kind,body,priority) VALUES (?,?,?,?,?)');
+  for(let n=0;n<80;n++)insert.run(x.generation,'amendment:committee-discover:'+n,'amendment-committee-discover',JSON.stringify({endpoint:'/procedures/2024-0318',references:[{id:'AGRI-PR-'+(900000+n)}],offset:0,procedureIds:['2024-0318'],source:{}}),105);
+  for(let n=0;n<120;n++)insert.run(x.generation,'/procedures/waiting-'+n,'procedure','{}',103);
+  // Each turn costs a second, so one round of 80 producers exceeds their 60-second delay.
+  for(let n=0;n<200;n++) {
+    const task=nextAmendmentTask(x.store,x.generation);assert(task);
+    if(task.kind==='procedure')return;
+    await x.worker.task(task);now+=1000;assert(x.store.renew());
+  }
+  assert.fail('No dependency ran in 200 turns');
+});
+
 test('an explicit cross-list revision keeps both observations and withholds combined distinct counts',t=>{
   const x=setup(t);roster(x);const first=seed(x);seed(x,'IMCO-AM-772127',{authors:['Martin Häusling'],number:51});
   first.replaces=['eli/dl/doc/IMCO-AM-772127'];x.store.putSource(x.generation,'amendment:list:'+first.identifier,'amendment-list',first,at);

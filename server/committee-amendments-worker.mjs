@@ -81,7 +81,11 @@ export async function committeeDiscoveryTask(worker,task,{rebuild}={}) {
     if(admitted===false) {
       // Let lower-priority dependencies drain before retrying this cursor.
       store.assertWriter();
-      store.db.prepare(`UPDATE ${task.amendmentJob?'amendment_jobs':'tasks'} SET retry_at=MAX(COALESCE(retry_at,0),?) WHERE generation=? AND key=?`).run(worker.clock()+60_000,generation,task.key);
+      const retryAt=worker.clock()+60_000;
+      store.db.prepare(`UPDATE ${task.amendmentJob?'amendment_jobs':'tasks'} SET retry_at=MAX(COALESCE(retry_at,0),?) WHERE generation=? AND key=?`).run(retryAt,generation,task.key);
+      // The other producers need the same capacity. Deferring them one by one
+      // can outlast the delay, so the first is due again before any dependency.
+      store.db.prepare("UPDATE amendment_jobs SET retry_at=MAX(COALESCE(retry_at,0),?) WHERE generation=? AND done=0 AND kind IN ('amendment-committee-discover','amendment-committee-prepare')").run(retryAt,generation);
     }
     return admitted;
   };
