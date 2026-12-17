@@ -7,6 +7,14 @@ import {requestSignal,sharedRequest,waitForRequest} from './request-budget.mjs';
 import {retainedSpeechData,retainedSpeechMetadata,retainedSpeechPage} from './corpus-speeches.mjs';
 
 const source=record=>({url:record.url,fetchedAt:new Date(record.fetchedAt).toISOString(),stale:Boolean(record.stale)});
+// Parsed headers live as long as the source row they describe, so a held sitting
+// is parsed once. Contexts add speaker identities, hence a copy for each reader.
+const described=new WeakMap();
+const describe=activity=>{
+  let intervention=described.get(activity);
+  if(!intervention)described.set(activity,intervention=interventionMetadata(activity));
+  return structuredClone(intervention);
+};
 const validId=id=>/^MTG-PL-\d{4}-\d{2}-\d{2}-[A-Z0-9-]+$/.test(id||'');
 // Covers the statistics and speech-context responses. A statistics page lists only
 // the items and sources it added; counts and coverage describe every page so far.
@@ -69,9 +77,9 @@ export class SpeechInterventions {
         const parent=event.payload.data.find(a=>a.activity_id===parentId);
         if(!parent)throw new Error('The debate record is unavailable.');
         const retainedRecords=await this.retainedChildren(activity.activity_date,parent,sitting.rows);requestSignal()?.throwIfAborted();
-        const sequence=buildInterventionSequence(sitting.rows,{parentId,expectedIds:parent.consists_of||[],retained:retainedRecords});
-        const used=new Set(sequence.records.map(row=>row.id));
-        debates.push({id:parentId,titles:parent.activity_label||{},...sequence,records:sequence.records.map(({activity,...row})=>({...speechSummary(activity),...row})),sources:[source(event),...sitting.sources,...retainedRecords.filter(row=>used.has(row.activity.activity_id)).map(row=>row.source)],sittingCoverage:sitting.coverage});
+        const sequence=buildInterventionSequence(sitting.rows,{parentId,expectedIds:parent.consists_of||[],retained:retainedRecords,describe});
+        const used=new Set(sequence.records.map(row=>row.id)),saved=new Set(retainedRecords.map(row=>row.activity.activity_id));
+        debates.push({id:parentId,titles:parent.activity_label||{},...sequence,records:sequence.records.map(({activity,...row})=>({...speechSummary(activity,saved.has(row.id)?{}:{intervention:row.intervention}),...row})),sources:[source(event),...sitting.sources,...retainedRecords.filter(row=>used.has(row.activity.activity_id)).map(row=>row.source)],sittingCoverage:sitting.coverage});
       }catch(error){debates.push({id:parentId,titles:{},records:[],exchanges:[],coverage:{complete:false,expected:null,available:0,missingIds:[]},error:String(error.message),...(Number.isFinite(error.retryAt)?{retryAt:error.retryAt}:{})});}
     }
     if(this.identities) {
@@ -143,13 +151,13 @@ export class SpeechInterventions {
       }).finally(()=>{if(state.pending===job)state.pending=null;});state.pending=job;
       try {await waitForRequest(job);}catch(error){if(error.code==='corpus_changed')return this.restartMember(id,key,state);throw error;}
     }
-    const rows=[...state.rows.values()],metadata=rows.map(row=>state.summaries.get(row.activity_id)?.intervention||interventionMetadata(row)),count=type=>metadata.filter(m=>m.type===type).length;
+    const rows=[...state.rows.values()],metadata=rows.map(row=>state.summaries.get(row.activity_id)?.intervention||describe(row)),count=type=>metadata.filter(m=>m.type===type).length;
     const groupOrations=metadata.filter(m=>m.onBehalfOf.some(g=>g.politicalGroup));
     const range=state.ranges[page],pageRange=range?[range[0],range[1]]:[rows.length,rows.length],sourceRange=range?[range[2],range[3]]:[state.sources.length,state.sources.length];
     const sourceComplete=state.ended&&state.issues.size===0&&state.rows.size===state.total;
     const classificationsComplete=(metadata.length>0||sourceComplete)&&(!state.corpusMode||sourceComplete)&&!metadata.some(m=>['unclassified','blue-card'].includes(m.type));
     const observed=value=>(value>0||classificationsComplete)?value:null;
-    return {memberId:key,restarted,availability:state.availability||sourceAvailability({sourceKey:'speech-metadata',family:'speeches',start:'2024-07-16',end:brusselsDay(this.clock()),limited:true,route:'public-api',observedRecords:rows.length,checkedAt:state.sources.map(source=>source.fetchedAt).filter(Boolean).sort().at(-1)}),items:rows.slice(...pageRange.slice(0,2)).map(row=>state.summaries.get(row.activity_id)||speechSummary(row)),counts:{groupOrations:state.corpusMode||state.issues.has('source-unavailable')?observed(groupOrations.length):groupOrations.length,blueQuestions:observed(count('blue-card-question')+count('blue-card-intervention')),blueAnswers:observed(count('blue-card-answer')),blueReactions:observed(count('blue-card-reaction')),catchTheEye:count('catch-the-eye')||null},groups:[...new Set(groupOrations.flatMap(m=>m.onBehalfOf.filter(g=>g.politicalGroup).map(g=>g.id)))].map(id=>({id,label:groupLabelsFrom(metadata,id),count:groupOrations.filter(m=>m.onBehalfOf.some(g=>g.id===id)).length})),
+    return {memberId:key,restarted,availability:state.availability||sourceAvailability({sourceKey:'speech-metadata',family:'speeches',start:'2024-07-16',end:brusselsDay(this.clock()),limited:true,route:'public-api',observedRecords:rows.length,checkedAt:state.sources.map(source=>source.fetchedAt).filter(Boolean).sort().at(-1)}),items:rows.slice(...pageRange).map((row,index)=>state.summaries.get(row.activity_id)||speechSummary(row,{intervention:metadata[pageRange[0]+index]})),counts:{groupOrations:state.corpusMode||state.issues.has('source-unavailable')?observed(groupOrations.length):groupOrations.length,blueQuestions:observed(count('blue-card-question')+count('blue-card-intervention')),blueAnswers:observed(count('blue-card-answer')),blueReactions:observed(count('blue-card-reaction')),catchTheEye:count('catch-the-eye')||null},groups:[...new Set(groupOrations.flatMap(m=>m.onBehalfOf.filter(g=>g.politicalGroup).map(g=>g.id)))].map(id=>({id,label:groupLabelsFrom(metadata,id),count:groupOrations.filter(m=>m.onBehalfOf.some(g=>g.id===id)).length})),
       coverage:{complete:sourceComplete&&classificationsComplete,available:state.rows.size,total:state.total,headers:metadata.filter(m=>m.headerAvailable).length,unclassified:count('unclassified')+count('blue-card'),issues:[...state.issues],latestDataDate:state.latestDataDate||null},
       nextPage:page<state.page?page+1:!state.ended&&state.page+1<INTERVENTION_LIMITS.memberPages?state.page+1:null,sources:state.sources.slice(...sourceRange)};
   }

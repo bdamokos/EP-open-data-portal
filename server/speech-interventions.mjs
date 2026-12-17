@@ -153,14 +153,15 @@ function placeRecords(rows) {
 
 // Exact debate membership and document numbering establish the sequence. Never bridge a missing row.
 // `retained` holds saved {activity,intervention} records the source list did not serve.
-export function buildInterventionSequence(activities,{parentId,expectedIds=[],retained=[]}={}) {
+// `describe` must return an object the caller may change.
+export function buildInterventionSequence(activities,{parentId,expectedIds=[],retained=[],describe=interventionMetadata}={}) {
   const expected=new Set(array(expectedIds).map(speechId).filter(Boolean));
   const hasExpected=expected.size>0;
   const listed=activities.filter(a=>expected.has(a.activity_id));
   const supplied=retained.filter(({activity})=>!activities.some(a=>a.activity_id===activity.activity_id));
   // An import filed under this debate belongs to it even when its child list omits the speech.
   for(const {activity,intervention} of supplied)if(activity.acquisition==='website-xml'&&intervention.parentIds?.includes(parentId))expected.add(activity.activity_id);
-  const candidates=[...[...new Map(listed.map(a=>[a.activity_id,a])).values()].map(activity=>({activity,id:activity.activity_id,intervention:interventionMetadata(activity),exchangeId:null,replyTo:null})),
+  const candidates=[...[...new Map(listed.map(a=>[a.activity_id,a])).values()].map(activity=>({activity,id:activity.activity_id,intervention:describe(activity),exchangeId:null,replyTo:null})),
     ...supplied.filter(({activity})=>expected.has(activity.activity_id)).map(({activity,intervention})=>({activity,id:activity.activity_id,intervention,exchangeId:null,replyTo:null}))];
   // Event consists_of can repeat the same contradictory links as the speeches.
   // Only a fetched row with complete transcript evidence can leave the

@@ -201,6 +201,18 @@ test('a context read adds retained children and a sitting\'s filed imports, and 
   assert(!plain.debates[0].records.some(row=>row.id===importId));
 });
 
+test('repeated contexts over held sitting rows match a fresh read and never reuse added identities',async()=>{
+  const id=byNumber(173).activity_id,seen=[];
+  const create=()=>new SpeechInterventions({request:async endpoint=>response(endpoint.startsWith('/speeches/')?[byNumber(173)]:endpoint.startsWith('/events/')?[fixture.parent]:clone(fixture.activities)),
+    identities:{enrich:async people=>{seen.push(clone(people));return people.map(person=>({...person,enriched:true}));}}});
+  const service=create(),first=await service.context(id),expected=JSON.stringify(first);
+  assert(first.debates[0].records.some(row=>row.intervention.speaker?.enriched));
+  first.debates[0].records[0].intervention.onBehalfOf.push('changed by a caller');
+  assert.equal(JSON.stringify(await service.context(id)),expected);
+  assert.equal(JSON.stringify(await create().context(id)),expected);
+  assert.deepEqual(seen[1],seen[0]);
+});
+
 test('partial debate failure retains cooldown and retries the failed sitting on the next context read',async()=>{
   let attempts=0;const retryAt=Date.now()+60000;
   const service=new SpeechInterventions({request:async endpoint=>{
