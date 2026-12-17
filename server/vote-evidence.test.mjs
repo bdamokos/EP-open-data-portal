@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {mergeSourceNodes,deriveVoteEvidence,eventUri,exactReference,preferred,references} from './vote-evidence.mjs';
-import {projectMemberDecision,projectMemberSitting} from './member-votes-model.mjs';
+import {holdMemberSitting,projectMemberDecision,projectMemberSitting} from './member-votes-model.mjs';
 const fixture=JSON.parse(readFileSync(new URL('./fixtures/member-votes-evidence.json',import.meta.url),'utf8'));
 const clone=structuredClone;
 const event=id=>'eli/dl/event/'+id;
@@ -232,4 +232,19 @@ test('the first published copy of a repeated result names the chair for its vote
   const copy={...clone(state.results[1])};delete copy.recorded_in_a_realization_of;
   state.results.unshift(copy);
   assert.deepEqual(projectMemberSitting(state,'7').omittedWhileChairing,[]);
+});
+
+test('held decision and member reads share the graph without leaking binding evidence in either order',()=>{
+  for(const firstBinding of [true,false]){
+    const state=snapshot(),raw=byEnd(state.decisions,'197847');
+    const before=JSON.stringify(project(state));
+    holdMemberSitting(state);
+    const first=deriveVoteEvidence(state,{includeBindingEvidence:firstBinding});
+    const second=deriveVoteEvidence(state,{includeBindingEvidence:!firstBinding});
+    assert.equal(first.subjects,second.subjects);
+    const full=firstBinding?first:second;
+    assert.deepEqual(projectMemberDecision(raw,state,'197591','en',full).bindingConflicts,[]);
+    assert.equal(JSON.stringify(project(state)),before);
+    assert.equal(Object.hasOwn(projectMemberDecision(raw,state,'197591'),'bindingConflicts'),false);
+  }
 });

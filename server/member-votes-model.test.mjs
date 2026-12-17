@@ -311,3 +311,21 @@ test('missing, conflicting and unrelated chair evidence never removes voting obs
     const state=structuredClone({...base,chairing});mutate(state);assert.equal(projectMemberSitting(state,'999999').items.length,1);
   }
 });
+
+test('large rosters retain overflow positions, URI aliases and multi-way conflicts across members',()=>{
+  const roster=Array.from({length:1100},(_,i)=>'person/'+(i+1));
+  const raw={...fullDecision,had_voter_favor:[...roster,{id:absolute('person/1100')}],
+    had_voter_against:['person/1100','person/7','person/1200','person/1200'],
+    had_voter_abstention:[absolute('person/7'),{id:'person/1100'},'person/1300'],
+    had_voter_intended_favor:['person/1200'],had_voter_intended_against:[absolute('person/1200')]};
+  const day={...snapshot,decisions:[raw]};holdMemberSitting(day);
+  const vote=id=>projectMemberSitting(day,id).items[0];
+  assert.deepEqual(vote('1100').namedVoters.conflictingPersonIds,['7','1100']);
+  assert.deepEqual(vote('7').namedVoters.counts,{for:1098,against:1,abstaining:1});
+  assert.equal(vote('1100').actualPosition.status,'conflicting');
+  assert.equal(vote('7').actualPosition.status,'conflicting');
+  assert.equal(vote('1099').actualPosition.position,'for');
+  assert.equal(vote('1200').actualPosition.position,'against');
+  assert.deepEqual(vote('1200').intention.positions,['for','against']);
+  assert.equal(vote('1300').actualPosition.position,'abstaining');
+});

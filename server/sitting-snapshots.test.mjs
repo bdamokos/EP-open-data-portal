@@ -879,3 +879,78 @@ test('collector retains corrected voting records when only the agenda stream fai
   assert.equal(rawRow.complete,0,'partial agenda leaves snapshot incomplete while retaining corrected voting records');
   assert.equal(after.day.decisions.some(d=>d.number_of_votes_favor===999),true,'corrected voting record is retained rather than discarded');
 });
+
+test('immutable reads recheck eligibility and charge the full decoded budget on a stamp hit',async t=>{
+  const h=setup(t);await drain(h);
+  const args=['votes',MEMBER_VOTE_SNAPSHOT_VERSION,SNAPSHOT_SITTING],stamps=[];
+  const options={reuse:true,onStamp:stamp=>stamps.push(stamp)};
+  const first=h.reader.read(...args,options);
+  const {body}=h.store.db.prepare('SELECT body FROM sitting_snapshots WHERE kind=? AND version=? AND id=?').get(...args);
+  const bytes=gunzipSync(body).length,decodedBudget={remainingBytes:bytes};
+  assert(first?.day);
+  assert.equal(h.reader.read(...args,{...options,decodedBudget}),first);
+  assert.equal(decodedBudget.remainingBytes,0);
+  assert.match(stamps[0],/^\d+:\d+:[A-F0-9]{16}$/);
+  assert.equal(stamps[1],stamps[0]);
+  decodedBudget.remainingBytes=bytes-1;
+  assert.throws(()=>h.reader.read(...args,{...options,decodedBudget}),SnapshotDecodeBudgetError);
+  assert.equal(decodedBudget.remainingBytes,bytes-1);
+  assert.equal(stamps.length,2);
+  assert.notEqual(h.reader.read(...args),first,'ordinary reads still supply a private copy');
+  const other=new SittingSnapshotReader({db:h.reader.connection(),clock:h.clock});
+  assert.notEqual(other.read(...args,options),first,'even readers sharing a connection have independent lifetimes');
+  const update=fields=>h.store.db.prepare('UPDATE sitting_snapshots SET '+fields+' WHERE kind=? AND version=? AND id=?').run(...args);
+  update('next_check=1');
+  assert.equal(h.reader.read(...args,options),null);
+  assert.equal(h.reader.read(...args,{...options,retained:true}),first);
+  update("error='refresh failed'");
+  assert.equal(h.reader.read(...args,{...options,retained:true}),null);
+  assert.equal(h.reader.read(...args,{...options,lastGood:true}),first);
+  update('complete=0');
+  assert.equal(h.reader.read(...args,{...options,lastGood:true}),null);
+  assert.equal(h.reader.read(...args,{...options,lastGood:true,partial:true}),first);
+  update('complete=1,checked_at=checked_at+1');
+  const refreshed=h.reader.read(...args,{...options,lastGood:true});
+  assert.notEqual(refreshed,first);
+  assert.notEqual(stamps.at(-1),stamps[0]);
+  // Damaging the gzip header leaves the time, byte count and footer unchanged.
+  body[0]=0;
+  h.store.db.prepare('UPDATE sitting_snapshots SET body=? WHERE kind=? AND version=? AND id=?').run(body,...args);
+  assert.equal(h.reader.read(...args,{...options,lastGood:true}),null);
+});
+
+test('member period refresh and another service reuse immutable days until the stored body changes',async t=>{
+  const h=setup(t);await drain(h);
+  const service=()=>new MemberVotes({snapshots:h.reader,clock:h.clock,request:async()=>assert.fail('expected a retained read')});
+  const first=service(),query=memberVotesQuery(new URLSearchParams({sitting:SNAPSHOT_SITTING}),{now:h.clock()});
+  const before=await first.snapshot(query);
+  h.advance(61_000);
+  const refreshed=await first.snapshot(query);
+  assert.equal(refreshed.days[0],before.days[0]);
+  assert.equal(refreshed.id,before.id);
+  assert.equal((await service().snapshot(query)).days[0],before.days[0]);
+  const saved=h.reader.read('votes',MEMBER_VOTE_SNAPSHOT_VERSION,SNAPSHOT_SITTING);
+  saved.day.decisions[0].decision_outcome='REJECTED';
+  h.store.db.prepare("UPDATE sitting_snapshots SET body=? WHERE kind='votes' AND id=?").run(gzipSync(JSON.stringify(saved)),SNAPSHOT_SITTING);
+  h.advance(61_000);
+  const changed=await first.snapshot(query);
+  assert.notEqual(changed.id,before.id);
+  assert.equal(changed.days[0].decisions[0].decision_outcome,'REJECTED');
+  assert.notEqual(before.days[0].decisions[0].decision_outcome,'REJECTED');
+});
+
+test('decoded sitting eviction respects recency and closing the reader drops its retained bodies',t=>{
+  const h=setup(t);
+  const insert=h.store.db.prepare("INSERT INTO sitting_snapshots(kind,version,id,complete,checked_at,next_check,body) VALUES ('votes',?, ?,1,1,1,?)");
+  for(let i=0;i<9;i++)insert.run(MEMBER_VOTE_SNAPSHOT_VERSION,String(i),gzipSync(JSON.stringify({day:{sittingId:String(i)}})));
+  const read=i=>h.reader.read('votes',MEMBER_VOTE_SNAPSHOT_VERSION,String(i),{reuse:true,lastGood:true});
+  const first=read(0),second=read(1);
+  assert(first&&second);
+  for(let i=2;i<8;i++)assert(read(i));
+  assert.equal(read(0),first);
+  assert(read(8));
+  assert.equal(read(0),first);
+  assert.notEqual(read(1),second);
+  h.reader.close();
+  assert.notEqual(read(0),first);
+});

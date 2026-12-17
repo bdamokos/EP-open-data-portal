@@ -126,7 +126,27 @@ export function decisionSubjectId(raw,evidence) {
   const linked=[...new Set([...evidence.resultRelationship.inverseResultIds,...evidence.resultRelationship.forwardResultIds])];
   return linked.length===1?linked[0]:null;
 }
+// Only the owner of an immutable day opts in. Keep one graph for decision
+// reads and omit bindingConflicts from the ordinary member response, even
+// when a decision read was first. Unheld input is always derived afresh.
+const heldGraphs=new WeakMap();
+export function holdVoteEvidence(snapshot){
+  if(!heldGraphs.has(snapshot))heldGraphs.set(snapshot,{});
+}
 export function deriveVoteEvidence(snapshot,{includeBindingEvidence=false}={}) {
+  const held=heldGraphs.get(snapshot);
+  if(!held)return buildEvidence(snapshot,includeBindingEvidence);
+  const full=held.full??=buildEvidence(snapshot,true);
+  if(includeBindingEvidence)return full;
+  if(!held.member){
+    const decisions=new Map();
+    for(const [uri,{bindingConflicts,...record}] of full.decisions)decisions.set(uri,record);
+    held.member={...full,decisions};
+  }
+  return held.member;
+}
+
+function buildEvidence(snapshot,includeBindingEvidence) {
   const results=new Map(),requests=new Map(),components=new Map(),parents=new Map(),decisions=new Map(),globalGaps=[];
   for(const node of [...list(snapshot.results),...list(snapshot.requests),...list(snapshot.conflictingResults)]) {
     if(!node||typeof node!=='object'||Array.isArray(node)){globalGaps.push({code:'invalid-source-node'});continue;}
@@ -152,8 +172,16 @@ export function deriveVoteEvidence(snapshot,{includeBindingEvidence=false}={}) {
       if(entry.conflicting)target.conflicting=true;
     });
   }
+  // Identical XML literals recur across split parts and translations. Cache
+  // only the decoded text, including null for unsupported markup. Each path,
+  // source literal and language still belongs to its own component.
+  const textByLiteral=new Map();
+  function textFor(literal){
+    if(!textByLiteral.has(literal))textByLiteral.set(literal,literalText(literal));
+    return textByLiteral.get(literal);
+  }
   for(const [uri,entry] of components) {
-    const contentByLanguage=Object.fromEntries(Object.entries(labels(entry.node.expressionContent)).map(([language,literal])=>[language,{sourceLiteral:literal,text:literalText(literal)}]));
+    const contentByLanguage=Object.fromEntries(Object.entries(labels(entry.node.expressionContent)).map(([language,literal])=>[language,{sourceLiteral:literal,text:textFor(literal)}]));
     const gaps=entry.conflicting||entry.owners.length!==1?[{code:'conflicting-component-definition'}]:!Object.keys(contentByLanguage).length?[{code:'missing-component-wording'}]:Object.entries(contentByLanguage).filter(([,value])=>value.text===null).map(([language])=>({code:'unsupported-expression-content',language}));
     entry.component={componentId:identifier(uri),uri,requestUri:entry.owners.length===1?entry.owners[0]:null,number:entry.node.number??entry.node.numbering??null,contentByLanguage:gaps.some(gap=>gap.code==='conflicting-component-definition')?{}:contentByLanguage,gaps,evidencePaths:deduplicatePaths(entry.paths)};
   }
