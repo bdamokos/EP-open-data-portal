@@ -448,6 +448,111 @@ test('catalogue 204 needs an earlier page before it can establish availability',
   }
 });
 
+const sittingDay=date=>({id:'eli/dl/event/MTG-PL-'+date,type:'Activity',activity_date:date,activity_id:'MTG-PL-'+date,had_activity_type:'def/ep-activities/PLENARY_SITTING',parliamentary_term:'org/ep-10'});
+const sittingDays=['2026-11-23','2026-11-24','2026-11-25','2026-11-26','2026-12-14','2026-12-15','2026-12-16','2026-12-17'].map(sittingDay);
+function speechWindow(t,start,end,calendar) {
+  const dir=temp(),now=()=>Date.parse('2026-12-17T16:00:00Z'),store=new ActivityStore(dir,{clock:now});
+  t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});
+  store.acquire();const {generation}=store.beginCycle(),key='catalog:/speeches:'+start+':'+end,calls=[];
+  const worker=new ActivityWorker(store,{clock:now,fetchRecord:async(endpoint,params)=>{
+    calls.push(endpoint+(params.year?':'+params.year:''));
+    if(endpoint==='/speeches')return {status:204,payload:{data:[]},fetchedAt:'2026-12-17T16:00:00.000Z'};
+    assert.equal(endpoint,'/meetings');return {payload:{data:calendar(params.year)},fetchedAt:'2026-12-17T16:00:01.000Z'};
+  }});
+  return {store,generation,worker,key,calls,body:{endpoint:'/speeches',params:{'parliamentary-term':10,'sitting-date':start,'sitting-date-end':end},offset:0}};
+}
+
+test('a speech window without sittings closes its saved gap and records the calendar that shows it',async t=>{
+  const {scheduleGapRecovery}=await import('./refresh-policy.mjs');
+  const {store,generation,worker,key,calls,body}=speechWindow(t,'2026-12-10','2026-12-13',()=>sittingDays);
+  // A gap keeps its own fixed window, so a later, wider daily window never replaces it.
+  store.db.prepare('INSERT INTO refresh_gaps VALUES (?,?,?,?,?,?,?,?,?,?)').run(generation,key,'speeches',JSON.stringify(body),100,'EP catalogue first page returned no content.',11,fetchedAt,0,null);
+  assert.equal(scheduleGapRecovery(worker,generation),1);
+  const task=store.nextTask(generation);assert.equal(task.attempts,11);await worker.task(task);
+  assert.deepEqual(calls,['/speeches','/meetings:2026']);
+  assert.equal(store.db.prepare('SELECT COUNT(*) n FROM refresh_gaps').get().n,0);
+  const check=store.db.prepare('SELECT * FROM source_checks').get();
+  assert.equal(check.start,'2026-12-10');assert.equal(check.end,'2026-12-13');
+  assert.deepEqual(JSON.parse(check.scope).calendar,[{url:'https://data.europarl.europa.eu/api/v2/meetings?year=2026&limit=100&offset=0&format=application%2Fld%2Bjson',fetchedAt:'2026-12-17T16:00:01.000Z'}]);
+});
+
+test('a first-page 204 stays unavailable unless a whole calendar rules out every sitting',async t=>{
+  const december=sittingDays,full=Array.from({length:100},()=>sittingDay('2026-11-26'));
+  for(const [name,start,end,calendar] of [
+    ['first day is a sitting','2026-12-14','2026-12-20',()=>december],
+    ['last day is a sitting','2026-12-10','2026-12-14',()=>december],
+    ['empty calendar','2026-12-10','2026-12-13',()=>[]],
+    ['possibly cut calendar','2026-12-10','2026-12-13',()=>full],
+    ['unidentified sitting','2026-12-10','2026-12-13',()=>[...december,{...sittingDay('2026-12-11'),activity_date:'2026-12-18'}]],
+    ['untyped sitting record','2026-12-10','2026-12-13',()=>[...december,{id:'eli/dl/event/MTG-PL-2026-12-11',activity_id:'MTG-PL-2026-12-11',activity_date:'2026-12-11'}]],
+    ['malformed object type','2026-12-10','2026-12-13',()=>[...december,{id:'eli/dl/event/OTHER-1',activity_id:'OTHER-1',had_activity_type:{}}]],
+    ['malformed array type','2026-12-10','2026-12-13',()=>[...december,{id:'eli/dl/event/OTHER-2',activity_id:'OTHER-2',had_activity_type:[]}]],
+    ['another year returned','2026-12-10','2026-12-13',()=>[sittingDay('2025-11-26')]],
+    ['next year not listed yet','2026-12-18','2027-01-08',year=>year===2026?december:[]],
+  ]) {
+    const {store,generation,worker,key,body}=speechWindow(t,start,end,calendar);
+    store.enqueue(generation,key,'speeches',body,100);
+    await assert.rejects(worker.task(store.nextTask(generation)),error=>error.status===204,name);
+    assert.equal(store.db.prepare('SELECT COUNT(*) n FROM source_checks').get().n,0,name);
+    assert.notEqual(store.db.prepare('SELECT done FROM tasks WHERE key=?').get(key).done,1,name);
+  }
+  const failing=speechWindow(t,'2026-12-10','2026-12-13',()=>{throw Object.assign(new Error('EP API returned 503'),{status:503,retryAfter:60});});
+  failing.store.enqueue(failing.generation,failing.key,'speeches',failing.body,100);
+  await assert.rejects(failing.worker.task(failing.store.nextTask(failing.generation)),error=>error.retryAfter===60);
+});
+
+test('cross-year empty speech window verifies both years while respecting a single-request budget',async t=>{
+  const {store,generation,worker,key,calls,body}=speechWindow(t,'2025-12-30','2026-01-02',year=>year===2025?[sittingDay('2025-12-18')]:[sittingDay('2026-01-19')]);
+  worker.budget=1;
+  store.enqueue(generation,key,'speeches',body,100);
+  const runOne=async()=>{worker.requests=0;const task=store.nextTask(generation);assert(task);await worker.task(task);assert.equal(worker.requests,1);};
+  await runOne();assert.deepEqual(calls,['/speeches']);assert.equal(store.db.prepare('SELECT done FROM tasks WHERE key=?').get(key).done,0);
+  await runOne();assert.deepEqual(calls,['/speeches','/meetings:2025']);assert.equal(store.db.prepare('SELECT done FROM tasks WHERE key=?').get(key).done,0);
+  await runOne();assert.deepEqual(calls,['/speeches','/meetings:2025','/meetings:2026']);assert.equal(store.db.prepare('SELECT done FROM tasks WHERE key=?').get(key).done,1);
+  const check=store.db.prepare('SELECT * FROM source_checks').get();
+  assert.deepEqual(JSON.parse(check.scope).calendar.map(c=>c.url),[
+    'https://data.europarl.europa.eu/api/v2/meetings?year=2025&limit=100&offset=0&format=application%2Fld%2Bjson',
+    'https://data.europarl.europa.eu/api/v2/meetings?year=2026&limit=100&offset=0&format=application%2Fld%2Bjson',
+  ]);
+});
+
+test('deferred calendar check preserves attempts and clears calendarCheck on failure or thrown error',async t=>{
+  for(const mode of ['unavailable','throws']) {
+    const {store,generation,worker,key,body}=speechWindow(t,'2025-12-30','2026-01-02',year=>{
+      if(year===2025)return [sittingDay('2025-12-18')];
+      if(mode==='throws')throw Object.assign(new Error('EP API returned 503'),{status:503});
+      return [];
+    });
+    worker.budget=1;
+    store.enqueue(generation,key,'speeches',body,100);
+    store.db.prepare('UPDATE tasks SET attempts=4 WHERE generation=? AND key=?').run(generation,key);
+    worker.requests=0;await worker.task(store.nextTask(generation));
+    assert.equal(store.db.prepare('SELECT attempts FROM tasks WHERE key=?').get(key).attempts,4,mode+' preserves attempts on deferral 1');
+    worker.requests=0;await worker.task(store.nextTask(generation));
+    assert.equal(store.db.prepare('SELECT attempts FROM tasks WHERE key=?').get(key).attempts,4,mode+' preserves attempts on deferral 2');
+    worker.requests=0;const failingTask=store.nextTask(generation);
+    await assert.rejects(worker.task(failingTask),mode==='throws'?/503/:error=>error.status===204);
+    assert.equal(failingTask.body.calendarCheck,undefined,mode+' clears in-memory calendarCheck');
+    assert.equal(JSON.parse(store.db.prepare('SELECT body FROM tasks WHERE key=?').get(key).body).calendarCheck,undefined,mode+' clears persisted calendarCheck');
+    assert.equal(store.db.prepare('SELECT attempts FROM tasks WHERE key=?').get(key).attempts,4,mode+' keeps attempts intact for gap threshold');
+  }
+});
+
+test('group voice empty speech window persists calendarCheck in group_voice_jobs under a one-request budget',async t=>{
+  const {enqueueGroupVoice,groupVoiceJobKey,nextGroupVoiceTask}=await import('./group-voices-store.mjs');
+  const {store,generation,worker,calls,body}=speechWindow(t,'2025-12-30','2026-01-02',year=>year===2025?[sittingDay('2025-12-18')]:[sittingDay('2026-01-19')]);
+  worker.budget=1;
+  const gvKey=groupVoiceJobKey('catalog','2025-12-30:2026-01-02');
+  enqueueGroupVoice(store,generation,gvKey,body);
+  const runOne=async()=>{worker.requests=0;const task=nextGroupVoiceTask(store,generation,null);assert(task?.groupVoiceJob);await worker.task(task);assert.equal(worker.requests,1);};
+  await runOne();assert.deepEqual(calls,['/speeches']);
+  assert.deepEqual(JSON.parse(store.db.prepare('SELECT body FROM group_voice_jobs WHERE key=?').get(gvKey).body).calendarCheck.verifiedYears,[]);
+  await runOne();assert.deepEqual(calls,['/speeches','/meetings:2025']);
+  assert.deepEqual(JSON.parse(store.db.prepare('SELECT body FROM group_voice_jobs WHERE key=?').get(gvKey).body).calendarCheck.verifiedYears,[2025]);
+  await runOne();assert.deepEqual(calls,['/speeches','/meetings:2025','/meetings:2026']);
+  assert.equal(store.db.prepare('SELECT done FROM group_voice_jobs WHERE key=?').get(gvKey).done,1);
+});
+
 test('questionCoverage matches status across working, published, gap, recovery and snapshot states',t=>{
   const dir=temp(),store=new ActivityStore(dir,{clock:instant});
   t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});

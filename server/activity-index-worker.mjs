@@ -59,18 +59,19 @@ import {declaredDebateRecoveryDue,scheduleDeclaredDebateRecovery,declaredDebateT
 import {activityGenerationTask} from './activity-generation-task.mjs';
 import { array, tail, projectDocument, projectProcedure, documentRows, procedureIds, speechRows, CATEGORIES } from './activity-index-model.mjs';
 import { HttpError } from './http-utils.mjs';
-import {outsideSpeech,outsideAgenda} from './outside-model.mjs';
+import {outsideSpeech,outsideAgenda,parsedOutsideHeaderParticipants} from './outside-model.mjs';
 import {WEBSITE_ACQUISITION,observeSpeechGap,scheduleWebsiteRechecks,websiteSpeechHeld} from './speech-source-gaps.mjs';
 import {procedureClassification} from './procedure-types.mjs';
-import {recordOutside,outsideAgendaUpgradeDue,initializeOutsideAgendaUpgrade,TERM_FIRST_DAYS,mandateRosterBody,rebuildFirstDayRoster} from './outside-store.mjs';
+import {OUTSIDE_HEADER_UNNAMED,nextHeaderCheck,unnamedOutside,outsideGapHeld,enqueueEnglishHeader,recordOutside,outsideAgendaUpgradeDue,initializeOutsideAgendaUpgrade,TERM_FIRST_DAYS,mandateRosterBody,rebuildFirstDayRoster} from './outside-store.mjs';
 import {parliamentaryService} from './parliamentary-service.mjs';
+import {calendarDate,isPlenarySitting,identifiedPlenarySitting} from './plenary-calendar.mjs';
 
 import { isMotion, motionSittings, motionSourceKey, projectMotionResults, projectMotionDecisions, motionVoteCoverage } from './motion-outcomes.mjs';
 import { userAgent } from './user-agent.mjs';
 import {loopTimer} from './sqlite-observability.mjs';
 import {PressFollower,PressStore,leaseFencedWrite} from './press-releases.mjs';
 import {ruleVersionRecoveryDue,reopenRuleVersions,observeRuleGap,scheduleMutable,gapRecoveryDue,recordTaskGap,coverageGap,sittingConfirmationDay,sittingSnapshotConfirmed,documentRefreshState,feedStart,nextBackfillTask,nextRefreshTask} from './refresh-policy.mjs';
-import {adoptedTextDiscoveryDue,scheduleAdoptedTexts,adoptedTextRecord,adoptedTextProjectionVersion,adoptedTextRepairDue,scheduleAdoptedTextRepairs,adoptedTextDeferredKeys,adoptedTextOwnedElsewhere,scheduleAdoptedFollowups,followupAdmissionRepairDue,scheduleFollowupAdmissionRepairs,markFollowupAdmissionRepair} from './adopted-text-index.mjs';
+import {adoptedTextDiscoveryDue,scheduleAdoptedTexts,adoptedTextRecord,adoptedTextAnnex,adoptedTextProjectionVersion,adoptedTextRepairDue,scheduleAdoptedTextRepairs,adoptedTextDeferredKeys,adoptedTextOwnedElsewhere,scheduleAdoptedFollowups,followupAdmissionRepairDue,scheduleFollowupAdmissionRepairs,markFollowupAdmissionRepair} from './adopted-text-index.mjs';
 
 const DAY = 24*60*60_000;
 const PUBLICATION_RECOVERY_BATCHES=4;
@@ -92,6 +93,7 @@ function exactProcedure(record,id) {
 // since the last success never returns to those sittings, so it re-reads the
 // metadata of recent sitting days every cycle.
 const SPEECH_PUBLICATION_LAG_DAYS=42;
+const CALENDAR_PAGE=100;
 export function speechRefreshWindow(lastSuccess,now) {
   const since=Date.parse(lastSuccess)-2*DAY,lag=now-SPEECH_PUBLICATION_LAG_DAYS*DAY;
   return {start:day(Number.isFinite(since)?Math.min(since,lag):lag),end:day(now)};
@@ -282,8 +284,58 @@ export class ActivityWorker {
     const record=await this.request(endpoint,{...params,limit:250,offset},{preserveStatus:true});
     // A terminal 204 is only evidence after an earlier page advanced this walk.
     if(record.status===204&&!offset)
-      throw Object.assign(new Error('EP catalogue first page returned no content.'),{status:204});
+      throw Object.assign(new Error('EP catalogue first page returned no content.'),{status:204,record});
     return record;
+  }
+  withinBudget() {
+    return !this.stopped && !this.controller.signal.aborted && this.requests<this.budget &&
+      (this.runStarted===undefined || this.clock()-this.runStarted<this.maxDuration) &&
+      (this.runDeadline===undefined || this.monotonic()<this.runDeadline);
+  }
+  saveTaskBody(task,nextBody) {
+    this.store.transaction(()=>this.store.saveTaskBody(task,nextBody));
+    task.body=nextBody;
+  }
+  clearCalendarCheck(task) {
+    if(!task.body?.calendarCheck)return;
+    const {calendarCheck:_drop,...clean}=task.body;
+    this.saveTaskBody(task,clean);
+  }
+  // An empty speech window looks like an unavailable one: both are a first-page
+  // 204. The sitting calendar tells them apart. Returns 'empty' with its sources
+  // only when every year was read whole, lists valid sittings, has no ambiguous
+  // records and has no sitting in the window. Respects request budget & deadline.
+  async sittingFreeWindow(task,body,emptyRecord) {
+    const start=body.params?.['sitting-date'],end=body.params?.['sitting-date-end'];
+    if(!calendarDate(start)||!calendarDate(end)||start>end)return {status:'unavailable'};
+    const saved=body.calendarCheck,verified=new Set(saved?.verifiedYears||[]),sources=[...(saved?.sources||[])];
+    for(let year=Number(start.slice(0,4));year<=Number(end.slice(0,4));year++) {
+      if(verified.has(year))continue;
+      if(!this.withinBudget()) {
+        this.saveTaskBody(task,{...body,calendarCheck:{record:{url:emptyRecord.url,fetchedAt:emptyRecord.fetchedAt},verifiedYears:[...verified],sources}});
+        return {status:'deferred'};
+      }
+      const record=await this.request('/meetings',{year,limit:CALENDAR_PAGE,offset:0});
+      const nodes=Array.isArray(record.payload?.data)?record.payload.data:null;
+      if(!nodes||nodes.length>=CALENDAR_PAGE)return {status:'unavailable'};
+      let sittingCount=0;
+      for(const node of nodes) {
+        if(!node||typeof node!=='object')return {status:'unavailable'};
+        const rawType=typeof node.had_activity_type==='string'?node.had_activity_type:typeof node.had_activity_type?.id==='string'?node.had_activity_type.id:'';
+        if(!/^(?:https?:\/\/data\.europarl\.europa\.eu\/)?def\/ep-activities\/[A-Z][A-Z0-9_]*$/.test(rawType))return {status:'unavailable'};
+        const idText=String(node.id?.id||node.id||''),activityId=String(node.activity_id||'');
+        const looksPlenary=isPlenarySitting(node)||/^MTG-PL-/.test(activityId)||/(?:^|\/)MTG-PL-/.test(idText);
+        if(looksPlenary) {
+          if(!isPlenarySitting(node)||!identifiedPlenarySitting(node)||Number(node.activity_date.slice(0,4))!==year)return {status:'unavailable'};
+          if(node.activity_date>=start&&node.activity_date<=end)return {status:'unavailable'};
+          sittingCount++;
+        }
+      }
+      if(!sittingCount)return {status:'unavailable'};
+      verified.add(year);
+      sources.push({url:record.url,fetchedAt:record.fetchedAt});
+    }
+    return {status:'empty',sources};
   }
   async request(endpoint,params={},opts={}) {
     this.store.assertWriter();this.requests++;
@@ -445,7 +497,28 @@ export class ActivityWorker {
       this.saveSpeech(generation,activity,r.fetchedAt,body.outsideOnly,r.url,task.groupVoiceJob,{acquisition:acquisitionMode(this.store,task),declaredParent:body.declaredParent});
       this.store.finishTask(task);
     } else if(task.kind==='speeches') {
-      const r=await this.catalogueRecord('/speeches',body);
+      let r,emptyRecord=body.calendarCheck?.record||null;
+      if(!emptyRecord) {
+        try {r=await this.catalogueRecord('/speeches',body);}
+        catch(error) {
+          if(error.status!==204)throw error;
+          emptyRecord=error.record;
+        }
+      }
+      if(emptyRecord) {
+        let calendar;
+        try {calendar=await this.sittingFreeWindow(task,body,emptyRecord);}
+        catch(error) {this.clearCalendarCheck(task);throw error;}
+        if(calendar.status==='deferred')return;
+        if(calendar.status!=='empty') {
+          this.clearCalendarCheck(task);
+          throw Object.assign(new Error('EP catalogue first page returned no content.'),{status:204,record:emptyRecord});
+        }
+        this.controller.signal.throwIfAborted();this.store.assertWriter();
+        const {calendarCheck:_drop,...clean}=body;
+        const check=cataloguePage(clean,emptyRecord,{sourceKey:'speech-metadata',endpoint:'/speeches',params:{...clean.params,limit:250,offset:0},start:clean.params['sitting-date'],end:clean.params['sitting-date-end'],acquisition:acquisitionMode(this.store,task),complete:true});
+        this.store.finishTask({...task,body:{...clean,availabilityCheck:{...check,scope:{...check.scope,calendar:calendar.sources}}}});return;
+      }
       this.controller.signal.throwIfAborted();this.store.assertWriter();
       // The search total saturates at 10,000. Partition the date window before
       // paging so a full term cannot be mistaken for a truncated search result.
@@ -550,6 +623,7 @@ export class ActivityWorker {
         }
       }
       const requestedAt=this.clock(),r=await this.request(endpoint),adopted=endpoint.startsWith('/adopted-texts/');
+      if(adopted&&adoptedTextAnnex(endpoint,r.payload.data)){this.store.finishTask(task);return;}
       const work=adopted?adoptedTextRecord(endpoint,r.payload.data):listId?validateAmendmentListMetadata(r.payload,listId):r.payload.data.find(w=>w.type==='Work') || r.payload.data[0];
       if(!work)throw new Error('EP document detail was empty.');
       if(committeeDraftId(tail(endpoint))&&(!validCommitteeWork(work)||work.identifier!==tail(endpoint)))throw sourceRuleError('Invalid or conflicting exact committee draft metadata.');
@@ -643,6 +717,8 @@ export class ActivityWorker {
     const {generation}=cycle;
     for(const source of this.store.iterateSources(generation,'outside-gap')) {
       const gap=source.work;
+      // A name found by another read ends the wait, so the gap can close.
+      if(outsideGapHeld(this.store,gap)&&unnamedOutside(this.store,generation,gap.taskBody.id).length)continue;
       this.store.enqueue(generation,gap.taskKey,gap.taskKind,gap.taskBody,gap.priority || 50);
     }
     for(const date of TERM_FIRST_DAYS)rebuildFirstDayRoster(this.store,generation,date);
@@ -708,10 +784,15 @@ export class ActivityWorker {
       const url=new URL(ODP_BASE+endpoint);for(const [key,value]of Object.entries({...params,format:'application/ld+json'}))url.searchParams.set(key,String(value));
       const existing=this.store.source(generation,endpoint);
       this.saveSpeech(generation,activity,r.fetchedAt,existing?.work.outside?.term===9,url.href,false,{acquisition:acquisitionMode(this.store,task)});
-      const unnamed=this.store.db.prepare("SELECT person FROM outside_contributions WHERE generation=? AND speech=? AND json_extract(body,'$.header.name') IS NULL").all(generation,body.id).map(row=>row.person);
+      const unnamed=unnamedOutside(this.store,generation,body.id);
       if(unnamed.length) {
-        if(!body.language)this.store.enqueue(generation,'outside:english:'+body.id,'outside-detail',{id:body.id,language:'en'},102);
-        else throw new Error('Outside speech header has no usable name for '+unnamed.map(id=>'person/'+id).join(', ')+'.');
+        if(!body.language)enqueueEnglishHeader(this.store,generation,body.id);
+        else {
+          const parsed=parsedOutsideHeaderParticipants(activity);
+          const error=new Error('Outside speech header has no usable name for '+unnamed.map(id=>'person/'+id).join(', ')+'.');
+          if(unnamed.every(id=>parsed.has(id)))Object.assign(error,{code:OUTSIDE_HEADER_UNNAMED,source:{url:url.href,fetchedAt:r.fetchedAt}});
+          throw error;
+        }
       }
     } else if(task.kind==='outside-agenda') {
       const endpoint='/events/'+body.id;
@@ -781,15 +862,18 @@ export class ActivityWorker {
   }
   failOutside(task,error) {
     const optional=task.kind.startsWith('outside-') || task.body.outsideOnly || task.key.startsWith('outside:upgrade:');
-    if(!optional || task.attempts<2)return false;
+    const unnamed=error.code===OUTSIDE_HEADER_UNNAMED;
+    if(!optional || !unnamed&&task.attempts<2)return false;
     // Optional historical/header context cannot permanently hold back publication
-    // of ordinary MEP activity updates. Keep the gap and retry next generation.
+    // of ordinary MEP activity updates. Keep the gap and retry next generation,
+    // or at its next check when the source itself was read and names nobody.
     this.store.putSource(task.generation,'outside:gap:'+task.key,'outside-gap',{
       taskKey:task.key,taskKind:task.kind,taskBody:task.body,priority:task.priority,
       error:String(error.message).slice(0,350),attempts:task.attempts+1,failedAt:new Date(this.clock()).toISOString(),
+      ...(unnamed?{reason:error.code,source:error.source,nextCheck:new Date(nextHeaderCheck(task.body.id.slice(7,17),this.clock())).toISOString()}:{}),
     },new Date(this.clock()).toISOString());
     this.store.finishTask(task);
-    if(task.kind==='outside-detail'&&!task.body.language)this.store.enqueue(task.generation,'outside:english:'+task.body.id,'outside-detail',{id:task.body.id,language:'en'},102);
+    if(task.kind==='outside-detail'&&!task.body.language)enqueueEnglishHeader(this.store,task.generation,task.body.id);
     return true;
   }
 
@@ -994,7 +1078,7 @@ export class ActivityWorker {
     // a later tick must acquire ownership again before it can resume work.
     this.controller=new AbortController();
     this.running=true;this.requests=0;const started=this.clock();
-    this.runDeadline=this.monotonic()+this.maxDuration;
+    this.runStarted=started;this.runDeadline=this.monotonic()+this.maxDuration;
     const heartbeat=setInterval(()=>{if(!this.store.generationTaskActive&&!this.store.renew())this.controller.abort(new Error('Activity-index writer lease was lost.'));},20_000);heartbeat.unref();
     try {
       // A rotation copies the active generation in several commits. Finish it
@@ -1221,7 +1305,7 @@ export class ActivityWorker {
       if(!this.stopped)this.controller.signal.throwIfAborted();
       if(!this.stopped&&this.generationExecutor&&topicRebuildDue(this.store,this.clock()))await this.generationExecutor('topics',{generation:this.store.get('active'),signal:this.controller.signal});
       if(!this.stopped&&cycle&&this.store.get('working'))publishMissingHistory(this.store,generation);
-    } finally {clearInterval(heartbeat);this.store.release();this.running=false;delete this.runDeadline;}
+    } finally {clearInterval(heartbeat);this.store.release();this.running=false;delete this.runStarted;delete this.runDeadline;}
   }
   collectBodyBatch() {
     this.store.transaction(()=>{this.store.assertWriter();collectAmendmentBodies(this.store.db);collectSourceBodies(this.store.db);});

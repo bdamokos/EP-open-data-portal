@@ -38,6 +38,24 @@ export function outsideCapacity(role) {
   return 'other';
 }
 
+export function parsedOutsideHeaderParticipants(activity) {
+  const doc = array(activity?.recorded_in_a_realization_of).find(value => value && typeof value === 'object') || {};
+  const parsed = new Set();
+  for (const xml of Object.values(doc['api:xmlFragment'] || {})) {
+    if (typeof xml !== 'string' || xml.length > 2 * 1024 * 1024 || /<!DOCTYPE|<!ENTITY/i.test(xml) || XMLValidator.validate(xml) !== true) continue;
+    try {
+      const statements = parser.parse(xml).oralStatements;
+      const from = Object.values(statements || {}).flatMap(array).find(node => node && typeof node === 'object' && node.from)?.from;
+      if (!from) continue;
+      for (const person of array(from.person)) {
+        const id = String(person?.['@_refersTo'] || '').match(/^(?:epdata:)?person\/(\d+)$/)?.[1];
+        if (id) parsed.add(id);
+      }
+    } catch { /* An unreadable fragment does not confirm a published unnamed header. */ }
+  }
+  return parsed;
+}
+
 export function outsideSpeech(activity, fetchedAt, queryUrl = null) {
   if (tail(activity.had_activity_type) !== 'PLENARY_DEBATE_SPEECH') return null;
   const id = activity.activity_id;

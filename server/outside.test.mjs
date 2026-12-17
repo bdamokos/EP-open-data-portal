@@ -9,7 +9,7 @@ import {ActivityStore} from './activity-index-store.mjs';
 import {ActivityWorker} from './activity-index-worker.mjs';
 import {withTermList} from './test-support/term-list.mjs';
 import {outsideSpeech,outsideAgenda,outsidePerson,outsideCapacity} from './outside-model.mjs';
-import {recordOutside,outsideDirectory,outsideSpeaker,outsideQuery,outsideCoverage,initializeOutsideAgendaUpgrade,outsideAgendaUpgradeDue} from './outside-store.mjs';
+import {nextHeaderCheck,recordOutside,outsideDirectory,outsideSpeaker,outsideQuery,outsideCoverage,initializeOutsideAgendaUpgrade,outsideAgendaUpgradeDue} from './outside-store.mjs';
 
 const fixture=JSON.parse(readFileSync(new URL('./fixtures/outside-speakers-20261016.json',import.meta.url),'utf8'));
 const conflict=JSON.parse(readFileSync(new URL('./fixtures/outside-agenda-conflict.json',import.meta.url),'utf8'));
@@ -425,33 +425,125 @@ test('historical member metadata is discarded after the dated-roster check',with
   assert.equal(store.source(generation,'/speeches/'+row.activity.activity_id),undefined);
   assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM outside_contributions').get().n,0);
 }));
-test('a nameless historical English fallback stays retryable and can recover in the next generation',withStore(async(store,generation)=>{
-  const row=fixture.contributions.find(r=>r.activity.activity_date==='2021-11-24');
-  const nameless=structuredClone(row.activity);nameless.inverse_consists_of=[];
-  for(const doc of nameless.recorded_in_a_realization_of)delete doc['api:xmlFragment'];
-  roster(store,generation,'2021-11-24');
+// The API's record of 17 December 2026: HTTP 200, a role, and an empty <person>.
+const namelessId='MTG-PL-2022-02-14-OTH-11270000';
+const namelessHeader=(name='')=>({id:'eli/dl/event/'+namelessId,type:'Activity',activity_date:'2022-02-14',activity_id:namelessId,activity_label:{en:'Activities of the European Ombudsman – annual report 2020 (debate)'},
+  had_activity_type:'def/ep-activities/PLENARY_DEBATE_SPEECH',had_participation:{id:'eli/dl/participation/'+namelessId+'_229629',type:'Participation',had_participant_person:['person/229629'],participation_role:'def/ep-roles/SPEAKER'},
+  recorded_in_a_realization_of:[{id:'eli/dl/doc/CRE-9-2022-02-14-OTH-11270000',type:'WorkSubdivision',is_part_of:'eli/dl/doc/CRE-9-2022-02-14-ITM-021',number:'1-127-0000',identifier:'CRE-9-2022-02-14-OTH-11270000',originalLanguage:['http://publications.europa.eu/resource/authority/language/GLE'],
+    'api:xmlFragment':{en:'<oralStatements><speech><from xml:lang="en" xml:space="preserve"><person refersTo="epdata:person/229629">'+name+'</person><role refersTo="">Petitions Committee</role></from><blockContainer><p xml:space="preserve">Finally, I would like to once again thank the Parliament.</p></blockContainer></speech></oralStatements>'}}],
+  inverse_consists_of:[]});
+function namelessSetup(t) {
+  let now=Date.parse('2026-12-17T10:00:00Z');
+  const dir=mkdtempSync(path.join(os.tmpdir(),'outside-nameless-')),store=new ActivityStore(dir,{clock:()=>now});
+  t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});
+  store.acquire();const {generation}=store.beginCycle();
+  store.updateCycle({initialized:true,membershipScheduled:true,groupHistoryScheduled:true});
+  roster(store,generation,'2022-02-14');
   store.putSource(generation,'outside:state','outside-state',{version:1},saved.fetchedAt);
-  let activity=nameless,requests=0;
-  const worker=new ActivityWorker(store,{fetchRecord:async()=>{requests++;return {payload:{data:[activity]},fetchedAt:saved.fetchedAt};}});
-  worker.saveSpeech(generation,nameless,saved.fetchedAt,true);
-  const original=store.nextTask(generation);await worker.task(original);worker.finishOutsideGap(original);
-  const english=store.nextTask(generation);assert.equal(english.body.language,'en');
-  for(let attempts=0;attempts<3;attempts++){
-    const task={...english,attempts};
-    const error=await worker.task(task).then(()=>assert.fail('A nameless final fallback must retry'),error=>error);
-    assert.match(error.message,/no usable name for person\/227855/);
-    assert.equal(worker.failOutside(task,error),attempts===2);
-  }
-  assert.equal(requests,4);assert.equal(store.taskCounts(generation).completed,2);
-  assert.equal(outsideDirectory(store,{term:'all',language:'en'}).coverage.gaps,1);
+  const events=[],requests=[],state={name:'',error:null};
+  const worker=new ActivityWorker(store,{clock:()=>now,budget:1,diagnostics:{write:event=>events.push(event),flush(){}},fetchRecord:async(endpoint,params)=>{
+    assert.equal(endpoint,'/speeches/'+namelessId);requests.push(params.language);
+    if(state.error)throw state.error;
+    return {payload:{data:[namelessHeader(state.name)]},fetchedAt:new Date(now).toISOString()};
+  }});
+  const key='outside:english:'+namelessId;
+  return {store,generation,worker,events,requests,state,key,gap:g=>store.source(g,'outside:gap:'+key)?.work,
+    pending:g=>store.db.prepare("SELECT key FROM tasks WHERE generation=? AND kind='outside-detail' AND (done<>1 OR done IS NULL)").all(g).map(row=>row.key),
+    advance:days=>{store.release();now+=days*86400_000;assert(store.acquire());}};
+}
+test('a nameless published header is one recorded gap that later generations leave alone until its next check',async t=>{
+  const {store,generation,worker,events,requests,state,key,gap,pending,advance}=namelessSetup(t);
+  // The speech was saved before; only its English header is outstanding.
+  worker.saveSpeech(generation,namelessHeader(),'2026-12-17T10:00:00.000Z',true);
+  store.db.prepare("DELETE FROM tasks WHERE kind='outside-detail'").run();
+  store.enqueue(generation,key,'outside-detail',{id:namelessId,language:'en'},9999);store.release();
+  await worker.run();
+  assert.deepEqual(requests,['en']);
+  assert.deepEqual(events.map(({code,sourceId,attempt})=>({code,sourceId,attempt})),[{code:'outside_header_unnamed',sourceId:namelessId,attempt:1}]);
+  const held=gap(generation);
+  assert.equal(held.reason,'outside_header_unnamed');assert.match(held.error,/no usable name for person\/229629/);
+  assert.deepEqual(held.source,{url:'https://data.europarl.europa.eu/api/v2/speeches/'+namelessId+'?include-output=xml_fragment&language=en&format=application%2Fld%2Bjson',fetchedAt:'2026-12-17T10:00:00.000Z'});
+  assert.equal(held.nextCheck,'2027-06-15T10:00:00.000Z');
+  // This run also queued unrelated catalogue work.
+  assert(store.acquire());store.db.prepare("DELETE FROM tasks WHERE kind NOT LIKE 'outside-%'").run();
+  // Detection also queues one all-language read; it adds neither a failure nor another English read.
+  assert.deepEqual(pending(generation),['outside:detail:'+namelessId]);
+  const detail=store.nextTask(generation);await worker.task(detail);worker.finishOutsideGap(detail);
+  assert.deepEqual(requests,['en','mul']);assert.deepEqual(pending(generation),[]);assert.deepEqual(gap(generation),held);
   store.publish(generation);
-  const next=store.beginCycle();worker.initializeOutside(next);
-  const retry=store.nextTask(next.generation);assert.equal(retry.key,english.key);
-  activity={...row.activity,inverse_consists_of:[]};await worker.task(retry);worker.finishOutsideGap(retry);
-  store.publish(next.generation);
-  assert.equal(outsideSpeaker(store,'227855',{language:'en'}).person.name,'Sviatlana Tsikhanouskaya');
-  assert.equal(outsideDirectory(store,{term:'all',language:'en'}).coverage.gaps,0);
-}));
+  const speaker=()=>outsideSpeaker(store,'229629',{language:'en',term:'all'});
+  assert.equal(speaker().person.name,'Speaker 229629','the published role never becomes a name');
+  assert.equal(speaker().coverage.gaps,1);assert.equal(speaker().coverage.complete,false);
+
+  for(let day=1;day<=3;day++) {
+    advance(1);const next=store.beginCycle();worker.initializeOutside(next);
+    // Saving the record again must not reopen the header reads either.
+    worker.saveSpeech(next.generation,namelessHeader(),'2026-12-17T10:00:00.000Z',true);
+    assert.deepEqual(pending(next.generation),[]);
+    // Nor must another task that re-reads the record.
+    store.enqueue(next.generation,'outside:agenda-membership:'+namelessId,'outside-detail',{id:namelessId},102);
+    const reread=store.nextTask(next.generation);await worker.task(reread);worker.finishOutsideGap(reread);
+    assert.deepEqual(pending(next.generation),[]);assert.deepEqual(gap(next.generation),held);store.publish(next.generation);
+  }
+  assert.equal(speaker().coverage.gaps,1);
+
+  advance(180);const due=store.beginCycle();worker.initializeOutside(due);
+  assert.deepEqual(pending(due.generation),[key]);
+  state.name='Emily O’Reilly';const retry=store.nextTask(due.generation);
+  await worker.task(retry);worker.finishOutsideGap(retry);store.publish(due.generation);
+  assert.equal(speaker().person.name,'Emily O’Reilly');assert.equal(speaker().coverage.gaps,0);
+});
+test('a held header gap reopens once another read supplies the name, and transient failures keep their retries',async t=>{
+  const {store,generation,worker,state,key,gap,pending,advance}=namelessSetup(t);
+  worker.saveSpeech(generation,namelessHeader(),saved.fetchedAt,true);
+  store.db.prepare("DELETE FROM tasks WHERE kind='outside-detail'").run();
+  store.enqueue(generation,key,'outside-detail',{id:namelessId,language:'en'},102);
+  const task=store.nextTask(generation);
+  state.error=Object.assign(new Error('EP API returned 500'),{status:500});
+  for(let attempts=0;attempts<3;attempts++)assert.equal(worker.failOutside({...task,attempts},await worker.task(task).then(()=>assert.fail(),error=>error)),attempts===2);
+  assert.equal(gap(generation).nextCheck,undefined,'an outage is retried by the next generation');
+  store.publish(generation);advance(1);
+  const next=store.beginCycle();worker.initializeOutside(next);assert.deepEqual(pending(next.generation),[key]);
+  state.error=null;const retry=store.nextTask(next.generation);
+  assert(worker.failOutside(retry,await worker.task(retry).then(()=>assert.fail(),error=>error)));
+  const held=gap(next.generation);assert(held.nextCheck);
+  // The recheck also queues the all-language read, which finds no name either.
+  assert.deepEqual(pending(next.generation),['outside:detail:'+namelessId]);
+  const detail=store.nextTask(next.generation);await worker.task(detail);worker.finishOutsideGap(detail);
+  assert.deepEqual(pending(next.generation),[]);assert.deepEqual(gap(next.generation),held);store.publish(next.generation);advance(1);
+  const last=store.beginCycle();worker.saveSpeech(last.generation,namelessHeader('Emily O’Reilly'),saved.fetchedAt,true);
+  worker.initializeOutside(last);assert.deepEqual(pending(last.generation),[key]);
+  state.name='Emily O’Reilly';const recovered=store.nextTask(last.generation);
+  await worker.task(recovered);worker.finishOutsideGap(recovered);
+  assert.equal(gap(last.generation),undefined,'a successful recovery removes the held gap');
+});
+test('missing or unreadable header xml stays on the normal retry path instead of holding a long gap',async t=>{
+  for(const [label,fragment] of [['missing',undefined],['empty-object',{}],['malformed',{en:'<oralStatements><speech><from'}]]) {
+    const {store,generation,worker,key,gap}=namelessSetup(t);
+    const makeRecord=()=>{
+      const record=namelessHeader();
+      if(fragment===undefined)delete record.recorded_in_a_realization_of[0]['api:xmlFragment'];
+      else record.recorded_in_a_realization_of[0]['api:xmlFragment']=fragment;
+      return record;
+    };
+    worker.fetchRecord=async()=>({payload:{data:[makeRecord()]},fetchedAt:'2026-12-17T10:00:00.000Z'});
+    worker.saveSpeech(generation,makeRecord(),saved.fetchedAt,true);
+    store.db.prepare("DELETE FROM tasks WHERE kind='outside-detail'").run();
+    store.enqueue(generation,key,'outside-detail',{id:namelessId,language:'en'},102);
+    const task=store.nextTask(generation);
+    for(let attempts=0;attempts<3;attempts++) {
+      const error=await worker.task(task).then(()=>assert.fail(label),err=>err);
+      assert.notEqual(error.code,'outside_header_unnamed',label);
+      assert.equal(worker.failOutside({...task,attempts},error),attempts===2,label);
+    }
+    assert.equal(gap(generation).nextCheck,undefined,label+' must retry on the next generation');
+    assert.equal(gap(generation).reason,undefined,label+' must not record outside_header_unnamed');
+  }
+});
+test('header checks follow the age of the sitting',()=>{
+  const now=Date.parse('2026-12-17T10:00:00Z'),days=date=>(nextHeaderCheck(date,now)-now)/86400_000;
+  assert.deepEqual(['2026-12-15','2026-11-26','2026-05-20','2025-10-20','2022-02-14'].map(days),[1,7,30,90,180]);
+});
 test('one named participant cannot hide another outside participant with no header',withStore((store,generation)=>{
   const row=fixture.contributions.find(r=>r.activity.activity_date==='2021-11-24');
   const activity=structuredClone(row.activity);activity.had_participation.had_participant_person.push('person/999999');

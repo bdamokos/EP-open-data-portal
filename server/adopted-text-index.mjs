@@ -49,6 +49,19 @@ export function adoptedTextRecord(endpoint,records) {
   return validateAdoptedText(endpoint,matches[0]);
 }
 
+// The adopted-text feed also lists budget annexes (TA-10-<date>-ANN01) of
+// evidenced budget types, not adopted texts. Only one exact, current-term
+// record of those types is outside the index. Any other mismatch or type stays
+// an error for adoptedTextRecord.
+const BUDGET_ANNEX_TYPES=new Set(['AMENDMENT_BUDGET_EU_DRAFT','BUDGET_EP_DRAFT']);
+export function adoptedTextAnnex(endpoint,records) {
+  const id=endpoint.match(/^\/adopted-texts\/(TA-10-\d{4}-\d{2}-\d{2}-ANN\d{2})$/)?.[1];
+  if(!id||records.length!==1)return false;
+  const [work]=records,type=reference(work?.work_type),terms=array(work?.parliamentary_term);
+  return work?.identifier===id&&reference(work.id)==='eli/dl/doc/'+id&&terms.length>0&&terms.every(term=>reference(term)==='org/ep-10')&&
+    /^def\/ep-document-types\/[A-Z][A-Z_]*$/.test(type)&&BUDGET_ANNEX_TYPES.has(tail(type));
+}
+
 const legacyWhere=`source.generation=? AND source.kind='document' AND source.key GLOB '/adopted-texts/TA-10-*'
   AND COALESCE(json_extract(source.body,'$.adoptionProjectionVersion'),0)<>${adoptedTextProjectionVersion}
   AND NOT EXISTS(SELECT 1 FROM refresh_gaps gap WHERE gap.generation=source.generation AND gap.key=source.key)
