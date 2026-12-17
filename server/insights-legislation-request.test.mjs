@@ -7,6 +7,23 @@ const {LegislationInsights}=await import('./insights-legislation.mjs');
 const {sharedRequest,requestSignal}=await import('./request-budget.mjs');
 const turn=()=>new Promise(resolve=>setImmediate(resolve));
 
+test('held document reads prefer the generation lookup and support status-only stores',async()=>{
+  const endpoint='/plenary-documents/A-10-2026-0001';
+  const work={id:'eli/dl/doc/A-10-2026-0001',inverse_based_on_a_realization_of:[]},fetchedAt='2026-10-16T12:00:00Z';
+  const source=(generation,key)=>{
+    assert.equal(generation,0);
+    assert.equal(key,endpoint);
+    return {work,fetchedAt};
+  };
+  const request=()=>assert.fail('The held document should serve the record');
+  const direct=new LegislationInsights({source,servingGeneration:()=>0,status:()=>assert.fail('Unexpected full status read')},{request});
+  const fallback=new LegislationInsights({source,status:()=>({servingGeneration:0})},{request});
+  const saved=await direct.record(endpoint);
+  assert.equal(saved.payload.data[0],work);
+  assert.equal(saved.fetchedAt,Date.parse(fetchedAt));
+  assert.equal(JSON.stringify(await fallback.record(endpoint)),JSON.stringify(saved));
+});
+
 test('staggered legislation view owners share a source after the first view expires',async t=>{
   t.mock.timers.enable({apis:['setTimeout','Date'],now:Date.now()+60_000});
   let finish,sourceSignal,secondOwner,calls=0;

@@ -9,6 +9,7 @@ import {amendmentById,amendmentContributors,amendmentsPage,saveAmendmentRows} fr
 import {amendmentBodyGcPending,amendmentRowWriter,collectAmendmentBodies} from './amendment-storage.mjs';
 import {discardGenerationBegin} from './generation-begin.mjs';
 import {migrateAmendmentBodies} from './migrate-amendment-bodies.mjs';
+import {migrateSourceBodies} from './migrate-source-bodies.mjs';
 import {prepareIndexes} from './migrate-indexes.mjs';
 
 const clock=()=>Date.parse('2026-11-02T02:00:00Z');
@@ -177,6 +178,88 @@ test('contributor body probes follow distinct page IDs and committee filtering p
   migrate(directory);
   const shared=open(directory);
   try {assert.equal(read(shared),expected);}finally{shared.close();}
+});
+
+for(const shared of [false,true])test(`the ${shared?'shared':'legacy'} contributor cache is bounded and follows the read snapshot`,t=>{
+  const {directory}=fixture(t),procedure='2026-0020',wideProcedure='2026-0021';
+  const count=4097,first=10000,later='2026-10-14',options={procedures:[procedure]};
+  const seeded=open(directory);
+  try {
+    const put=amendmentRowWriter(seeded.db);
+    const save=(generation,number,extra)=>put(generation,id(number),target,date,'unavailable',JSON.stringify(record(number,{
+      procedureIds:[procedure],variants:[],...extra,
+    })));
+    seeded.transaction(()=>{
+      save(1,first,{targetDocumentId:'A-10-2025-0001'});
+      for(let index=0;index<count;index++)save(2,first+index,index===0?{countConflict:true,tabling:{date:later}}:{});
+      const wideTarget='T'.repeat(600_000);
+      for(const personId of ['51','52'])save(2,Number(personId),{
+        targetDocumentId:wideTarget,procedureIds:[wideProcedure],authors:[{personId,status:'resolved'}],
+      });
+    });
+  }finally{seeded.close();}
+  if(shared) {
+    migrate(directory,{batch:500});
+    migrateSourceBodies({activityDirectory:directory,clock,log:()=>{}});
+  }
+  const writer=open(directory),reader=new ActivityStore(directory,{clock,readOnly:true});
+  try {
+    const prepare=reader.db.prepare.bind(reader.db),probes=[];
+    reader.db.function('detail_probe',(id,value)=>{probes.push(id);return value;});
+    t.mock.method(reader.db,'prepare',sql=>prepare(sql.replace(
+      "json_extract(amendment.body,'$.targetDocumentId')",
+      "detail_probe(amendment.id,json_extract(amendment.body,'$.targetDocumentId'))",
+    )));
+    const read=extra=>amendmentContributors(reader,{...options,...extra});
+    const uncached=extra=>amendmentContributors(writer,{...options,...extra});
+    const firstPage=read();
+    assert.equal(firstPage.next,2000);
+    assert.equal(firstPage.truncated,true);
+    assert.equal(firstPage.items[0].countConflict,1);
+    assert.equal(JSON.stringify(firstPage),JSON.stringify(uncached()));
+    assert.equal(probes.splice(0).length,2001);
+    firstPage.items[0].procedureIds.push('changed response');
+    assert.equal(JSON.stringify(read()),JSON.stringify(uncached()));
+    assert.deepEqual(probes.splice(0),[]);
+    assert.equal(read({asOf:date,limit:1}).items[0].id,id(first+1));
+    assert.deepEqual(probes.splice(0),[]);
+
+    const secondOptions={offset:2000,limit:2095},secondPage=read(secondOptions);
+    assert.equal(secondPage.next,4095);
+    assert.equal(JSON.stringify(secondPage),JSON.stringify(uncached(secondOptions)));
+    assert.equal(probes.splice(0).length,2095);
+    read({limit:1}); // Refresh the first two IDs before inserting the 4,097th.
+    const last=read({offset:4095,limit:2});
+    assert.equal(last.next,null);
+    assert.equal(last.truncated,false);
+    assert.deepEqual(probes.splice(0),[id(first+4096)]);
+    read({limit:1});
+    assert.deepEqual(probes.splice(0),[]);
+    read({offset:3,limit:1});
+    assert.deepEqual(probes.splice(0),[id(first+3)],'the least recently used ID was evicted');
+
+    const wide={procedures:[wideProcedure],member:'51'};
+    read(wide);
+    read({...wide,member:'52'});
+    assert.deepEqual(probes.splice(0),[id(51),id(52)]);
+    read(wide);
+    assert.deepEqual(probes.splice(0),[id(51)],'the byte cap evicts large metadata below the entry cap');
+
+    const one={limit:1,member:'42'};
+    const changed='A-10-2026-0002';
+    reader.readSnapshot(()=>{
+      assert.equal(read(one).items[0].targetDocumentId,target);
+      writer.transaction(()=>amendmentRowWriter(writer.db)(2,id(first),target,date,'unavailable',JSON.stringify(record(first,{
+        procedureIds:[procedure],variants:[],targetDocumentId:changed,
+      }))));
+      assert.equal(read(one).items[0].targetDocumentId,target,'the open read snapshot retains the old revision');
+    });
+    assert.equal(read(one).items[0].targetDocumentId,changed);
+    const mutation=writer.get(revision);
+    writer.set('active',1);
+    assert.equal(writer.get(revision),mutation);
+    assert.equal(read(one).items[0].targetDocumentId,'A-10-2025-0001','a generation switch alone invalidates the cache');
+  }finally{reader.close();writer.close();}
 });
 
 for(const shared of [false,true])test(`repeated ${shared?'shared':'legacy'} document pages reuse only raw rows from the same revision`,t=>{

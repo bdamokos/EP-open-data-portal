@@ -59,7 +59,14 @@ export function participationRows(topics,results,decisions,speechRows,members,gr
   return rows.map(({speakerContributions,voterContributions,...row})=>({...row,groupContributions:{speakers:row.speakerIds===null?null:groupContributions(speakerContributions.filter(p=>includePerson(p.id)),groupOn),voters:row.voterIds===null?null:groupContributions(voterContributions.filter(p=>includePerson(p.id)),groupOn)}}));
 }
 export async function participation(legislation,store,query,{clock=Date.now,readEvent=cachedEvent}={}) {
-  const status=store.status(),groupOn=generationGroupOn(store,status.servingGeneration),catalogue=await legislation.catalogue(),today=brusselsDay(clock());
+  const status=store.status(),resolveGroup=generationGroupOn(store,status.servingGeneration),groupsByDate=new Map();
+  const groupOn=(personId,date)=>{
+    let groups=groupsByDate.get(date);
+    if(!groups){groups=new Map();groupsByDate.set(date,groups);}
+    if(!groups.has(personId))groups.set(personId,resolveGroup(personId,date));
+    return groups.get(personId);
+  };
+  const catalogue=await legislation.catalogue(),today=brusselsDay(clock());
   const end=query.week?new Date(Date.parse(query.week+'T12:00:00Z')+6*86400_000).toISOString().slice(0,10):null;
   const selected=query.sitting||(!query.week?requireLatestSitting(catalogue,today)?.activity_id:null);
   const sittings=query.week?catalogue.sittings.filter(s=>s.activity_date>=query.week&&s.activity_date<=end):catalogue.sittings.filter(s=>s.activity_id===selected);
