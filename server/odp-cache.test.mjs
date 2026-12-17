@@ -384,7 +384,7 @@ test('actual agenda changes invalidate retained records and views; unchanged rea
     const {LegislationInsights}=await import(${JSON.stringify(moduleUrl.replace('odp.mjs','insights-legislation.mjs'))});
     const {createInsights}=await import(${JSON.stringify(moduleUrl.replace('odp.mjs','insights.mjs'))});
     const {agendaCacheRevision}=await import(${JSON.stringify(moduleUrl)});
-    const store={get:()=>null,status:()=>({currentMeps:1,servingGeneration:1}),db:{prepare:()=>({get:()=>undefined})}};
+    const store={get:()=>null,status:()=>({currentMeps:1,servingGeneration:1}),servingGeneration:()=>1,db:{prepare:()=>({get:()=>undefined})}};
     const reader=new LegislationInsights(store),service=createInsights(store),query=new URLSearchParams('week=2026-10-05');
     await reader.record(endpoint,params);const before=await service.query('legislation',query),revision=await agendaCacheRevision();
     const topic=before.topics[0];assert(topic);
@@ -576,7 +576,7 @@ for(const failure of ['revision','cleanup'])test('real legislation views stay me
     else fs.unlink=async file=>{if(file===alias)throw Object.assign(new Error('Denied'),{code:'EACCES'});return unlink(file);};
     syncBuiltinESMExports();time++;
     const viewsDirectory=path.join(directory,'real-views');
-    const store={get:()=>null,status:()=>({currentMeps:1,servingGeneration:1}),db:{prepare:()=>({get:()=>undefined})}};
+    const store={get:()=>null,status:()=>({currentMeps:1,servingGeneration:1}),servingGeneration:()=>1,db:{prepare:()=>({get:()=>undefined})}};
     const request=(name,values,settings)=>odp(name,values,{...settings,force:name===endpoint,staleWhileRevalidate:false});
     const service=createInsights(store,{clock:()=>time,request,viewCache:{directory:viewsDirectory}}),query=new URLSearchParams('week=2026-10-05');
     const before=await agendaCacheRevision(),result=await service.query('legislation',query);

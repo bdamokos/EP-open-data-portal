@@ -53,7 +53,7 @@ test('missing classification suppresses blue cards only; exact executed links an
 test('query validates week and language',()=>{assert.equal(weekStoryQuery(new URLSearchParams({week,lang:'hu'})).language,'hu');assert.throws(()=>weekStoryQuery(new URLSearchParams({week:'2026-10-06'})));});
 test('cache coalesces complete views, retries partial views and changes with generation/day',async()=>{
  const f=voteFixture();f.day.coverage={state:'complete'};
- let reads=0,generation=1,now=clock();const insights=createInsights({status:()=>({servingGeneration:generation}),get:()=>0},{clock:()=>now,viewCache:{directory:null},weekStory:{store:null,periods,readSpeechFacts:async()=>{reads++;return reads===1?null:observedSpeechDay();},snapshots:{read:()=>({day:f.day})}}});
+ let reads=0,generation=1,now=clock();const insights=createInsights({servingGeneration:()=>generation,get:()=>0},{clock:()=>now,viewCache:{directory:null},weekStory:{store:null,periods,readSpeechFacts:async()=>{reads++;return reads===1?null:observedSpeechDay();},snapshots:{read:()=>({day:f.day})}}});
  const query=new URLSearchParams({week});await Promise.all([insights.query('week-story',query),insights.query('week-story',query)]);assert.equal(reads,1);
  await insights.query('week-story',query);await insights.query('week-story',query);assert.equal(reads,2);
  generation++;await insights.query('week-story',query);assert.equal(reads,3);now+=86400000;await insights.query('week-story',query);assert.equal(reads,4);
@@ -101,7 +101,7 @@ test('language projection keeps requested labels and English, with held fallback
 });
 test('languages share complete raw facts; stable partials reuse memory briefly and never persist',async()=>{
  const f=voteFixture();f.day.coverage={state:'complete'};let reads=0,ready=false,now=clock();
- const insights=createInsights({status:()=>({servingGeneration:1}),get:()=>0},{clock:()=>now,viewCache:{directory:null},weekStory:{store:null,periods,snapshots:{read:()=>ready?{day:f.day}:null},readSpeechFacts:async()=>{reads++;return observedSpeechDay();}}});
+ const insights=createInsights({servingGeneration:()=>1,get:()=>0},{clock:()=>now,viewCache:{directory:null},weekStory:{store:null,periods,snapshots:{read:()=>ready?{day:f.day}:null},readSpeechFacts:async()=>{reads++;return observedSpeechDay();}}});
  await insights.query('week-story',new URLSearchParams({week,lang:'en'}));await insights.query('week-story',new URLSearchParams({week,lang:'en'}));assert.equal(reads,1);
  ready=true;now+=61_000;
  // InsightViewCache serves the short-lived partial while refreshing it.
@@ -150,7 +150,7 @@ test('lasting speech gaps reuse memory across languages without being written to
  const directory=mkdtempSync(path.join(tmpdir(),'week-partial-cache-'));let reads=0;
  const f=voteFixture();f.day.coverage={state:'complete'};
  try {
-  const insights=createInsights({status:()=>({servingGeneration:1}),get:()=>0},{clock,viewCache:{directory},weekStory:{store:null,periods,snapshots:{read:()=>({day:f.day})},readSpeechFacts:async()=>{reads++;return {records:[]};}}});
+  const insights=createInsights({servingGeneration:()=>1,get:()=>0},{clock,viewCache:{directory},weekStory:{store:null,periods,snapshots:{read:()=>({day:f.day})},readSpeechFacts:async()=>{reads++;return {records:[]};}}});
   for(const lang of ['en','hu','en'])assert.equal((await insights.query('week-story',new URLSearchParams({week,lang}))).status,'partial');
   assert.equal(reads,1);assert.deepEqual(readdirSync(directory,{recursive:true}),[]);
  }finally{rmSync(directory,{recursive:true,force:true});}
@@ -197,7 +197,7 @@ test('disabled and absent corpus states reuse vote projections for sixty seconds
    // A disabled corpus stays a lasting gap even when its file exists.
    if(enabled==='false')writeFileSync(path.join(directory,'corpus-v1.sqlite'),'');else rmSync(path.join(directory,'corpus-v1.sqlite'));
    process.env.CORPUS_DIR=directory;process.env.CORPUS_ENABLED=enabled;let voteReads=0;
-   const insights=createInsights({status:()=>({servingGeneration:1}),get:()=>0},{clock,viewCache:{directory:null},weekStory:{store:null,periods,snapshots:{read:()=>{voteReads++;return {day:f.day};}}}});
+   const insights=createInsights({servingGeneration:()=>1,get:()=>0},{clock,viewCache:{directory:null},weekStory:{store:null,periods,snapshots:{read:()=>{voteReads++;return {day:f.day};}}}});
    for(const lang of ['en','hu','en'])assert.equal((await insights.query('week-story',new URLSearchParams({week,lang}))).status,'partial');
    assert.equal(voteReads,1,'lasting corpus absence must not reproject votes on every visit');
   }

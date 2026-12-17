@@ -187,8 +187,16 @@ test('timeline metadata uses exact saved dossier identity and latest saved miles
   assert.deepEqual(Object.keys(timeline.dossiers),['2025-0407']);
 }));
 test('question activity badges use saved exact question-answer links and do not change source state',()=>storeFor(async(store,generation)=>{
-  const source=activityFixture.documents.find(d=>d.endpoint.startsWith('/parliamentary-questions'));store.putSource(generation,source.endpoint,'document',projectDocument(source.work),activityFixture.verifiedAt,[]);store.db.exec('PRAGMA query_only=ON');const id=source.work.identifier;
-  const result=questionStatuses(store,{items:[{sourceId:id,category:'written-questions',recordKind:'question'},{sourceId:id+'-ASW',category:'written-questions',recordKind:'answer'},{sourceId:'E-10-2026-999999',category:'written-questions'}],selectedItems:[]});assert.equal(result.items[0].answerStatus,'answered');assert.equal(result.items[1].answerStatus,undefined);assert.equal(result.items[2].answerStatus,undefined);assert.equal(store.db.prepare('SELECT COUNT(*) n FROM sources').get().n,1);
+  const source=activityFixture.documents.find(d=>d.endpoint.startsWith('/parliamentary-questions')),work=projectDocument(source.work),id=source.work.identifier;
+  store.putSource(generation,source.endpoint,'document',work,activityFixture.verifiedAt,[]);
+  store.putSource(generation+1,source.endpoint,'document',{...work,inverse_answers_to:[]},activityFixture.verifiedAt,[]);
+  store.set('active',generation+1);store.db.exec('PRAGMA query_only=ON');
+  store.status=()=>assert.fail('Badges must not read the full activity status');
+  const page={items:[{sourceId:id,category:'written-questions',recordKind:'question'},{sourceId:id+'-ASW',category:'written-questions',recordKind:'answer'},{sourceId:'E-10-2026-999999',category:'written-questions'}],selectedItems:[]};
+  const result=questionStatuses(store,{...page,cache:{servingGeneration:generation}});
+  assert.equal(result.items[0].answerStatus,'answered');assert.equal(result.items[1].answerStatus,undefined);assert.equal(result.items[2].answerStatus,undefined);
+  assert.equal(questionStatuses(store,page).items[0].answerStatus,'awaiting');
+  assert.equal(store.db.prepare('SELECT COUNT(*) n FROM sources').get().n,2);
 }));
 test('question facets intersect time, country and topic in any order; weekly totals equal distinct questions',()=>storeFor(async(store,generation)=>{
   const source=activityFixture.documents.find(d=>d.endpoint.startsWith('/parliamentary-questions')),base=projectDocument(source.work);

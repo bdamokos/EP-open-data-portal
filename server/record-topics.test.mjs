@@ -18,6 +18,64 @@ test('roles and exact inheritance keep written questions unclassified with title
 test('ambiguous speech parents withhold all inherited annotations',()=>{const ns=nodes();ns.find(n=>n.id===speech).parentIds=[event,'MTG-PL-2026-10-07-PVCRE-ITM-13'];const r=projectRecordTopics(ns,options()).records.find(r=>r.id===speech);assert.equal(r.status,'ambiguous');assert.deepEqual(r.assignments,[]);});
 test('quarters use Brussels calendar date and include partial term boundaries',()=>{assert.equal(quarter('2024-07-16'),'2024-Q3');assert.deepEqual(topicPeriods(Date.parse('2024-09-30T22:30:00Z')),['2024-Q3','2024-Q4']);});
 test('overview uses sparse period objects, localized search and grouped detail',t=>{const store=fixture(t);writeTopicProjection(store,projectRecordTopics(nodes(),options()));const service=new RecordTopics(store),run=(view,query)=>service.query(new URLSearchParams(query),view);const overview=run('overview','');assert.equal(overview.items.length,1);assert.equal(overview.items[0].total,3);assert.equal(overview.items[0].series[0].period,'2026-Q4');assert.equal(run('search','q=fraude&lang=fr').results[0].role,'topic');assert.equal(run('search','q=corruption').results[0].total,3);const detail=run('detail','key=oeil:7.30.30.06');assert.equal(detail.total,3);assert.equal(detail.groups.length,1);assert.equal(detail.groups[0].speechCount,1);assert.equal(detail.groups[0].items.length,2);assert.equal(detail.facets.topics[0].n,3);assert.equal(run('detail','key=oeil:7.30.30.06&kind=speech').groups[0].speechCount,1);assert.equal(run('detail','key=oeil:7.30.30.06&to=2025-01-01').total,0);});
+test('search reads only matching totals and labels, preserving overview counts and published generations',t=>{
+ const store=fixture(t),projection=projectRecordTopics(nodes(),options());
+ const keywords=Array.from({length:10},(_,i)=>({key:'eurovoc:'+(1000+i),role:'keyword',labels:{en:'Café policy',...(i===0?{fr:'Politique publique'}:{})}}));
+ const assigned=projection.records.find(record=>record.id===doc);
+ assigned.assignments.push(...keywords.map(({key,role})=>({key,role,paths:[]})));
+ projection.concepts.push(...keywords);
+ writeTopicProjection(store,projection);
+ const reader=new RecordTopics(store),read=(view,params)=>reader.query(new URLSearchParams(params),view);
+ const filters=['all','home','elsewhere','not-home'];
+ const expected=filters.map(askers=>read('overview',{askers,lang:'fr'}).items.map(({series,groupsTotal,...item})=>({role:'topic',...item})).slice(0,8));
+ const prepare=store.db.prepare.bind(store.db);
+ const searchReads=t.mock.method(store.db,'prepare',sql=>{
+  assert.doesNotMatch(sql,/record_topic_(group_summary|filtered_groups|question_places|records)/);
+  return prepare(sql);
+ });
+ const concept=t.mock.method(reader,'concept');
+ for(const [i,askers] of filters.entries())assert.deepEqual(read('search',{askers,lang:'fr'}).results,expected[i]);
+ assert(concept.mock.calls.every(({arguments:[key]})=>key.startsWith('oeil:')));
+ const matching=read('search',{q:'CAFE',lang:'fr',askers:'not-home'}).results;
+ assert.deepEqual(matching.map(item=>[item.key,item.labelLanguage,item.total,item.counts.document]),keywords.slice(0,8).map(({key},i)=>[key,i===0?'fr':'en',1,1]));
+ assert.equal(matching[0].label,'Politique publique');
+ searchReads.mock.restore();
+ writeTopicProjection(store,{records:[],concepts:[]},2);
+ store.set('active',2);
+ assert.deepEqual(read('search',{q:'café'}),{ready:true,results:[]});
+});
+
+test('detail facets seek each selected record and preserve date, keyword, place and asker filters',t=>{
+ const store=fixture(t),key='oeil:7.30.30.06',place='place:GRC',keyword='eurovoc:100',also='eurovoc:200';
+ const concepts=[[key,'topic'],[place,'place'],[keyword,'keyword'],[also,'keyword']].map(([key,role])=>({key,role,labels:{en:key}}));
+ const records=[
+  ['2025-04-01','2',[key,place,keyword,also]],
+  ['2025-04-02','99',[key,place,keyword]],
+  ['2025-04-02','1',[key,place,keyword,also]],
+  ['2025-04-02','2',[key,place,also]],
+  ['2025-04-02','2',[key,keyword,also]],
+  ['2025-05-01','2',[key,place,keyword,also]],
+ ].map(([date,member,keys],i)=>({id:'E-10-2025-00000'+(i+1),kind:'question',status:'classified',date,members:[member],titles:{en:'Question about Greece'},assignments:keys.map(key=>({key,role:concepts.find(c=>c.key===key).role,paths:[{basis:'title'}]}))}));
+ store.setMembers([{id:'1',countryCode:'GR'},{id:'2',countryCode:'CY'}]);
+ writeTopicProjection(store,{concepts,records});
+ const prepare=store.db.prepare.bind(store.db),plans=[];
+ t.mock.method(store.db,'prepare',sql=>{
+  const statement=prepare(sql);
+  if(sql.startsWith('SELECT f.key,COUNT(*) n')){
+   const iterate=statement.iterate.bind(statement);
+   statement.iterate=(...args)=>{plans.push(prepare('EXPLAIN QUERY PLAN '+sql).all(...args).map(row=>row.detail).join('\n'));return iterate(...args);};
+  }
+  return statement;
+ });
+ const params=new URLSearchParams({key,keyword,place,askers:'not-home',from:'2025-04-01',to:'2025-04-30'});
+ const {facets,total}=new RecordTopics(store).query(params,'detail');
+ assert.equal(total,2);
+ assert.deepEqual(Object.fromEntries(Object.entries(facets).map(([role,items])=>[role,items.map(({key,n})=>[key,n])])),{
+  keywords:[[keyword,2],[also,1]],places:[[place,2]],topics:[[key,2]]
+ });
+ assert.equal(plans.length,1);
+ assert.match(plans[0],/SEARCH m USING COVERING INDEX topic_selection \(generation=\? AND key=\? AND date>\? AND date<\?\)[\s\S]*SEARCH f USING COVERING INDEX record_topic_record \(generation=\? AND record_id=\?\)/);
+});
 test('pagination counts groups rather than records; readiness never turns missing into zero',t=>{const store=fixture(t),ns=Array.from({length:43},(_,i)=>({id:'B-10-2026-'+String(i).padStart(6,'0'),kind:'document',date:'2026-10-07',eurovoc:['http://eurovoc.europa.eu/245']}));const service=new RecordTopics(store);assert.deepEqual(service.query(new URLSearchParams('key=eurovoc:245'),'detail'),{ready:false});writeTopicProjection(store,projectRecordTopics(ns));let offset=0,seen=[];do{const r=service.query(new URLSearchParams('key=eurovoc:245&offset='+offset),'detail');assert.equal(r.total,43);seen.push(...r.groups.map(g=>g.key));offset=r.nextOffset;}while(offset!==null);assert.equal(new Set(seen).size,43);store.set('active',2);assert.deepEqual(service.query(new URLSearchParams(''),'overview'),{ready:false});assert.throws(()=>service.query(new URLSearchParams('ids='+Array(51).fill('x').join(','))));});
 
 test('oral questions inherit only their explicit debate, while vote records retain their own kind',t=>{

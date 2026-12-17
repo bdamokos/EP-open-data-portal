@@ -91,7 +91,7 @@ test('retained activity titles decode on read without a reindex or changed prove
 
 test('saved raw question sources produce clean titles while retaining incomplete coverage and source dates',async()=>{
   const work=source();work.title_dcterms.en=scriptTitle;
-  const store={clock:()=>Date.now(),get:()=>null,readSnapshot:fn=>fn(),status:()=>({currentMeps:1,servingGeneration:1,complete:false,sourceCounts:{document:1}}),db:{prepare(sql){
+  const store={clock:()=>Date.now(),get:()=>null,readSnapshot:fn=>fn(),servingGeneration:()=>1,questionCoverage:()=>({rosterReady:true,servingGeneration:1,complete:false,sourceCounts:{document:1}}),db:{prepare(sql){
     if(sql.includes('FROM group_history_snapshots'))return {get:()=>undefined};
     if(sql.includes('FROM refresh_gaps'))return {all:()=>[]};
     if(sql.includes('FROM fast_read_progress'))return {get:()=>({ready:1})};

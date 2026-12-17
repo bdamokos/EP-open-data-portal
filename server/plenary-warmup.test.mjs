@@ -27,7 +27,7 @@ test('warming retains the real week navigation while preparing item batches',asy
   const meeting=fixture.meetings.payload.data.find(node=>node.activity_id==='MTG-PL-2026-10-07');
   const dates=['2026-10-07','2026-10-08','2026-09-17','2026-09-10','2026-07-09','2026-06-18','2026-11-11'],calls=[];
   let ready=false,generation=1,warming=true;
-  const store={clock,get:()=>null,readSnapshot:fn=>fn(),status:()=>({currentMeps:ready?1:0,servingGeneration:generation,complete:false,rosterFetchedAt:'2026-10-29T10:00:00Z',lastSuccessfulRefresh:null}),db:{prepare:()=>({get:()=>undefined,all:()=>[]})}};
+  const store={clock,get:()=>null,readSnapshot:fn=>fn(),hasRoster:()=>ready,servingGeneration:()=>generation,status:()=>({currentMeps:ready?1:0,servingGeneration:generation,complete:false,rosterFetchedAt:'2026-10-29T10:00:00Z',lastSuccessfulRefresh:null}),db:{prepare:()=>({get:()=>undefined,all:()=>[]})}};
   const request=async(endpoint,params,settings)=>{
     calls.push({endpoint,params,settings});
     if(warming)assert.equal(settings.priority,'background');
@@ -54,7 +54,7 @@ test('warming retains the real week navigation while preparing item batches',asy
 });
 
 test('warm-up retains missing agendas as explicit gaps',async()=>{
-  const store={get:()=>null,status:()=>({currentMeps:1,servingGeneration:1}),db:{prepare:()=>({get:()=>undefined})}};
+  const store={get:()=>null,readSnapshot:fn=>fn(),hasRoster:()=>true,servingGeneration:()=>1,status:()=>({currentMeps:1,servingGeneration:1}),db:{prepare:()=>({get:()=>undefined})}};
   const service=createInsights(store,{clock,viewCache:{directory:null},request:async(endpoint,{year}={})=>{
     if(endpoint!=='/meetings')throw Error('Temporarily unavailable');
     return {url:'https://data.europarl.europa.eu/api/v2/meetings',fetchedAt:clock(),payload:{data:year===2026?[sitting('2026-10-07')]:[]}};
@@ -108,7 +108,7 @@ test('warm-up retries readiness after a minute and stops when no future week is 
 test('a completed week view does not expire after five minutes or six hours',async t=>{
   let now=clock(),calls=0;
   const fixture=JSON.parse(await readFile(new URL('./fixtures/insights-live-20261014.json',import.meta.url),'utf8'));
-  const store={get:()=>null,status:()=>({currentMeps:1,servingGeneration:1}),db:{prepare:()=>({get:()=>undefined})}};
+  const store={get:()=>null,readSnapshot:fn=>fn(),hasRoster:()=>true,servingGeneration:()=>1,status:()=>({currentMeps:1,servingGeneration:1}),db:{prepare:()=>({get:()=>undefined})}};
   const service=createInsights(store,{clock:()=>now,viewCache:{directory:null},request:async(endpoint,{year}={})=>{
     calls++;
     return {url:'https://data.europarl.europa.eu/api/v2'+endpoint,fetchedAt:now,payload:endpoint==='/meetings'?{data:year===2026?fixture.meetings.payload.data.filter(s=>s.activity_id==='MTG-PL-2026-10-07'):[]}:fixture.foreseen.payload};
@@ -128,7 +128,7 @@ test('latest week follows changed calendar content while a fixed historical week
     return {url:'https://data.europarl.europa.eu/api/v2'+endpoint,fetchedAt:now,payload:{data:endpoint==='/meetings'&&year===2026?[sitting('2026-10-07'),...(includeCurrent?[sitting('2026-10-20')]:[])]:[]}};
   };
   const meetings=new MeetingsReader({request,clock:()=>now});
-  const store={get:()=>null,status:()=>({currentMeps:1,servingGeneration:1}),db:{prepare:()=>({get:()=>undefined})}};
+  const store={get:()=>null,readSnapshot:fn=>fn(),hasRoster:()=>true,servingGeneration:()=>1,status:()=>({currentMeps:1,servingGeneration:1}),db:{prepare:()=>({get:()=>undefined})}};
   const service=createInsights(store,{request,meetings,clock:()=>now,viewCache:{directory:null}});
   const latest=new URLSearchParams('week=latest'),fixed=new URLSearchParams('week=2026-10-05');
   assert.equal((await service.query('legislation',latest)).week,'2026-10-05');

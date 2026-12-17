@@ -66,7 +66,7 @@ async function isolatedWorker(config) {
   const readinessLoadMs=performance.now()-readinessStart;
   // Agenda list assembly needs readiness/coverage metadata, not contribution
   // rows. Replay the public app's actual status; database work is excluded.
-  const store={status:()=>span('index-status','observed app readiness',()=>observation.payload,true),get:key=>observation.payload[key]};
+  const store={status:()=>span('index-status','observed app readiness',()=>observation.payload,true),servingGeneration:()=>observation.payload.servingGeneration,get:key=>observation.payload[key]};
   const request=(endpoint,params,options)=>span('source-read',sourceUrl(endpoint,params),()=>odp(endpoint,params,options));
   const service=createInsights(store,{clock,request,meetings:new MeetingsReader({clock,request}),readSpeechMetadata:null,loadMetadata:()=>{throw Error('Agenda list unexpectedly requested member enrichment.');},viewCache:{directory:path.join(config.directory,'views')}});
   const results=[];let response;

@@ -86,6 +86,7 @@ const relatedJointMotionsSql = `SELECT source.key,source.body,source.fetched_at
   WHERE link.generation=? AND link.original_ref=?
   ORDER BY json_extract(source.body,'$.document_date') DESC,source.key LIMIT 5`;
 const SOURCE_CACHE_CHARS=8*1024*1024;
+const speechRecoveryWhere="generation=? AND done=0 AND kind='speeches' AND json_extract(body,'$.recoveryId') IS NOT NULL";
 export const writerCacheMiB=()=>integerFromEnvironment('ACTIVITY_INDEX_WRITER_CACHE_MIB',32,2,512);
 const deepFreeze=value=>{if(value&&typeof value==='object'&&!Object.isFrozen(value)){Object.freeze(value);for(const child of Object.values(value))deepFreeze(child);}return value;};
 export class ActivityStore {
@@ -152,6 +153,8 @@ export class ActivityStore {
     this.db.exec('BEGIN');try {const value=fn();this.db.exec('COMMIT');return value;}catch(error){this.db.exec('ROLLBACK');throw error;}
   }
   get(key) { return parse(this.db.prepare('SELECT value FROM meta WHERE key=?').get(key)?.value); }
+  servingGeneration() {return this.readSnapshot(()=>this.get('active')||this.get('working')?.generation||0);}
+  hasRoster() {return Boolean(this.db.prepare('SELECT 1 FROM members LIMIT 1').get());}
   set(key,value) { this.db.prepare('INSERT OR REPLACE INTO meta VALUES (?,?)').run(key,JSON.stringify(value)); }
   transaction(fn) {
     this.db.exec('BEGIN IMMEDIATE');
@@ -596,15 +599,29 @@ export class ActivityStore {
   status() {
     return this.readSnapshot(()=>this.statusSnapshot());
   }
+  sourceCounts(generation) {
+    // Both layouts keep the source kind in the physical row.
+    const counts=this.db.prepare(`SELECT kind,COUNT(*) AS count FROM ${sourceStorage(this.db).table} WHERE generation=? GROUP BY kind`).all(generation);
+    return Object.fromEntries(counts.map(c=>[c.kind,c.count]));
+  }
+  questionCoverage({includeInputs=true}={}) {
+    return this.readSnapshot(()=>{
+      const active=this.get('active'),cycle=this.get('working'),generation=active||cycle?.generation||0;
+      const complete=Boolean(active)&&refreshSnapshotMatches(this)&&!this.db.prepare('SELECT 1 FROM refresh_gaps WHERE generation=? LIMIT 1').get(generation);
+      const count=this.db.prepare('SELECT COUNT(*) AS n FROM tasks WHERE '+speechRecoveryWhere).get(cycle?.generation||generation).n;
+      const coverage={servingGeneration:generation,complete,pendingSpeechRecoveries:{count}};
+      if(!includeInputs)return coverage;
+      return {...coverage,published:Boolean(active),rosterReady:this.hasRoster(),sourceCounts:this.sourceCounts(generation),
+        availabilityRevision:this.get('availabilityRevision')||0,progress:active||!cycle?null:this.taskCounts(cycle.generation),
+        rosterFetchedAt:this.get('rosterFetchedAt'),lastSuccessfulRefresh:this.get('lastSuccess')};
+    });
+  }
   statusSnapshot() {
     const cycle=this.get('working'), active=this.get('active'), generation=active || cycle?.generation || 0;
-    // Rows carry their kind in both layouts; counting them reads no bodies.
-    const counts=this.db.prepare(`SELECT kind,COUNT(*) AS count FROM ${sourceStorage(this.db).table} WHERE generation=? GROUP BY kind`).all(generation);
     const lease=this.db.prepare('SELECT expires FROM lease WHERE id=1').get();
     const recoveryGeneration=cycle?.generation || generation;
-    const recoveryWhere="generation=? AND done=0 AND kind='speeches' AND json_extract(body,'$.recoveryId') IS NOT NULL";
-    const recoveryCount=this.db.prepare('SELECT COUNT(*) AS n FROM tasks WHERE '+recoveryWhere).get(recoveryGeneration).n;
-    const recoveryExamples=this.db.prepare('SELECT body,attempts,retry_at,error FROM tasks WHERE '+recoveryWhere+' ORDER BY key LIMIT 20').all(recoveryGeneration).map(task=>{const body=parse(task.body);return {sourceId:body.recoveryId,detectedAt:body.detectedAt,searchWindow:body.searchWindow,attempts:task.attempts,nextRetryAt:new Date(task.retry_at || this.clock()).toISOString(),lastError:task.error};});
+    const recoveryCount=this.db.prepare('SELECT COUNT(*) AS n FROM tasks WHERE '+speechRecoveryWhere).get(recoveryGeneration).n;
+    const recoveryExamples=this.db.prepare('SELECT body,attempts,retry_at,error FROM tasks WHERE '+speechRecoveryWhere+' ORDER BY key LIMIT 20').all(recoveryGeneration).map(task=>{const body=parse(task.body);return {sourceId:body.recoveryId,detectedAt:body.detectedAt,searchWindow:body.searchWindow,attempts:task.attempts,nextRetryAt:new Date(task.retry_at || this.clock()).toISOString(),lastError:task.error};});
     const gapCount=this.db.prepare('SELECT COUNT(*) AS n FROM refresh_gaps WHERE generation=?').get(generation).n;
     const gapExamples=this.db.prepare("SELECT key,kind,error,attempts,failed_at AS failedAt,CASE WHEN kind='coverage' THEN NULL ELSE retry_at END AS retryAt,sitting_id AS sittingId,json_extract(body,'$.endpoint') AS endpoint,json_extract(body,'$.recoveryId') AS sourceId,json_extract(body,'$.start') AS start,json_extract(body,'$.end') AS end FROM refresh_gaps WHERE generation=? ORDER BY key LIMIT 20").all(generation).map(gap=>({...gap,retryAt:gap.retryAt===null?null:new Date(gap.retryAt).toISOString()}));
     const refreshSnapshotReady=refreshSnapshotMatches(this),amendmentsGeneration=amendmentGeneration(this);
@@ -618,7 +635,7 @@ export class ActivityStore {
       refreshInProgress:Boolean(cycle), progress:cycle?this.taskCounts(cycle.generation):null, backgroundRequests:cycle?.requests || 0, lastRefreshRequests:this.get('lastRefreshRequests') || 0,
       amendments:{indexed:this.db.prepare(`SELECT COUNT(*) AS n FROM ${amendmentStorage(this.db).table} WHERE generation=?`).get(amendmentsGeneration).n,servingGeneration:amendmentsGeneration,failures:amendmentFailureSummary(this)},
       pendingSpeechRecoveries:{count:recoveryCount,examples:recoveryExamples},
-      sourceCounts:Object.fromEntries(counts.map(c=>[c.kind,c.count])), currentMeps:this.db.prepare('SELECT COUNT(*) AS n FROM members').get().n,
+      sourceCounts:this.sourceCounts(generation), currentMeps:this.db.prepare('SELECT COUNT(*) AS n FROM members').get().n,
       rosterFetchedAt:this.get('rosterFetchedAt'), rosterGap:rosterGapStatus(this.db), lastError:cycle?.phase==='paused' ? cycle.error : cycle ? this.db.prepare('SELECT error FROM tasks WHERE generation=? AND (done IN (-1,0) OR done IS NULL) AND error IS NOT NULL ORDER BY retry_at DESC LIMIT 1').get(cycle.generation)?.error || null : null, exclusiveWriterActive:Boolean(lease && lease.expires>this.clock()),
       unresolvedJoinCount:(this.get('unresolved') || []).length, unresolvedJoins:(this.get('unresolved') || []).slice(0,100), unresolvedCategories:[...new Set((this.get('unresolved') || []).map(join=>join.category || 'reports-shadow'))], unsupportedCategories:Object.entries(CATEGORY_GAPS).map(([category,reason])=>({category,label:CATEGORIES[category],reason})),
       dataSource:'European Parliament Open Data API v2', attribution:'European Parliament, CC BY 4.0', schedule:'Daily after 03:00 Europe/Brussels; interrupted initial loads resume automatically.' };
@@ -653,8 +670,8 @@ export class ActivityStore {
         CASE WHEN substr(gap.key,1,9)='recovery:' THEN substr(gap.key,10) END)
     `).all(generation,String(mep)).map(row=>row.category));
     const activityOnly=" AND COALESCE(json_extract(body,'$.recordKind'),'document')<>'answer'";
-    // Keep counts and role-filtered pages on the member-leading partial index;
-    // the global role frontier cannot narrow a read to this MEP.
+    // The global date frontier can supply the default sort but scans other
+    // members. Seek this member first and keep the same explicit tie order.
     const memberItems='items INDEXED BY activity_member_roles';
     const where='generation=? AND mep=?'+activityOnly+(category?' AND category=?':" AND category<>'plenary-contributions'");
     const params=[generation,String(mep),...(category?[category]:[])];
@@ -696,7 +713,7 @@ export class ActivityStore {
       }
       return localize(row,language);
     };
-    const items=this.db.prepare('SELECT body FROM '+(category?memberItems:'items')+' WHERE '+where+' ORDER BY date DESC,source_id DESC,category LIMIT ? OFFSET ?').all(...params,limit,offset).map(r=>present(r.body));
+    const items=this.db.prepare('SELECT body FROM '+memberItems+' WHERE '+where+' ORDER BY date DESC,source_id DESC,category LIMIT ? OFFSET ?').all(...params,limit,offset).map(r=>present(r.body));
     const selectedItems=sourceId?this.db.prepare('SELECT body FROM items WHERE generation=? AND mep=? AND source_id=? ORDER BY category').all(generation,String(mep),sourceId).map(r=>present(r.body)):[];
     const counts=Object.fromEntries(this.db.prepare('SELECT category,COUNT(*) AS count FROM '+memberItems+' WHERE generation=? AND mep=?'+activityOnly+' GROUP BY category').all(generation,String(mep)).map(r=>[r.category,r.count]));
     const categoryCoverage=Object.fromEntries(Object.keys(CATEGORIES).map(id=> {

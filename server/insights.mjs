@@ -66,7 +66,7 @@ export function createInsights(store,options={}) {
   const isLatest=query=>query.week==='latest'||!query.week&&!query.sitting;
   const viewKey=async(view,query,catalogue)=>{
     const version=view==='legislation'?INSIGHTS_VERSION+':'+LEGISLATION_VIEW_VERSION:INSIGHTS_VERSION;
-    const generation=store.status().servingGeneration;
+    const generation=store.servingGeneration();
     // Calendar content selects "latest". Retrieval times alone do not change it.
     const selection=view==='legislation'&&isLatest(query)?catalogue.coverage.years.map(year=>[year.year,year.state,year.stopReason,year.error,year.sources.map(source=>[source.url,source.contentHash,source.stale,source.refreshInProgress,source.refreshError])]):null;
     return [version,view,generation,historyCacheKey(store,generation),store.get('availabilityRevision')||0,store.get('demographicRevision')||0,view==='legislation'?brusselsDay(clock()):null,query,...(view==='legislation'&&query.topic?[amendmentGeneration(store),store.get('amendmentMutationRevision')||0]:[]),...(selection?[selection]:[]),...(view==='legislation'?[await agendaCacheRevision()]:[])];
@@ -85,8 +85,7 @@ export function createInsights(store,options={}) {
   let warmReader,warmSelection,cursor=0;
   const warmedProcedures=new Set(),warmedSpeechDates=new Set();
   return {async warmPlenary() {
-    const status=store.status();
-    if(!status.currentMeps||!status.servingGeneration)return 60_000;
+    if(!store.readSnapshot(()=>store.hasRoster()&&store.servingGeneration()))return 60_000;
     if(!warmReader){
       const request=(endpoint,params,settings)=> (options.request||odp)(endpoint,params,{...settings,priority:'background',cacheGroup:'plenary',signal:requestSignal()});
       warmReader=new LegislationInsights(store,{...shared,request,readSpeechMetadata:legislation.readSpeechMetadata,snapshots:sittingSnapshots,meetings:new MeetingsReader({request,clock,snapshots:sittingSnapshots})});
@@ -145,18 +144,18 @@ export function createInsights(store,options={}) {
     if(view==='search')return search.query(parliamentSearchQuery(searchParams));
     if(view==='dossier-activity')return dossierActivity.query(dossierActivityQuery(searchParams));
     if(view==='dossier-references')return dossierActivity.references(dossierReferencesQuery(searchParams));
-    if(view==='dossier-status'){const query=dossierStatusQuery(searchParams);return views.get([DOSSIER_STATUS_VERSION,view,store.status().servingGeneration,brusselsDay(clock()),query],()=>dossierStatus.query(query));}
-    if(view==='dossier-statuses'){const query=dossierStatusesQuery(searchParams);return views.get([DOSSIER_STATUSES_VERSION,view,store.status().servingGeneration,brusselsDay(clock()),query],()=>dossierStatuses(dossierActivity,query,{clock}));}
-    if(view==='week-item'){const query=weekItemQuery(searchParams),generation=store.status().servingGeneration;return views.get([WEEK_ITEM_VERSION,view,generation,store.get('amendmentMutationRevision')||0,brusselsDay(clock()),query],()=>weekItem(query,{store,activity:dossierActivity,status:dossierStatus,groupOn:generationGroupOn(store,generation),clock,pressStore:options.pressStore||null}));}
+    if(view==='dossier-status'){const query=dossierStatusQuery(searchParams);return views.get([DOSSIER_STATUS_VERSION,view,store.servingGeneration(),brusselsDay(clock()),query],()=>dossierStatus.query(query));}
+    if(view==='dossier-statuses'){const query=dossierStatusesQuery(searchParams);return views.get([DOSSIER_STATUSES_VERSION,view,store.servingGeneration(),brusselsDay(clock()),query],()=>dossierStatuses(dossierActivity,query,{clock}));}
+    if(view==='week-item'){const query=weekItemQuery(searchParams),generation=store.servingGeneration();return views.get([WEEK_ITEM_VERSION,view,generation,store.get('amendmentMutationRevision')||0,brusselsDay(clock()),query],()=>weekItem(query,{store,activity:dossierActivity,status:dossierStatus,groupOn:generationGroupOn(store,generation),clock,pressStore:options.pressStore||null}));}
     if(view==='speech-words')return speechWords.query(speechWordsQuery(searchParams,{now:clock()}));
     if(view==='speech-cloud')return speechCloud.query(speechCloudQuery(searchParams,{now:clock()}));
     if(view==='procedure-context')return procedureContext.query(procedureContextQuery(searchParams));
     if(view==='procedure-progress')return procedureProgress.query(procedureProgressQuery(searchParams));
     if(view==='topic-trends')return topicTrends.query(topicTrendsQuery(searchParams,{now:clock()}));
     if(view==='saved')return savedStates(store,savedQuery(searchParams));
-    if(view==='participation'){const query=participationQuery(searchParams),generation=store.status().servingGeneration,key=[INSIGHTS_VERSION,LEGISLATION_VIEW_VERSION,view,generation,historyCacheKey(store,generation),store.get('availabilityRevision')||0,store.get('demographicRevision')||0,brusselsDay(clock()),query,await agendaCacheRevision()];return views.get(key,()=>participation(legislation,store,query,{clock,readEvent:options.readEvent}),{persist:()=>agendaCacheRevisionIsDurable(key.at(-1))});}
+    if(view==='participation'){const query=participationQuery(searchParams),generation=store.servingGeneration(),key=[INSIGHTS_VERSION,LEGISLATION_VIEW_VERSION,view,generation,historyCacheKey(store,generation),store.get('availabilityRevision')||0,store.get('demographicRevision')||0,brusselsDay(clock()),query,await agendaCacheRevision()];return views.get(key,()=>participation(legislation,store,query,{clock,readEvent:options.readEvent}),{persist:()=>agendaCacheRevisionIsDurable(key.at(-1))});}
     if(view==='week-story') {
-      const query=weekStoryQuery(searchParams),generation=store.status().servingGeneration,today=brusselsDay(clock());
+      const query=weekStoryQuery(searchParams),generation=store.servingGeneration(),today=brusselsDay(clock());
       const factsKey=[WEEK_STORY_VERSION,view,query.week,generation,today];
       let raw,localized;
       return stories.get([WEEK_STORY_VERSION,view,query.week,query.language,generation,today],async()=>{

@@ -191,7 +191,7 @@ export function amendmentContributors(store,{procedures,asOf=null,member=null,sc
   // Amendment fields depend on the amendment alone, so DISTINCT over contributor columns is unchanged.
   const amendment=committee?(args.push(committee),`SELECT 1 FROM amendments amendment WHERE amendment.generation=contributor.generation AND amendment.id=contributor.amendment_id
         AND EXISTS(SELECT 1 FROM json_each(amendment.body,'$.committees') c WHERE json_extract(c.value,'$.code')=?${args.length})`)
-    :'SELECT 1 FROM amendments amendment WHERE amendment.generation=contributor.generation AND amendment.id=contributor.amendment_id';
+    :`SELECT 1 FROM ${amendmentStorage(store.db).table} amendment WHERE amendment.generation=contributor.generation AND amendment.id=contributor.amendment_id`;
   const rows=store.db.prepare(`SELECT page.id,page.personId,page.scope,page.date,page.listId,json_extract(amendment.body,'$.targetDocumentId') targetDocumentId,
       COALESCE(json_extract(amendment.body,'$.countConflict'),0) countConflict,page.source,json_extract(amendment.body,'$.procedureIds') procedureIds
     FROM (SELECT DISTINCT contributor.amendment_id id,contributor.person_id personId,contributor.scope,contributor.proposer_date date,contributor.list_id listId,contributor.source source
@@ -581,8 +581,11 @@ export function amendmentsPage(store,{document=null,procedure=null,member=null,o
     observationScope:emptyObservation?'published-amendment-list-relationships':'indexed-'+scope+'-amendment-sources',indexed:Boolean(records.length),pending,gaps,lastUpdated,parserVersion:SPLIT_PARSER_VERSION,scope,servingGeneration:generation,workingGeneration:Boolean(working?.generation===generation),...(scope==='committee'?{discoveryCoverage:records.length?'partial':'unavailable',wordingCoverage:records.length&&!readCoverage.wording&&!readCoverage.freshness&&records.every(record=>record.wordingComplete)?'complete':'partial',proposerCoverage:records.length&&records.every(record=>record.proposerComplete)?'complete':'partial',outcomeCoverage:'unavailable'}:{})},failures:amendmentFailureSummary(store)};
 }
 
-export function amendmentCompletionMarker(task,today) {
-  return task.done===1&&task.kind==='motion-outcomes'&&task.key.includes(':'+today)?{key:task.key,kind:task.kind,sittingId:parse(task.body).sittingId}:null;
+export function needsAmendmentCompletionMarker(task,today) {
+  return task.done===1&&task.kind==='motion-outcomes'&&task.key.includes(':'+today);
+}
+export function amendmentCompletionMarker(task,today,readBody) {
+  return needsAmendmentCompletionMarker(task,today)?{key:task.key,kind:task.kind,sittingId:parse(readBody()).sittingId}:null;
 }
 export function enqueueAmendment(store,generation,key,kind,body,priority=105,refreshCompleted=false,{deferOnCapacity=false}={}) {
   store.assertWriter();
@@ -617,11 +620,10 @@ export function enqueueAmendment(store,generation,key,kind,body,priority=105,ref
       if(store.db.prepare('SELECT COUNT(*) AS n FROM amendment_jobs WHERE generation=?').get(generation).n>=200) {
         const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Brussels',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(store.clock()));
         const completed=new Map((saved.completed || []).filter(task=>task.key.includes(':'+today)).map(task=>[task.key,task]));
-        const reclaim=store.db.prepare("SELECT * FROM amendment_jobs WHERE generation=? AND done=1 ORDER BY (kind='motion-outcomes'),key").all(generation).find(task=>{
-          const marker=amendmentCompletionMarker(task,today);return !marker||completed.has(marker.key)||completed.size<200;
-        });
+        const reclaim=store.db.prepare("SELECT key,kind,done FROM amendment_jobs WHERE generation=? AND done=1 ORDER BY (kind='motion-outcomes'),key").all(generation)
+          .find(task=>!needsAmendmentCompletionMarker(task,today)||completed.has(task.key)||completed.size<200);
         if(reclaim) {
-          const marker=amendmentCompletionMarker(reclaim,today);
+          const marker=amendmentCompletionMarker(reclaim,today,()=>store.db.prepare('SELECT body FROM amendment_jobs WHERE generation=? AND key=?').get(generation,reclaim.key).body);
           if(marker){completed.set(marker.key,marker);saveCheckpoint({...saved,completed:[...completed.values()]});}
           store.db.prepare('DELETE FROM amendment_jobs WHERE generation=? AND key=?').run(generation,reclaim.key);
         } else {
