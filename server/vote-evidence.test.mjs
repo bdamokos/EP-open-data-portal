@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {deriveVoteEvidence,exactReference,preferred} from './vote-evidence.mjs';
-import {projectMemberSitting} from './member-votes-model.mjs';
+import {deriveVoteEvidence,eventUri,exactReference,preferred,references} from './vote-evidence.mjs';
+import {projectMemberDecision,projectMemberSitting} from './member-votes-model.mjs';
 const fixture=JSON.parse(readFileSync(new URL('./fixtures/member-votes-evidence.json',import.meta.url),'utf8'));
 const clone=structuredClone;
 const event=id=>'eli/dl/event/'+id;
@@ -139,4 +139,88 @@ test('display titles prefer French to Bulgarian and preserve unknown-language te
   assert.deepEqual(preferred(titles,'ga'),{title:'French title',titleLanguage:'fr'});
   assert.deepEqual(preferred(titles,'bg'),{title:'Bulgarian title',titleLanguage:'bg'});
   assert.deepEqual(preferred({'':'Unknown-language title'},'ga'),{title:'Unknown-language title',titleLanguage:null});
+});
+
+// A sitting whose results overlap, repeat and contradict each other. Expected links
+// come from a plain scan of every result for every decision.
+const result=(number,fields={})=>({id:event('VOT-'+number),activity_id:'VOT-'+number,had_activity_type:'def/ep-activities/PLENARY_VOTE_RESULTS',activity_label:{en:'Result '+number,hu:'Eredmény '+number},consists_of:[],...fields});
+const ballot=(number,fields={})=>({id:event('DEC-'+number),activity_id:'DEC-'+number,type:'Vote',decision_method:'def/ep-decision-methods/VOTE_HAND',decision_outcome:'def/ep-statuses/ADOPTED',activity_label:{en:'Decision '+number,hu:'Döntés '+number},...fields});
+const tangled=()=>{
+  const component=(request,number)=>({id:`eli/dl/doc/${request}-${number}`,number:String(number),expressionContent:{en:'<partValue>part '+number+'</partValue>'}});
+  const split={id:event('VOT-1-SPLIT-1'),activity_id:'VOT-1-SPLIT-1',had_activity_type:'def/ep-activities/REQUEST_VOTE_SPLIT',activity_label:{en:'Split',hu:'Részenkénti'},created_a_realization_of:[10,2,1].map(number=>component('VOT-1-SPLIT-1',number))};
+  return {sittingId:'MTG-PL-2026-10-07',date:'2026-10-07',requests:[],
+    results:[
+      result(3,{consists_of:[event('DEC-4'),event('DEC-3')]}),
+      result(1,{consists_of:[event('DEC-1'),'https://data.europarl.europa.eu/'+event('DEC-1'),event('DEC-2'),event('DEC-3'),event('DEC-1'),'invalid'],was_motivated_by:[split],executed:[event('AGENDA-1')],recorded_in_a_realization_of:['eli/dl/doc/PV-1']}),
+      result(2,{consists_of:[event('DEC-5'),event('DEC-404')]}),
+      result(2,{consists_of:[event('DEC-6')]}),
+    ],
+    decisions:[
+      ballot(1,{inverse_consists_of:[event('VOT-1')],decided_on_a_realization_of:['eli/dl/doc/VOT-1-SPLIT-1-2']}),
+      ballot(2,{decided_on_a_realization_of:['eli/dl/doc/VOT-1-SPLIT-1-10']}),
+      ballot(3),ballot(4,{inverse_consists_of:[event('VOT-404')]}),ballot(5),ballot(6),
+      ballot(7,{inverse_consists_of:[event('VOT-1')]}),ballot(8),
+    ],
+    agenda:[{id:event('AGENDA-1'),based_on_a_realization_of:['eli/dl/doc/EARLIER']},{id:event('AGENDA-1'),based_on_a_realization_of:['eli/dl/doc/LATER']}],
+    sources:{results:[],decisions:[]}};
+};
+const scan=(nodes,uri)=>[...new Set(nodes.filter(node=>references(node.consists_of).includes(uri)).map(node=>node.activity_id))];
+
+test('indexed result links equal a full scan for repeated, shared, missing and contradictory edges',()=>{
+  const state=tangled(),derived=deriveVoteEvidence(state),links=id=>derived.decisions.get(eventUri(ballot(id))).resultRelationship;
+  for(const raw of state.decisions)assert.deepEqual(links(raw.activity_id.slice(4)).forwardResultIds,scan(state.results,eventUri(raw)),raw.activity_id);
+  assert.deepEqual(links(1),{inverseResultIds:['VOT-1'],forwardResultIds:['VOT-1'],binding:'consistent'});
+  assert.deepEqual(links(2),{inverseResultIds:[],forwardResultIds:['VOT-1'],binding:'single-direction'});
+  assert.deepEqual(links(3),{inverseResultIds:[],forwardResultIds:['VOT-3','VOT-1'],binding:'ambiguous'},'links keep result order');
+  assert.deepEqual(links(4),{inverseResultIds:['VOT-404'],forwardResultIds:['VOT-3'],binding:'ambiguous'});
+  assert.deepEqual(links(7),{inverseResultIds:['VOT-1'],forwardResultIds:[],binding:'single-direction'});
+  assert.equal(links(8).binding,'unlinked');
+  const subject=id=>derived.subjects.find(subject=>subject.id===id),codes=id=>subject(id).gaps.filter(gap=>gap.code==='ambiguous-decision-result-binding').map(gap=>gap.id);
+  assert.deepEqual(subject('VOT-1').declaredDecisionIds,['DEC-1','DEC-2','DEC-3']);
+  assert.deepEqual(subject('VOT-1').observedDecisionIds,['DEC-1','DEC-2','DEC-7']);
+  assert.deepEqual(codes('VOT-1'),['DEC-3']);assert.deepEqual(codes('VOT-3'),['DEC-3','DEC-4']);
+  // Both copies of a contradictory result still place the decisions they name.
+  assert.deepEqual([links(5).forwardResultIds,links(6).forwardResultIds],[['VOT-2'],['VOT-2']]);
+  assert(derived.decisions.get(eventUri(ballot(5))).evidenceGaps.some(gap=>gap.code==='conflicting-result-source'));
+  const parts=id=>derived.decisions.get(eventUri(ballot(id))).parts;
+  assert.deepEqual(parts(1)[0].contextComponents.map(part=>part.number),['1','2','10']);
+  assert.deepEqual(parts(2)[0].contextComponents,parts(1)[0].contextComponents);
+  assert.notStrictEqual(parts(2)[0].contextComponents,parts(1)[0].contextComponents);
+});
+
+test('decisions sharing one evidence graph project exactly as decisions projected alone',()=>{
+  for(const state of [tangled(),snapshot()])for(const language of ['en','hu']) {
+    const before=clone(state),derived=deriveVoteEvidence(state);
+    for(const raw of state.decisions)assert.deepEqual(projectMemberDecision(raw,state,'1',language,derived),projectMemberDecision(raw,clone(state),'1',language),raw.id);
+    assert.deepEqual(state,before);
+  }
+  const {items}=projectMemberSitting(tangled(),'1','hu'),item=items.find(item=>item.id==='DEC-1');
+  assert.equal(item.title,'Döntés 1');
+  assert.deepEqual(item.context.resultIds,['VOT-1']);assert.deepEqual(item.context.agendaItemIds,['AGENDA-1']);
+  assert.deepEqual(item.context.documentIds,['VOT-1-SPLIT-1-2','PV-1','LATER'],'the last copy of an agenda item supplies its documents');
+  assert.deepEqual(item.context.relationships.filter(({field})=>field.endsWith('consists_of')).map(({field})=>field),['inverse_consists_of','consists_of']);
+  // Only the last copy of a repeated result supplies context links.
+  assert.deepEqual(items.filter(item=>['DEC-5','DEC-6'].includes(item.id)).map(item=>item.context.resultIds),[[],['VOT-2']]);
+});
+
+test('shared lookups follow the snapshot they are asked for, not an earlier one',()=>{
+  const state=tangled(),derived=deriveVoteEvidence(state),raw=state.decisions[1];
+  const ids=value=>projectMemberDecision(raw,value,'1','en',derived).context;
+  assert.deepEqual(ids(state).resultIds,['VOT-1']);
+  assert.deepEqual(ids({...state,results:[]}).resultIds,[]);
+  assert.deepEqual(ids({...state,agenda:[]}).missingAgendaItemIds,['AGENDA-1']);
+  assert.deepEqual(ids(state).missingAgendaItemIds,[]);
+  // A changed snapshot is read afresh by the next projection of the sitting.
+  state.results[1].consists_of=[];
+  assert.deepEqual(projectMemberSitting(state,'1').items[1].context.resultIds,[]);
+});
+
+test('the first published copy of a repeated result names the chair for its votes',()=>{
+  const state=tangled();state.chairing={status:'observed',byResultDocument:{'PV-1':'7','PV-2':'8'}};
+  state.results.push({...clone(state.results[1]),recorded_in_a_realization_of:['eli/dl/doc/PV-1']});
+  assert.deepEqual(projectMemberSitting(state,'7').omittedWhileChairing,['DEC-1','DEC-2','DEC-7']);
+  assert.deepEqual(projectMemberSitting(state,'8').omittedWhileChairing,[]);
+  const copy={...clone(state.results[1])};delete copy.recorded_in_a_realization_of;
+  state.results.unshift(copy);
+  assert.deepEqual(projectMemberSitting(state,'7').omittedWhileChairing,[]);
 });
