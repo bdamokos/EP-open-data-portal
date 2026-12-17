@@ -33,7 +33,7 @@ export async function calendarYearWithFallback(year,load,{readLastGood,account})
   if(retryableSnapshotRefresh(error)){
     try{
       const saved=readLastGood();
-      if(matchesRetainedCalendar(saved,year,live))return {...saved,coverage:staleCalendarCoverage(saved.coverage,error)};
+      if(matchesRetainedCalendar(saved,year,live))return {...saved,retained:true,coverage:staleCalendarCoverage(saved.coverage,error)};
     }catch(budgetError){
       if(failed||!(budgetError instanceof SnapshotDecodeBudgetError))throw budgetError;
     }

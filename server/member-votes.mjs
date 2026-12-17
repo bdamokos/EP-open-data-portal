@@ -211,7 +211,7 @@ export class MemberVotes extends VoteSourceReader {
         break;
       }
       nodes.push(...result.nodes);
-      const priorPartial=coverage.state==='partial',retainedCompleteYear=result.coverage.state==='partial'&&result.coverage.sources.length>0&&result.coverage.sources.every(source=>source.stale);
+      const priorPartial=coverage.state==='partial',retainedCompleteYear=Boolean(result.retained);
       const state=priorPartial||result.coverage.state!=='complete'?(coverage.pages||result.coverage.pages?'partial':'unavailable'):'complete';
       coverage={...result.coverage,state,stopReason:priorPartial?coverage.stopReason:result.coverage.stopReason,error:priorPartial?coverage.error:result.coverage.error,pages:coverage.pages+result.coverage.pages,rows:nodes.length,sources:[...coverage.sources,...result.coverage.sources]};
       if(result.coverage.state!=='complete'&&!retainedCompleteYear)break;
@@ -228,10 +228,12 @@ export class MemberVotes extends VoteSourceReader {
     const changedDeclarations=saved&&!sameSnapshotDeclarations(node,saved.node);
     if(saved&&!changedDeclarations)return saved.day;
     this.diskSnapshots?.enqueue('votes',MEMBER_VOTE_SNAPSHOT_VERSION,sittingId,{changedDeclarations:Boolean(changedDeclarations)});
+    const observed={};
     let day;
-    try{day=await this.collectSitting(node,budget);}
+    try{day=await this.collectSitting(node,budget,observed);}
     catch(error){
-      const fallback=!changedDeclarations&&this.readLastGoodSitting(sittingId,budget,error,node);
+      const partial=observed.all||observed.named||observed.results?this.assembleSitting(node,observed):null;
+      const fallback=!changedDeclarations&&this.readLastGoodSitting(sittingId,budget,error,node,partial);
       if(fallback)return fallback.day;
       throw error;
     }
@@ -244,17 +246,30 @@ export class MemberVotes extends VoteSourceReader {
     return fallback?fallback.day:day;
   }
 
-  async collectSitting(node,budget){
+  async collectSitting(node,budget,observed={}){
     const sittingId=node.activity_id,date=node.activity_date;
     const failure=new AbortController(),signal=AbortSignal.any([requestSignal(),failure.signal].filter(Boolean));
+    const track=(key,work)=>work.then(value=>(observed[key]=value));
     // A local failure ends this collection, so sibling reads must lose their
     // ownership too, before sharedRequest disposes the collection deadline.
     const [all,named,results,agenda]=await runWithRequestSignal(signal,()=>Promise.all([
-      this.pages('/meetings/'+sittingId+'/decisions',{'filter-output':'voters'},'decisions',budget,{heldSitting:date}),
-      this.pages('/meetings/'+sittingId+'/decisions',{'vote-method':'ROLL_CALL_EV'},'decisions',budget,{heldSitting:date}),
-      this.pages('/meetings/'+sittingId+'/vote-results',{},'results',budget,{heldSitting:date}),
-      this.pages('/meetings/'+sittingId+'/foreseen-activities',{},'agenda',budget,{heldSitting:date})
+      track('all',this.pages('/meetings/'+sittingId+'/decisions',{'filter-output':'voters'},'decisions',budget,{heldSitting:date})),
+      track('named',this.pages('/meetings/'+sittingId+'/decisions',{'vote-method':'ROLL_CALL_EV'},'decisions',budget,{heldSitting:date})),
+      track('results',this.pages('/meetings/'+sittingId+'/vote-results',{},'results',budget,{heldSitting:date})),
+      track('agenda',this.pages('/meetings/'+sittingId+'/foreseen-activities',{},'agenda',budget,{heldSitting:date}))
     ]).catch(error=>{failure.abort(error);throw error;}));
+    const day=this.assembleSitting(node,{all,named,results,agenda});
+    const chairing=day.decisions.length?await this.readChairs(this.request,sittingId,{clock:this.clock,maxBytes:Math.max(0,this.limits.periodBytes-budget.bytes)}):null;
+    budget.bytes+=chairing?.bytes||0;
+    day.chairing=chairing;
+    day.coverage.chairing=chairing?{status:chairing.status,sources:chairing.sources}:null;
+    return day;
+  }
+
+  assembleSitting(node,streams){
+    const sittingId=node.activity_id,date=node.activity_date;
+    const empty=()=>({nodes:[],conflicts:[],evidence:{},nodeEvidence:{},firstPageRows:0,coverage:pageCoverage()});
+    const all=streams.all||empty(),named=streams.named||empty(),results=streams.results||empty(),agenda=streams.agenda||empty();
     const errors=[];
     const eligible=(collection,suffix)=>collection.nodes.filter(n=>{
       const good=new RegExp('^eli/dl/event/'+sittingId+suffix+'$').test(relative(n.id))&&n.activity_id===tail(n.id)&&n.activity_date===date;
@@ -326,11 +341,8 @@ export class MemberVotes extends VoteSourceReader {
     const completeness={missingResultIds,missingDecisionIds,missingNamedDecisionIds,unresolvedAgendaItemIds,conflictingDecisionIds,undeclaredChildResultIds,invalidSourceIds:[...new Set(errors)],declaredResultCount:Array.isArray(node.consists_of)?declaredResults.length:declaredResults.length||null,declaredDecisionCount:declaredDecisions.length,votingRecordsComplete,complete:false};
     completeness.complete=!votesPending&&[all,named,results,agenda].every(c=>c.coverage.state==='complete')&&![missingResultIds,missingDecisionIds,missingNamedDecisionIds,unresolvedAgendaItemIds,conflictingDecisionIds,undeclaredChildResultIds,errors].some(a=>a.length);
     const anySource=[all,named,results].some(c=>c.coverage.pages>0);
-    const coverage={sittingId,date,state:votingRecordsComplete?'complete':anySource?'partial':'unavailable',decisions:all.coverage,namedDecisions:named.coverage,results:results.coverage,agenda:agenda.coverage,completeness,observedDecisionCount:decisions.length,pendingVotes};
-    const chairing=decisions.length?await this.readChairs(this.request,sittingId,{clock:this.clock,maxBytes:Math.max(0,this.limits.periodBytes-budget.bytes)}):null;
-    budget.bytes+=chairing?.bytes||0;
-    coverage.chairing=chairing?{status:chairing.status,sources:chairing.sources}:null;
-    return {sittingId,date,decisions,chairing,results:resultNodes,requests,conflictingResults:results.conflicts,resultEvidence:results.evidence,decisionEvidence:Object.fromEntries([...new Set([...Object.keys(all.evidence),...Object.keys(named.evidence)])].map(key=>[key,[...(all.evidence[key]||[]),...(named.evidence[key]||[])]])),agenda:agendaNodes,sources:{decisions:[...all.coverage.sources,...named.coverage.sources],results:results.coverage.sources,agenda:agenda.coverage.sources},coverage};
+    const coverage={sittingId,date,state:votingRecordsComplete?'complete':anySource?'partial':'unavailable',decisions:all.coverage,namedDecisions:named.coverage,results:results.coverage,agenda:agenda.coverage,completeness,observedDecisionCount:decisions.length,pendingVotes,chairing:null};
+    return {sittingId,date,decisions,chairing:null,results:resultNodes,requests,conflictingResults:results.conflicts,resultEvidence:results.evidence,decisionEvidence:Object.fromEntries([...new Set([...Object.keys(all.evidence),...Object.keys(named.evidence)])].map(key=>[key,[...(all.evidence[key]||[]),...(named.evidence[key]||[])]])),agenda:agendaNodes,sources:{decisions:[...all.coverage.sources,...named.coverage.sources],results:results.coverage.sources,agenda:agenda.coverage.sources},coverage};
   }
 
   async collect(query){

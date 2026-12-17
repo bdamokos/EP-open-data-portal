@@ -377,5 +377,35 @@ test('member-votes HTTP contract retains actual positions, bounded snapshot pagi
     assert.equal(janLatest.period.week,'2026-10-05','early January latest week continues past complete stale empty current-year calendar');
     assert.equal(janLatest.coverage.catalogue.state,'partial');
     assert.equal(janLatest.pagination.recordedTotal,2);
+
+    // A live partial stale current-year calendar (not a complete retained fallback) must NOT skip to the prior year.
+    db.prepare("DELETE FROM sitting_snapshots WHERE kind='calendar' AND id='2027'").run();
+    const marClock=()=>Date.parse('2027-03-20T12:00:00Z');
+    const marSnapshots=new SittingSnapshotReader({db,clock:marClock,hints});
+    const stalePartialMeetings={year:async yr=>yr===2027?{nodes:[],bytes:10,coverage:{year:2027,state:'partial',pages:1,rows:0,stopReason:'error',error:{code:'odp_unavailable',message:'page 2 failed'},sources:[{url:'https://data.europarl.europa.eu/api/v2/meetings?year=2027',fetchedAt:'2027-03-19T00:00:00Z',contentHash:'a'.repeat(64),stale:true}]}}:calendar};
+    const marService=new MemberVotes({clock:marClock,snapshots:marSnapshots,meetings:stalePartialMeetings,limits:{cacheMs:0},readChairs:async()=>null,request:async()=>{throw originError;}});
+    memberVotes.query=marService.query.bind(marService);
+    const marLatest=await (await fetch(route+'?v='+API_VERSION+'&week=latest')).json();
+    assert.equal(marLatest.period.week,null,'live partial stale year does not fall through to prior year');
+    assert.equal(marLatest.coverage.status,'unavailable');
+
+    // Changed /vote-results finishing before a sibling throws upstream_busy must NOT fall back to old votes.
+    retain('calendar',SITTING_CALENDAR_VERSION,'2026',calendarBody,clock()+1);
+    retain('votes',MEMBER_VOTE_SNAPSHOT_VERSION,sittingId,body);
+    let resultsResolved;
+    const resultsDone=new Promise(resolve=>{resultsResolved=resolve;});
+    const busyAfterChangedResults=new MemberVotes({clock,snapshots,limits:{cacheMs:0},readChairs:async()=>null,request:async(endpoint,params)=>{
+      if(endpoint.endsWith('/vote-results')){
+        const record=structuredClone(await fixture.service.request(endpoint,params));
+        record.payload.data[0].consists_of=[];
+        resultsResolved();
+        return record;
+      }
+      if(params['vote-method']){await resultsDone;throw busy;}
+      return fixture.service.request(endpoint,params);
+    }});
+    memberVotes.query=busyAfterChangedResults.query.bind(busyAfterChangedResults);
+    const rejectedFallback=await fetch(week);
+    assert.equal(rejectedFallback.status,503,'changed results observed before sibling upstream_busy prevent stale fallback');
   });
 });
