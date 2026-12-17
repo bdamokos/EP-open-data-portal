@@ -6,13 +6,21 @@ import {join} from 'node:path';
 import {ActivityStore} from './activity-index-store.mjs';
 import {amendmentsPage,readAmendmentsPage,bootstrapAmendmentDependencies,saveAmendmentRows} from './amendments-store.mjs';
 import {amendmentRowWriter} from './amendment-storage.mjs';
+import {migrateAmendmentBodies} from './migrate-amendment-bodies.mjs';
+import {migrateSourceBodies} from './migrate-source-bodies.mjs';
 
 const list='LIBE-AM-123456',draft='LIBE-PR-123456',plenary='A-10-2026-0001',procedure='2026-0001',date='2026-01-02';
 const author=(personId,status='resolved')=>({personId,status});
 const outcomes=['ADOPTED','REJECTED','LAPSED','WITHDRAWN','mixed','unavailable'];
 const committee={id:'committee:'+list,scope:'committee',committeeProjectionVersion:1,listId:list,targetDocumentId:draft,committees:[{code:'LIBE'}]};
-function fixture(t) {
-  const directory=mkdtempSync(join(tmpdir(),'amendment-filters-')),store=new ActivityStore(directory);
+function fixture(t,shared=false) {
+  const directory=mkdtempSync(join(tmpdir(),'amendment-filters-'));
+  if(shared) {
+    const seed=new ActivityStore(directory);
+    try {assert(seed.acquire());}finally{seed.close();}
+    for(const migrate of [migrateAmendmentBodies,migrateSourceBodies])migrate({activityDirectory:directory,log:()=>{}});
+  }
+  const store=new ActivityStore(directory);
   t.after(()=>{store.close();rmSync(directory,{recursive:true,force:true});});
   assert(store.acquire());
   const {generation}=store.beginCycle(),{db}=store;
@@ -56,8 +64,8 @@ function* combinations() {
                 for(const [limit,offset] of [[1,0],[3,2],[5,100]])
                   yield {scope,document,list:selectedList,committee:code,procedure:dossier,outcome,member,limit,offset};
 }
-test('projected amendment pages preserve complete responses, ordering, counts and coverage across combined filters',t=>{
-  const {store,generation}=fixture(t);
+for(const shared of [false,true])test(`projected ${shared?'shared':'legacy'} amendment pages preserve complete responses, ordering, counts and coverage across combined filters`,t=>{
+  const {store,generation}=fixture(t,shared);
   const expected=Array.from(combinations(),query=>JSON.stringify(amendmentsPage(store,query)));
   project(store,generation);
   let i=0;
@@ -96,9 +104,10 @@ test('broad page reads use the same snapshot logic off-thread and honour cancell
   assert.equal(JSON.stringify(await readAmendmentsPage(store,next)),JSON.stringify(amendmentsPage(store,next)));
 });
 
-test('compact filters fetch only visible bodies and dependencies restrict member probes',t=>{
-  const {store,generation}=fixture(t),{db}=store;
+for(const shared of [false,true])test(`compact ${shared?'shared':'legacy'} filters skip other contributors but verify unprojected authors`,t=>{
+  const {store,generation}=fixture(t,shared),{db}=store;
   project(store,generation);
+  db.prepare('DELETE FROM amendment_contributors WHERE generation=? AND amendment_id=?').run(generation,committee.id+':10');
   const reads=new Set();
   db.function('observe_body',(id,body)=>{reads.add(id);return body;});
   db.exec('CREATE TEMP VIEW amendments AS SELECT generation,id,target,date,outcome,observe_body(id,body) AS body FROM main.amendments');
@@ -110,8 +119,29 @@ test('compact filters fetch only visible bodies and dependencies restrict member
   }
   reads.clear();
   assert.equal(amendmentsPage(store,{member:'42',limit:1}).total,4);
-  assert.equal(reads.size,8);
+  assert(!reads.has(plenary+':6'),'the only projected contributor is another member');
+  assert(reads.has(plenary+':3')&&reads.has(plenary+':4'),'non-tabled and identity-conflict rows still need body checks');
   assert([...reads].every(id=>id.startsWith(plenary)));
+  reads.clear();
+  const filtered=amendmentsPage(store,{scope:'committee',member:'42',committee:'LIBE',procedure,outcome:'ADOPTED'});
+  assert.deepEqual(filtered.items.map(row=>row.id),[committee.id+':10']);
+  assert.deepEqual(reads,new Set([committee.id+':10']));
+});
+
+test('a contributor on one conflicting variant cannot exclude a member on a variant without a dossier',t=>{
+  const {store,generation}=fixture(t),{db}=store;
+  const id=plenary+':11',variants=['42','43'].map(person=>({listId:'list-'+person,documentDate:date,authors:[author(person)],
+    procedureIds:person==='42'?[]:[procedure]}));
+  store.transaction(()=>{
+    amendmentRowWriter(db)(generation,id,plenary,date,'unavailable',JSON.stringify({id,number:11,conflicted:true,variants,procedureIds:[procedure]}));
+    db.prepare("UPDATE amendment_targets SET body=json_set(body,'$.gaps',json_array(?)) WHERE generation=? AND id=?")
+      .run('Conflicting amendment-list variants are retained; displayed wording and authorship are withheld.',generation,plenary);
+  });
+  const query={member:'42',procedure,document:plenary},expected=amendmentsPage(store,query);
+  project(store,generation);
+  assert.deepEqual(db.prepare('SELECT person_id FROM amendment_contributors WHERE generation=? AND amendment_id=?').all(generation,id).map(r=>r.person_id),['43']);
+  assert.deepEqual(amendmentsPage(store,query),expected);
+  assert.deepEqual(expected.items.find(row=>row.id===id).authorMatch.variantListIds,['list-42']);
 });
 
 test('retained benchmark projections serve filtered amendment pages even when fast-read projections are ready',async t=>{

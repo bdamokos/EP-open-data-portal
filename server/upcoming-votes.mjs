@@ -7,11 +7,11 @@ import {ballotVotingLists} from './ballot-source-adapter.mjs';
 import {HttpError} from './http-utils.mjs';
 import {odp,odpLanguage,agendaCacheRevision} from './odp.mjs';
 import {memberVotes,memberVotesQuery} from './member-votes.mjs';
-import {amendmentsPage} from './amendments-store.mjs';
+import {amendmentGeneration,amendmentsPage} from './amendments-store.mjs';
 import {assembleBallot,ballotContext,groupMajorities} from './your-vote-ballot.mjs';
 import {decisionVotesContext,projectDecisionVotes} from './decision-votes.mjs';
 import {amendmentTarget} from './amendments.mjs';
-import {legacyAmendmentDocument} from './upcoming-amendments.mjs';
+import {legacyAmendmentDocument,upcomingScopeContext} from './upcoming-amendments.mjs';
 import {documentProcedures,heldDocument,placeVotingLists} from './ballot-placement.mjs';
 export const UPCOMING_VOTES_VERSION=7;
 export const BALLOT_COMPARISON_VERSION=3;
@@ -55,7 +55,10 @@ export async function ballotInputs(query,{store,request=odp,reader=memberVotes,l
   const loadAmendments=()=>{
     if(amendmentData)return amendmentData;
     const documents=[...new Set([...day.agenda.filter(n=>tail(n.had_activity_type)==='PLENARY_VOTE').flatMap(n=>list(n.based_on_a_realization_of).map(tail).filter(ballotDocument)),...votingLists.filter(v=>v.agendaItemId).map(v=>v.documentId)])];
-    const amendmentPages=documents.map(document=>({document,page:amendmentsPage(store,{document,limit:1000,language:query.language})}));
+    const amendmentPages=documents.length?store.readSnapshot(()=>{
+      const generation=amendmentGeneration(store),snapshot={generation,upcomingContext:upcomingScopeContext(store,generation)};
+      return documents.map(document=>({document,page:amendmentsPage(store,{document,limit:1000,language:query.language},snapshot)}));
+    }):[];
     const amendments=amendmentPages.flatMap(({page})=>page.items),partialDocuments=amendmentPages.filter(({page})=>page.items.length<page.total||page.scheduledLists===null||page.items.some(row=>row.scheduledVotes===null)||!page.items.length&&!page.coverage.observationComplete).map(({document})=>document);
     return amendmentData={amendments,partialDocuments};
   };
