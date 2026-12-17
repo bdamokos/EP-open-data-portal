@@ -428,5 +428,21 @@ test('member-votes HTTP contract retains actual positions, bounded snapshot pagi
       const res=await fetch(week);
       assert.equal(res.status,503,'changed page 1 before page 2 upstream_busy prevents stale fallback: '+target);
     }
+
+    // Changed page 1 on a stream whose page 2 is still pending when a sibling throws upstream_busy must not fall back.
+    let resultsPage2Started;
+    const page2InFlight=new Promise(resolve=>{resultsPage2Started=resolve;});
+    const inFlightSibling=new MemberVotes({clock,snapshots,limits:{cacheMs:0,pageSize:1,decisionPageSize:1},readChairs:async()=>null,request:async(endpoint,params,opts)=>{
+      const record=structuredClone(await fixture.service.request(endpoint,{...params,limit:50,offset:0}));
+      if(endpoint.endsWith('/vote-results')){
+        if(params.offset===0){record.payload.data=[{...record.payload.data[0],consists_of:[]}];return record;}
+        resultsPage2Started();
+        await new Promise((_,reject)=>opts?.signal?.addEventListener('abort',()=>setTimeout(()=>reject(opts.signal.reason),10),{once:true}));
+      }
+      if(params['vote-method']&&params.offset>0){await page2InFlight;throw busy;}
+      return record;
+    }});
+    memberVotes.query=inFlightSibling.query.bind(inFlightSibling);
+    assert.equal((await fetch(week)).status,503,'changed page 1 with in-flight page 2 still prevents stale fallback on sibling busy');
   });
 });

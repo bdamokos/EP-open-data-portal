@@ -143,4 +143,11 @@ test('calendar fallback rejects stale retained year when page 1 changed before p
   return {url:'https://data.europarl.europa.eu/api/v2/meetings?year=2026&limit=1&offset=0',fetchedAt:'2026-10-07T12:00:00Z',payload:{data:[changed]}};
  }});
  await assert.rejects(()=>calendarYearWithFallback(2026,onPartial=>reader.year(2026,{onPartial}),{readLastGood:()=>saved}),err=>err.code==='upstream_busy');
+
+ const badIdentity={...original,activity_date:'2026-10-09'};
+ const badReader=new MeetingsReader({clock:()=>Date.parse('2026-10-07T12:00:00Z'),snapshots:null,limits:{pageSize:1,cacheMs:0},request:async(_endpoint,params)=>{
+  if(params.offset>0)throw busy;
+  return {url:'https://data.europarl.europa.eu/api/v2/meetings?year=2026&limit=1&offset=0',fetchedAt:'2026-10-07T12:00:00Z',payload:{data:[badIdentity]}};
+ }});
+ await assert.rejects(()=>calendarYearWithFallback(2026,onPartial=>badReader.year(2026,{onPartial}),{readLastGood:()=>saved}),err=>err.code==='upstream_busy');
 });

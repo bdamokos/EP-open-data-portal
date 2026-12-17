@@ -40,6 +40,7 @@ export class VoteSourceReader {
         if(changed)throw new HttpError(502,'vote_source_changed','Parliament changed a repeated source identity during pagination.');
         for(const [key,node] of pageNodes){if(!nodes.has(key)){if(nodes.size>=this.limits.maxRows){coverage.stopReason='row-budget';break;}nodes.set(key,node);added++;}}
         coverage.rows=nodes.size;
+        onPartial?.({nodes:[...nodes.values()],coverage:{...coverage,state:'partial',stopReason:'error'},evidence,nodeEvidence,conflicts,firstPageRows});
         if(coverage.stopReason==='row-budget'){coverage.state='partial';break;}
         if(data.length&&!added){coverage.state='partial';coverage.stopReason='repeated-page';break;}
         if(!data.length||data.length<size){coverage.state='complete';coverage.stopReason='end';break;}

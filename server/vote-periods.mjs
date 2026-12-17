@@ -20,6 +20,7 @@ export function matchesRetainedCalendar(saved,year,live){
     !Array.isArray(saved.nodes)||!saved.nodes.every(node=>node&&isPlenarySitting(node)&&identifiedPlenarySitting(node)&&Number(node.activity_date.slice(0,4))===year))return false;
   const byId=new Map(saved.nodes.map(node=>[node.activity_id,node]));
   return byId.size===saved.nodes.length&&(!live||(
+    live.coverage.stopReason!=='identity'&&live.coverage.error?.code!=='vote_sitting_identity'&&
     (live.coverage.state!=='complete'||live.nodes.length===byId.size)&&
     live.nodes.every(node=>byId.has(node.activity_id)&&sameSnapshotDeclarations(node,byId.get(node.activity_id)))));
 }
