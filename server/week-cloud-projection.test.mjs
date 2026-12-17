@@ -6,6 +6,7 @@ import {weekCloudFixture} from './test-support/week-cloud-fixture.mjs';
 import {fillWeekCloud,weekCloudWorkDue} from './week-cloud-worker.mjs';
 import {SpeechCloudInsights,speechCloudQuery} from './speech-cloud.mjs';
 import {CorpusReader} from './corpus-reader.mjs';
+import {CorpusWorker} from './corpus-worker.mjs';
 const query=()=>speechCloudQuery(new URLSearchParams('week=2026-10-19&lang=en'));
 const params=f=>({week:'2026-10-19',language:'en',dates:f.dates,generation:f.store.indexState().generation,demographicRevision:0,members:weekCloudProjection.weekCloudMemberDigest?.(f.index.db)});
 test('worker publishes an exact text-free week, single-response read and invalidation preserve fallback',async t=>{
@@ -48,6 +49,86 @@ async function retainRole(f,activity) {
   const url='https://data.europarl.europa.eu/api/v2/speeches',at=new Date(f.store.clock()).toISOString(),text=speechTexts(activity,url,at);
   f.store.putDocument(text.document,text.texts);f.store.putSpeechMetadata(activity,url,at);
 }
+
+const refillWeeks=['2026-10-19','2026-10-12','2026-10-05','2026-09-28','2026-09-21','2026-09-14','2026-09-07','2026-08-31'];
+async function refillFixture(t) {
+  const f=weekCloudFixture(0);t.after(()=>f.close());
+  for(const [i,week] of refillWeeks.entries())await retainRole(f,roleSpeech(f,week,i+1,{}));
+  return f;
+}
+const filledWeeks=f=>f.store.db.prepare('SELECT week,language,body FROM week_clouds ORDER BY week DESC').all();
+
+test('one tick fills at most six weeks and every stored result matches the retained walk byte for byte',async t=>{
+  const f=await refillFixture(t),checkpoint=async()=>f.store.assertWriter();
+  await fillWeekCloud(f.store,checkpoint);
+  assert.deepEqual(filledWeeks(f).map(row=>row.week),refillWeeks.slice(0,6));
+  assert.equal(weekCloudWorkDue(f.store),true);
+  await fillWeekCloud(f.store,checkpoint);
+  const filled=filledWeeks(f);
+  assert.deepEqual(filled.map(row=>row.week),refillWeeks);
+  assert(f.store.get('weekCloudReady'));
+  assert.equal(weekCloudWorkDue(f.store),false);
+  for(const {week,language,body} of filled) {
+    const cloud=localCloud(f);
+    cloud.scope=async()=>({kind:'week',dates:[{start:week,end:week}],ids:null,phase:'past',title:null,titleLanguage:null});
+    const request=speechCloudQuery(new URLSearchParams({week,lang:language}),{now:f.clock()});
+    assert.equal(zstdDecompressSync(body).toString(),JSON.stringify(await cloud.query(request)),week);
+  }
+});
+
+for(const expired of [0,1])test((expired?'a later week that reaches the deadline remains pending':
+  'a first week longer than the batch budget can finish without starting another'),async t=>{
+  const f=await refillFixture(t);
+  let now=0;
+  t.mock.method(performance,'now',()=>now);
+  const read=f.store.speechPage.bind(f.store),started=[];
+  t.mock.method(f.store,'speechPage',p=>{
+    started.push(p.from);
+    if(p.from===refillWeeks[expired])now=7_000;
+    return read(p);
+  });
+  assert.equal(await fillWeekCloud(f.store,async()=>f.store.assertWriter()),true);
+  assert.deepEqual(started,refillWeeks.slice(0,expired+1));
+  assert.deepEqual(filledWeeks(f).map(row=>row.week),refillWeeks.slice(0,1));
+  assert.equal(weekCloudWorkDue(f.store),true);
+});
+
+test('a revision that changes during the second week stops the batch without publishing it',async t=>{
+  const f=await refillFixture(t),read=f.store.speechPage.bind(f.store),started=[];
+  t.mock.method(f.store,'speechPage',p=>{
+    const page=read(p);
+    started.push(p.from);
+    if(p.from===refillWeeks[1])f.store.db.prepare("UPDATE week_cloud_revisions SET revision=revision+1 WHERE week=?").run(p.from);
+    return page;
+  });
+  assert.equal(await fillWeekCloud(f.store,async()=>f.store.assertWriter()),true);
+  assert.deepEqual(started,refillWeeks.slice(0,2));
+  assert.deepEqual(filledWeeks(f).map(row=>row.week),refillWeeks.slice(0,1));
+  assert.equal(weekCloudWorkDue(f.store),true);
+});
+
+for(const interruption of ['shutdown','lease loss','disk limit'])test(interruption+' at the yield between weeks stops the batch',async t=>{
+  const f=await refillFixture(t),started=[];
+  const worker=new CorpusWorker(f.store,{clock:f.clock,diskLimit:1024,fetchRecord:async()=>assert.fail('Refill uses retained data')});
+  worker.discoveryDue=()=>false;
+  const read=f.store.speechPage.bind(f.store);
+  t.mock.method(f.store,'speechPage',p=>{started.push(p.from);return read(p);});
+  t.mock.method(f.store,'diskBytes',async()=>interruption==='disk limit'&&filledWeeks(f).length?1024:0);
+  const checkpoint=worker.checkpoint.bind(worker);
+  t.mock.method(worker,'checkpoint',async()=>{
+    if(filledWeeks(f).length) {
+      if(interruption==='shutdown')setImmediate(()=>worker.stop());
+      if(interruption==='lease loss')setImmediate(()=>f.store.release());
+    }
+    await checkpoint();
+  });
+  if(interruption==='lease loss')await assert.rejects(worker.run(),/lease/i);
+  else await worker.run();
+  assert.deepEqual(started,refillWeeks.slice(0,1));
+  assert.deepEqual(filledWeeks(f).map(row=>row.week),refillWeeks.slice(0,1));
+  assert.equal(weekCloudWorkDue(f.store),true);
+});
+
 test('earlier role corrections invalidate dependent weeks before rebuilding',async t=>{
   const f=weekCloudFixture(0);t.after(()=>f.close());
   const bg='член на Комисията',old=roleSpeech(f,'2026-10-07',1,{bg,en:'Member of the Commission'}),current=roleSpeech(f,'2026-10-19',2,{bg});
