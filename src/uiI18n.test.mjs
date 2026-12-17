@@ -117,6 +117,21 @@ test('rejects invalid catalogues and missing or invalid runtime values explicitl
   assert.equal(en.t('message', {name: ''}), '');
 });
 
+test('validates unused plural forms eagerly and renders the snapshot on first use', () => {
+  const source = {count: {plural: 'n', one: '{{{n}}} item', other: '{n} items'}};
+  const count = {plural: 'n', one: '{{{n}}} élément', other: '{n} éléments'};
+  assert.throws(() => createUiI18n({source, translations: {fr: {count: {...count, few: '{unclosed'}}}}),
+    /Invalid UI message placeholder/);
+  const i18n = createUiI18n({source, translations: {fr: {count}}});
+  const fr = i18n.forLocale('fr');
+  assert.equal(fr.messageLocale('count'), 'fr');
+  assert.equal(fr.pluralCategoryFor('count', 1), 'one');
+  count.one = 'modified after validation';
+  const node = createElement('strong', null, '1');
+  assert.deepEqual(fr.rich('count', {n: node}, {n: 1}), ['{', node, '} élément']);
+  assert.equal(i18n.forLocale('fr-CA').t('count', {n: 1}), '{1} élément');
+});
+
 test('rich plural selection keeps the caller node separate from its numeric count',()=>{
   const node=Object.freeze({source:'A-10-2026-001234'});
   const i18n=createUiI18n({source:{items:{plural:'count',one:'{count} item',other:'{count} items'}},translations:{pl:{items:{plural:'count',one:'{count} rzecz',few:'{count} rzeczy',many:'{count} rzeczy',other:'{count} rzeczy'}}}});

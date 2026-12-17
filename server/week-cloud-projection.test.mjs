@@ -32,7 +32,6 @@ test('worker publishes an exact text-free week, single-response read and invalid
   assert.equal(f.store.weekCloud(params(f)).coverage.missingLanguage,1);
   assert(f.store.weekCloud({...params(f),language:'hu'}));
   assert.equal(f.store.weekCloud({...params(f),dates:f.dates.slice(0,3)}),null);
-  assert.equal(f.store.weekCloud({...params(f),generation:999}),null);
 });
 test('lease loss prevents publication and leaves legacy path available',async t=>{
   const f=weekCloudFixture(10);t.after(()=>f.close());
@@ -90,7 +89,7 @@ const mutations=[
   ['pending metadata repair',f=>f.store.db.prepare("INSERT INTO speech_catalog_dirty VALUES ('MTG-PL-2026-10-07-OTH-99')").run()],
   ['language retention policy',f=>f.store.set('speechLanguages','primary')],
   ['catalogue readiness',f=>f.store.set('resourceIndexes',0)],
-  ['roster names and groups without a generation change',f=>f.index.setMembers([{id:'42',name:'Corrected Speaker',group:'RENEW'}])],
+  ['roster names without a generation change',f=>f.index.setMembers([{id:'42',name:'Corrected Speaker'}])],
 ];
 for(const [name,mutate] of mutations)test('projection invalidation covers '+name,async t=>{
   const f=weekCloudFixture(8);t.after(()=>f.close());
@@ -127,6 +126,18 @@ test('directory changes during a fill prevent publication of mixed evidence',asy
   await fillWeekCloud(f.store,async()=>{f.store.assertWriter();if(++calls===2)f.index.setMembers([{id:'42',name:'Corrected Speaker'}]);});
   assert.equal(f.store.weekCloud(params(f)),null);assert.equal(weekCloudWorkDue(f.store),true);
   await fillWeekCloud(f.store,async()=>f.store.assertWriter());assert.equal(f.store.weekCloud(params(f)).speeches[0].people[0].name,'Corrected Speaker');
+});
+test('a temporary roster change between pages cannot leak into the stored cloud',async t=>{
+  const f=weekCloudFixture(101);t.after(()=>f.close());let calls=0;
+  const setName=name=>f.index.setMembers([{id:'42',name}]);
+  await fillWeekCloud(f.store,async()=>{
+    f.store.assertWriter();
+    if(++calls===1)setName('Temporary Speaker');
+    if(calls===4)setName('Fixture Speaker');
+  });
+  const projected=f.store.weekCloud(params(f));assert(projected);
+  assert.equal(projected.speeches.length,101);
+  assert(projected.speeches.every(speech=>speech.people[0].name==='Fixture Speaker'));
 });
 test('calendar membership changes cannot resurrect cached fallback counts',async t=>{
   const f=weekCloudFixture(8);t.after(()=>f.close());
@@ -227,6 +238,63 @@ test('startup preparation replaces deployed meta-writing triggers without scanni
 
 const fillAll=async f=>{for(let n=0;n<50&&weekCloudWorkDue(f.store);n++)await fillWeekCloud(f.store,async()=>f.store.assertWriter());assert.equal(weekCloudWorkDue(f.store),false);};
 const inputRevision=f=>f.store.db.prepare('SELECT revision FROM week_cloud_inputs WHERE id=1').get().revision;
+test('a published generation and unrelated roster changes reuse the identical stored cloud',async t=>{
+  const f=weekCloudFixture(51);t.after(()=>f.close());
+  f.index.publish(1);await fillAll(f);
+  const row=()=>f.store.db.prepare('SELECT generation,revision,body FROM week_clouds').get();
+  const before=row(),stamp=f.store.get('weekCloudReady'),projected=f.store.weekCloud(params(f));
+  assert.equal(before.generation,1);
+
+  const {generation}=f.index.beginCycle();
+  f.index.setMembers([{id:'42',firstName:'Unused',lastName:'Name',name:'Fixture Speaker',nameVariants:['F. Speaker'],
+    birthDate:'1970-01-01',photoUrl:'https://example.test/portrait',group:'RENEW',historicalGroup:'PPE',country:'HU'}]);
+  f.index.set('demographicRevision',1);
+  f.index.publish(generation);
+  assert.equal(f.store.indexState().generation,2);
+  assert.deepEqual(f.store.weekCloud({...params(f),demographicRevision:1}),projected);
+  assert.equal(weekCloudWorkDue(f.store),false);
+  const page=f.store.speechPage;
+  try {
+    f.store.speechPage=()=>assert.fail('an unchanged cloud must skip all speech reads');
+    assert.equal(await fillWeekCloud(f.store,async()=>assert.fail('an unchanged cloud must skip the walk')),false);
+  }finally {f.store.speechPage=page;}
+  assert.deepEqual(row(),before);
+  assert.equal(f.store.get('weekCloudReady'),stamp);
+
+  // Regenerate as a control with the same clock, corpus and effective roster.
+  f.store.db.exec('DELETE FROM week_clouds');
+  await fillWeekCloud(f.store,async()=>f.store.assertWriter());
+  assert.equal(row().generation,2);
+  assert.equal(row().revision,before.revision);
+  assert.deepEqual(zstdDecompressSync(row().body),zstdDecompressSync(before.body));
+});
+test('roster membership and every effective name source invalidate and rebuild a week',async t=>{
+  const f=weekCloudFixture(8);t.after(()=>f.close());await fillAll(f);
+  for(const [member,name,currentMep] of [
+    [{id:'42',name:'Corrected Speaker'},'Corrected Speaker',true],
+    [{id:'42',firstName:'Given',lastName:'Surname'},'Given Surname',true],
+    [{id:'42',firstName:'Other',lastName:'Surname'},'Other Surname',true],
+    [{id:'42',firstName:'Other',lastName:'Changed'},'Other Changed',true],
+    [{id:'17',firstName:'Other',lastName:'Changed'},'Fixture Speaker',false],
+    [{id:'42'},'Fixture Speaker',true],
+  ]) {
+    f.index.setMembers([member]);
+    assert.equal(f.store.weekCloud(params(f)),null);
+    assert.equal(weekCloudWorkDue(f.store),true);
+    await fillAll(f);
+    const speaker=f.store.weekCloud(params(f)).speeches[0].people[0];
+    assert.equal(speaker.name,name);
+    assert.equal(speaker.currentMep,currentMep);
+  }
+});
+test('language policy changes queue and rebuild the cloud with current coverage',async t=>{
+  const f=weekCloudFixture(8);t.after(()=>f.close());await fillAll(f);
+  f.store.set('speechLanguages','primary');
+  assert.equal(f.store.weekCloud(params(f)),null);
+  assert.equal(weekCloudWorkDue(f.store),true);
+  await fillAll(f);
+  assert.equal(f.store.weekCloud(params(f)).availability.retention.policy,'primary');
+});
 test('routine text rechecks invalidate only their own week',async t=>{
   const f=weekCloudFixture(8);t.after(()=>f.close());
   const other=roleSpeech(f,'2026-10-07',1,{});await retainRole(f,other);await fillAll(f);
@@ -257,7 +325,7 @@ test('role evidence changes invalidate only weeks within the role history window
 });
 test('readiness checks read the covering index, not stored bodies',async t=>{
   const f=weekCloudFixture(8);t.after(()=>f.close());await fillAll(f);
-  const plan=f.store.db.prepare('EXPLAIN QUERY PLAN SELECT language FROM week_clouds WHERE week=? AND revision=? AND version=? AND generation IS ? AND demographics=? AND inputs=? AND dates=?').all('2026-10-19',1,3,1,0,'[]','[]');
+  const plan=f.store.db.prepare('EXPLAIN QUERY PLAN SELECT language FROM week_clouds INDEXED BY week_cloud_ready WHERE week=? AND revision=? AND version=? AND inputs=? AND dates=?').all('2026-10-19',1,weekCloudProjection.WEEK_CLOUD_VERSION,'[]','[]');
   assert.match(plan.map(row=>row.detail).join(' '),/COVERING INDEX week_cloud_ready/);
 });
 test('a speech write elsewhere keeps the week ready and stamps the current role evidence revision',async t=>{

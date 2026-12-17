@@ -3,7 +3,9 @@ export const UI_LANGUAGES = Object.freeze('bg cs da de el en es et fi fr ga hr h
 const languages = new Set(UI_LANGUAGES);
 const categories = new Set(['zero', 'one', 'two', 'few', 'many', 'other']);
 const own = (object, key) => Object.hasOwn(object, key);
-const namePattern = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const placeholderName = '[A-Za-z_][A-Za-z0-9_]*';
+const namePattern = new RegExp(`^${placeholderName}$`);
+const bracePattern = new RegExp(`{{|}}|{(${placeholderName})}|[{}]`, 'g');
 
 /** Keep regional/Unicode preferences for Intl; unsupported and malformed tags use the fallback. */
 export function normalizeUiLocale(language, fallback = 'en') {
@@ -40,25 +42,55 @@ function tokenize(template) {
   return Object.freeze(tokens);
 }
 
-function compile(message) {
-  if (typeof message === 'string') return Object.freeze({forms: Object.freeze({other: tokenize(message)})});
+function snapshotMessage(message) {
+  if (typeof message === 'string') return message;
   if (!message || typeof message !== 'object' || Array.isArray(message)
       || !namePattern.test(message.plural ?? '') || typeof message.other !== 'string'
       || (message.type !== undefined && !['cardinal', 'ordinal'].includes(message.type))) {
     throw new TypeError('A plural UI message needs a named plural field and an other form');
   }
   const forms = Object.create(null);
+  let names;
   for (const [key, value] of Object.entries(message)) {
     if (key === 'plural' || key === 'type') continue;
     if (!categories.has(key) || typeof value !== 'string') throw new TypeError(`Invalid UI plural form: ${key}`);
-    forms[key] = tokenize(value);
+    names = scanTemplate(value, names);
+    forms[key] = value;
   }
-  return Object.freeze({plural: message.plural, type: message.type ?? 'cardinal', forms: Object.freeze(forms)});
+  return {plural: message.plural, type: message.type ?? 'cardinal', forms, slots: slotSignature(names)};
 }
 
-function signature(message) {
-  return [...new Set(Object.values(message.forms).flatMap(tokens => tokens
-    .filter(token => typeof token !== 'string').map(token => token.name)))].sort().join(',');
+function scanTemplate(template, names) {
+  bracePattern.lastIndex = 0;
+  for (let match; (match = bracePattern.exec(template));) {
+    if (match[1]) (names ??= new Set()).add(match[1]);
+    else if (match[0] === '{') throw new TypeError('Invalid UI message placeholder');
+    else if (match[0] === '}') throw new TypeError('Escape literal UI message braces as {{ or }}');
+  }
+  return names;
+}
+
+const slotSignature = names => names ? [...names].sort().join(',') : '';
+const signature = message => typeof message === 'string' ? slotSignature(scanTemplate(message)) : message.slots;
+
+function compile(message) {
+  if (typeof message === 'string') return {forms: {other: tokenize(message)}};
+  const forms = Object.create(null);
+  for (const [key, template] of Object.entries(message.forms)) forms[key] = tokenize(template);
+  return {plural: message.plural, type: message.type, forms};
+}
+
+function lazyCatalogue(messages) {
+  const compiled = new Map();
+  return {
+    has: id => messages.has(id),
+    get(id) {
+      const message = messages.get(id);
+      if (message === undefined) return undefined;
+      if (!compiled.has(id)) compiled.set(id, compile(message));
+      return compiled.get(id);
+    },
+  };
 }
 
 /**
@@ -70,22 +102,33 @@ export function createUiI18n({source, translations = {}, sourceLocale = 'en'}) {
   const baseLocale = normalizeUiLocale(sourceLocale);
   const baseLanguage = new Intl.Locale(baseLocale).language;
   if (!source || typeof source !== 'object' || Array.isArray(source)) throw new TypeError('UI source catalogue is required');
-  const sources = new Map(Object.entries(source).map(([id, value]) => [id, compile(value)]));
+  // Validate all contracts at construction, including unused forms, without
+  // allocating rendering tokens until a formatter asks for a message.
+  const sourceMessages = new Map();
+  const sourceSignatures = new Map();
+  for (const [id, value] of Object.entries(source)) {
+    const message = snapshotMessage(value);
+    const slots = signature(message);
+    if (slots) sourceSignatures.set(id, slots);
+    sourceMessages.set(id, message);
+  }
+  const sources = lazyCatalogue(sourceMessages);
   const catalogues = new Map();
   for (const [language, catalogue] of Object.entries(translations)) {
     if (!languages.has(language) || language === baseLanguage) throw new TypeError(`Invalid UI translation language: ${language}`);
     if (!catalogue || typeof catalogue !== 'object' || Array.isArray(catalogue)) throw new TypeError(`Invalid UI catalogue: ${language}`);
     const messages = new Map();
     for (const [id, value] of Object.entries(catalogue)) {
-      const original = sources.get(id);
-      if (!original) throw new TypeError(`Unknown UI translation ID: ${id}`);
-      const message = compile(value);
-      if (message.plural !== original.plural || message.type !== original.type || signature(message) !== signature(original)) {
+      const original = sourceMessages.get(id);
+      if (original === undefined) throw new TypeError(`Unknown UI translation ID: ${id}`);
+      const message = snapshotMessage(value);
+      const slots = signature(message);
+      if (message.plural !== original.plural || message.type !== original.type || slots !== (sourceSignatures.get(id) ?? '')) {
         throw new TypeError(`UI translation placeholders or plural contract differ: ${language}/${id}`);
       }
       messages.set(id, message);
     }
-    catalogues.set(language, messages);
+    catalogues.set(language, lazyCatalogue(messages));
   }
 
   function forLocale(language) {
