@@ -73,7 +73,7 @@ export function createInsights(store,options={}) {
   };
   const cached=async(query,catalogue,reader,background=false)=>{
     const cache=query.topic?details:views,key=await viewKey('legislation',query,catalogue);
-    const value=await cache.get(key,()=>reader.query(query,catalogue),{background,persist:()=>agendaCacheRevisionIsDurable(key.at(-1)),...(!query.topic?{freshMs:value=>agendaViewFreshMs(value,clock())}:{})});
+    const value=await cache.get(key,()=>reader.query(query,catalogue),{background,prepareJson:!background,persist:()=>agendaCacheRevisionIsDurable(key.at(-1)),...(!query.topic?{freshMs:value=>agendaViewFreshMs(value,clock())}:{})});
     return {cache,key,value};
   };
   const warmView=async(query,catalogue)=>{
@@ -169,6 +169,6 @@ export function createInsights(store,options={}) {
     const query=insightQuery(searchParams,{kind:view,now:options.clock?.()??Date.now()});
     const catalogue=view==='legislation'&&isLatest(query)?await legislation.catalogue():null;
     if(view==='legislation')return (await cached(query,catalogue,legislation)).value;
-    return views.get(await viewKey(view,query,catalogue),()=>questions.query(query));
+    return views.get(await viewKey(view,query,catalogue),()=>questions.query(query),{prepareJson:true});
   }};
 }

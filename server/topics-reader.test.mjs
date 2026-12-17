@@ -41,3 +41,21 @@ test('cached overviews follow projection readiness and the Brussels date',async 
  store.acquire();store.set('active',3);store.set('previous',2);store.release();
  assert.deepEqual(await read(),{ready:false},'an unreadable projection is not served from the cache');
 });
+
+test('a live worker switches search results when a projection is republished',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'topics-reader-')),store=new ActivityStore(dir,{initializeIndexes:true});
+ t.after(async()=>{store.close();await rm(dir,{recursive:true,force:true});});
+ const publish=title=>{
+  store.acquire();store.set('active',1);
+  writeTopicProjection(store,projectRecordTopics([{id:'E-10-2026-000001',kind:'question',date:'2026-10-07',titles:{en:title},members:['42']}]));
+  store.release();
+ };
+ const read=q=>readTopics(store.filename,'search',new URLSearchParams({q}));
+ publish('Greece');
+ assert.equal((await read('Greece')).results[0].id,'GRC');
+ assert.equal((await read('Grée')).results[0].id,'GRC');
+ publish('Portugal');
+ assert.deepEqual((await read('Greece')).results,[]);
+ assert.equal((await read('Portugal')).results[0].id,'PRT');
+ await assert.rejects(read('x'.repeat(121)),error=>error.status===400&&error.code==='invalid_query');
+});

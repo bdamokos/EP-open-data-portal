@@ -20,8 +20,9 @@ const sparsePoint=point=>Object.fromEntries(Object.entries(point).filter(([key,v
 export const TOPICS_VERSION=26;
 export const topicKinds=['debate','document','question','speech','vote'];
 export const quarter=date=>date.slice(0,4)+'-Q'+Math.ceil(Number(date.slice(5,7))/3);
+const topicDateFormat=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Brussels',year:'numeric',month:'2-digit',day:'2-digit'});
 export function topicPeriods(now=Date.now()){
- const day=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Brussels',year:'numeric',month:'2-digit',day:'2-digit'}).format(now),end=quarter(day),out=[];
+ const day=topicDateFormat.format(now),end=quarter(day),out=[];
  for(let y=2024;y<=Number(day.slice(0,4));y++)for(let q=1;q<=4;q++){const p=y+'-Q'+q;if(p>='2024-Q3'&&p<=end)out.push(p);}return out;
 }
 export function topicTables(db){questionPlaceTables(db);db.exec(`
@@ -137,39 +138,90 @@ function* finishTopicSteps(store,generation,concepts,{questionCountries}={}){
 
 const counts=()=>Object.fromEntries(topicKinds.map(k=>[k,0]));
 const fold=s=>s.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase();
+const SEARCH_CACHE_ENTRIES=12,SEARCH_CACHE_BYTES=4*1024*1024;
+function localizedConcept(c,language){
+ const country=c.role==='place'?countryIdentity(c.key.slice(6)):null;
+ return {key:c.key,role:c.role,...conceptLabel(c,language),uri:c.uri,
+  ...(['keyword','place'].includes(c.role)?{source:c.labelSource||c.source||(c.role==='place'?countryLabelSource:null)}:{}),
+  ...(c.role==='place'?{id:c.key.slice(6),iso3:country?.iso3||null,...(country?.deprecated?{deprecated:true}:{})}:{})};
+}
+
 export class RecordTopics{
+ #searchIndexes=new Map();
+ #searchBytes=0;
+ #searchPublication;
  constructor(store){this.store=store;this.db=store.db;this.concepts=new Map();this.rawConcepts=new Map();this.rankCounts=new Map();}
  get state(){if(this._state===undefined)this._state=readableRecordTopicState(this.store);return this._state;}
- concept(key,language){const cacheKey=key+'|'+language;if(this.concepts.has(cacheKey))return this.concepts.get(cacheKey);const row=this.db.prepare('SELECT body FROM record_topic_concepts WHERE generation=? AND key=?').get(this.state.generation,key);if(!row)return null;const c=JSON.parse(row.body);const result={key:c.key,role:c.role,...conceptLabel(c,language),uri:c.uri,...(['keyword','place'].includes(c.role)?{source:c.labelSource||c.source||(c.role==='place'?countryLabelSource:null)}:{}),...(c.role==='place'?{id:c.key.slice(6),iso3:countryIdentity(c.key.slice(6))?.iso3||null,...(countryIdentity(c.key.slice(6))?.deprecated?{deprecated:true}:{})}:{})};Object.defineProperty(result,'englishFold',{value:fold(conceptLabel(c,'en').label)});if(this.concepts.size>=2000){this.concepts.clear();this.rawConcepts.clear();}this.concepts.set(cacheKey,result);this.rawConcepts.set(c.key,c);return result;}
+ concept(key,language){const cacheKey=key+'|'+language;if(this.concepts.has(cacheKey))return this.concepts.get(cacheKey);const row=this.db.prepare('SELECT body FROM record_topic_concepts WHERE generation=? AND key=?').get(this.state.generation,key);if(!row)return null;const c=JSON.parse(row.body),result=localizedConcept(c,language);if(this.concepts.size>=2000){this.concepts.clear();this.rawConcepts.clear();}this.concepts.set(cacheKey,result);this.rawConcepts.set(c.key,c);return result;}
  record(id,language,{rankKeywords=true}={}){const row=this.db.prepare('SELECT body FROM record_topic_records WHERE generation=? AND id=?').get(this.state.generation,id);if(!row)return {id,kind:null,status:'not-observed',topics:[],keywords:[],places:[]};const r=JSON.parse(row.body),parts={topics:[],keywords:[],places:[]};for(const a of r.assignments){const c=this.concept(a.key,language);if(!c||c.role==='hidden')continue;const v={key:c.key,label:c.label,language:c.language,labelLanguage:c.labelLanguage,...(c.labelSource?{labelSource:c.labelSource}:{})};if(c.role==='place')Object.assign(v,{id:c.id,iso3:c.iso3,...(c.deprecated?{deprecated:true}:{}),basis:a.paths.some(p=>p.basis==='title')?'title':'official'});if(c.role==='place'&&r.kind==='question')v.askers=this.db.prepare('SELECT askers FROM record_topic_question_places WHERE generation=? AND record_id=? AND key=?').get(this.state.generation,r.id,c.key)?.askers||'unknown';parts[c.role==='topic'?'topics':c.role==='keyword'?'keywords':'places'].push(v);}parts.topics.sort((a,b)=>a.key.localeCompare(b.key));
  if(rankKeywords&&parts.keywords.length){const topicKeys=parts.topics.map(k=>k.key),keywordKeys=parts.keywords.map(k=>k.key),signature=JSON.stringify([topicKeys,[...keywordKeys].sort()]);let shared=this.rankCounts.get(signature);if(!shared){shared=new Map();if(topicKeys.length){const rows=this.db.prepare('SELECT k.key,COUNT(DISTINCT k.record_id) n FROM record_topic_memberships k JOIN record_topic_memberships t ON t.generation=k.generation AND t.record_id=k.record_id WHERE k.generation=? AND k.kind IN (\'debate\',\'document\',\'question\',\'speech\',\'vote\') AND k.key IN ('+keywordKeys.map(()=>'?').join(',')+') AND t.key IN ('+topicKeys.map(()=>'?').join(',')+') GROUP BY k.key').all(this.state.generation,...keywordKeys,...topicKeys);shared=new Map(rows.map(r=>[r.key,r.n]));}if(this.rankCounts.size>=50)this.rankCounts.clear();this.rankCounts.set(signature,shared);}
  parts.keywords=orderRecordKeywords(parts.keywords,{title:r.titles?.[languagePreference(Object.keys(r.titles||{}),language)[0]]||'',concepts:new Map(keywordKeys.map(key=>[key,this.rawConcepts.get(key)])),counts:shared});}
  return {id:r.id,kind:r.kind,status:r.status,...parts};}
- search(params,generation,language,askers){
-  const text=params.get('q')||'';
-  if(text.length>120)throw new HttpError(400,'invalid_query','Use a shorter search.');
-  const q=fold(text),filtered=askers!=='all';
-  const table=filtered?'record_topic_filtered_totals':'record_topic_totals';
-  const args=[generation,...(filtered?[askers]:[]),JSON.stringify(topicPeriods()),...(q?[]:[generation])];
+ #searchIndex(generation,language,askers,periods,topicsOnly){
+  const key=JSON.stringify([language,askers]),topicKey=JSON.stringify([language,askers,'topic']);
+  const hitKey=this.#searchIndexes.has(key)?key:topicsOnly?topicKey:key;
+  const hit=this.#searchIndexes.get(hitKey);
+  if(hit){
+   this.#searchIndexes.delete(hitKey);
+   this.#searchIndexes.set(hitKey,hit);
+   return hit.items;
+  }
+  const filtered=askers!=='all',table=filtered?'record_topic_filtered_totals':'record_topic_totals';
+  const args=[generation,...(filtered?[askers]:[]),periods,...(topicsOnly?[generation]:[])];
   const totals=new Map();
   for(const row of this.db.prepare(`SELECT key,kind,SUM(n) n FROM ${table}
     WHERE generation=?${filtered?' AND askers=?':''} AND period IN (SELECT value FROM json_each(?))
-    ${q?'':"AND key IN (SELECT key FROM record_topic_concepts WHERE generation=? AND role='topic')"}
+    ${topicsOnly?"AND key IN (SELECT key FROM record_topic_concepts WHERE generation=? AND role='topic')":''}
     GROUP BY key,kind`).iterate(...args)){
    let item=totals.get(row.key);
    if(!item){item={key:row.key,total:0,counts:counts()};totals.set(row.key,item);}
    item.total+=row.n;item.counts[row.kind]+=row.n;
   }
+
+  const items=[];
+  for(const row of this.db.prepare(`SELECT key,body FROM record_topic_concepts WHERE generation=? AND role ${topicsOnly?"='topic'":"IN ('topic','keyword','place')"}`).iterate(generation)){
+   const sum=totals.get(row.key);
+   if(!sum)continue;
+   const concept=JSON.parse(row.body);
+   const {role,label,labelLanguage,labelSource,id,iso3,deprecated}=localizedConcept(concept,language);
+   const result={key:row.key,role,label,labelLanguage,...(labelSource?{labelSource}:{}),...(id?{id,iso3,...(deprecated?{deprecated:true}:{})}:{}),total:sum.total,counts:sum.counts};
+   const labelFold=fold(label);
+   items.push({result,labelFold,englishFold:labelLanguage==='en'?labelFold:fold(conceptLabel(concept,'en').label)});
+  }
+  items.sort((a,b)=>b.result.total-a.result.total||a.result.key.localeCompare(b.result.key));
+
+  // Also bound large catalogues. Charge serialized bytes and per-item object overhead.
+  const bytes=Buffer.byteLength(JSON.stringify(items))+items.length*192;
+  if(bytes<=SEARCH_CACHE_BYTES){
+   const narrow=this.#searchIndexes.get(topicKey);
+   if(narrow){this.#searchIndexes.delete(topicKey);this.#searchBytes-=narrow.bytes;}
+   this.#searchIndexes.set(topicsOnly?topicKey:key,{items,bytes});
+   this.#searchBytes+=bytes;
+   while(this.#searchIndexes.size>SEARCH_CACHE_ENTRIES||this.#searchBytes>SEARCH_CACHE_BYTES){
+    const oldest=this.#searchIndexes.keys().next().value;
+    this.#searchBytes-=this.#searchIndexes.get(oldest).bytes;
+    this.#searchIndexes.delete(oldest);
+   }
+  }
+  return items;
+ }
+ search(params,generation,language,askers){
+  const text=params.get('q')||'';
+  if(text.length>120)throw new HttpError(400,'invalid_query','Use a shorter search.');
+  const q=fold(text),periods=JSON.stringify(topicPeriods());
+  const publication=JSON.stringify([this.state,periods]);
+  if(publication!==this.#searchPublication){
+   this.#searchIndexes.clear();this.#searchBytes=0;this.#searchPublication=publication;
+  }
   const limits={topic:0,keyword:0,place:0},results=[];
-  for(const {key,total,counts} of [...totals.values()].sort((a,b)=>b.total-a.total||a.key.localeCompare(b.key))){
-   if(!q&&limits.topic===8)break;
-   const c=this.concept(key,language);
-   if(!c||!Object.hasOwn(limits,c.role)||limits[c.role]>=8)continue;
-   const matches=q?fold(c.label).includes(q)||c.englishFold.includes(q):c.role==='topic';
-   if(!matches)continue;
-   limits[c.role]++;
-   const {role,label,labelLanguage,labelSource,id,iso3,deprecated}=c;
-   results.push({key,role,label,labelLanguage,...(labelSource?{labelSource}:{}),...(id?{id,iso3,...(deprecated?{deprecated:true}:{})}:{}),total,counts});
+  for(const {result,labelFold,englishFold} of this.#searchIndex(generation,language,askers,periods,!q)){
+   const {role}=result;
+   if(limits[role]>=8)continue;
+   if(q?!(labelFold.includes(q)||englishFold.includes(q)):role!=='topic')continue;
+   limits[role]++;
+   // The index owns its counts and any structured label provenance.
+   results.push(structuredClone(result));
+   if(q?results.length===24:results.length===8)break;
   }
   return {ready:true,results};
  }
@@ -185,6 +237,7 @@ export class RecordTopics{
  if(view==='detail'&&(!validTopicKey(key)||key.startsWith('subject-matter:')||kind&&!topicKinds.includes(kind)||!Number.isSafeInteger(offset)||offset<0||keyword&&(!validTopicKey(keyword)||!/^eurovoc:/.test(keyword))||place&&(!validTopicKey(place)||!/^place:/.test(place))))throw new HttpError(400,'invalid_query','Choose a topic.');
  for(const d of [from,to])if(d&&(!/^\d{4}-\d{2}-\d{2}$/.test(d)||!Number.isFinite(Date.parse(d))||new Date(d).toISOString().slice(0,10)!==d))throw new HttpError(400,'invalid_query','Choose a date.');
  if(from&&to&&from>to)throw new HttpError(400,'invalid_query','Choose a date range.');
+ if(view==='search'&&!generation){this.#searchIndexes.clear();this.#searchBytes=0;this.#searchPublication=undefined;}
  if(!generation||askers==='not-home'&&view!=='detail'&&!this.state.askerSubsets?.includes('not-home'))return {ready:false};
  if(view==='records')return {ready:true,records:[...new Set(ids)].map(id=>this.record(id,language))};
  if(view==='search')return this.search(params,generation,language,askers);
