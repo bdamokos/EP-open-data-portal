@@ -4,9 +4,11 @@ import { config } from "./config.mjs";
 import {
   MIN_COMPRESS_BYTES,
   compressDynamic,
+  decompressBody,
   encodingEtag,
   matchesIfNoneMatch,
   negotiateEncoding,
+  zstdSupported,
 } from "./http-compression.mjs";
 
 export class HttpError extends Error {
@@ -67,15 +69,59 @@ export function assertSameOrigin(request) {
   }
 }
 
+const jsonRepresentations = new WeakMap();
+
+// The caller owns an immutable payload and accounts for any retained buffers.
+export class JsonRepresentation {
+  constructor(reserve) {
+    this.reserve = reserve;
+    this.compressed = new Map();
+    this.pending = new Map();
+  }
+
+  attach(payload) {
+    jsonRepresentations.set(payload, new WeakRef(this));
+    return payload;
+  }
+
+  identity() {
+    const first = this.compressed.entries().next().value;
+    if (first) return decompressBody(first[1], first[0], { maxBytes: this.length });
+  }
+
+  encode(encoding, body, length) {
+    const cached = this.compressed.get(encoding);
+    if (cached) return Promise.resolve(cached);
+    const pending = this.pending.get(encoding);
+    if (pending) return pending;
+    const work = compressDynamic(body(), encoding).then(compressed => {
+      if (compressed && compressed.byteLength < length && this.reserve(compressed.byteLength)) {
+        this.compressed.set(encoding, compressed);
+      }
+      return compressed;
+    }).finally(() => this.pending.delete(encoding));
+    this.pending.set(encoding, work);
+    return work;
+  }
+}
+
 export function sendJson(request, response, status, payload, options = {}) {
   if(response.destroyed||response.writableEnded)return;
-  const body = Buffer.from(`${JSON.stringify(payload)}\n`, "utf8");
-  if (body.byteLength > (options.responseLimitBytes ?? config.jsonResponseLimitBytes)) {
+  const representation = jsonRepresentations.get(payload)?.deref();
+  let body;
+  const identity = () => body ??= representation?.identity()
+    ?? Buffer.from(`${JSON.stringify(payload)}\n`, "utf8");
+  const length = representation?.length ?? identity().byteLength;
+  if (length > (options.responseLimitBytes ?? config.jsonResponseLimitBytes)) {
     throw new HttpError(500, "response_too_large", "The generated response is too large");
   }
 
-  const baseEtag = `"${createHash("sha256").update(body).digest("base64url")}"`;
-  const encoding = body.byteLength >= MIN_COMPRESS_BYTES
+  const baseEtag = representation?.etag ?? `"${createHash("sha256").update(identity()).digest("base64url")}"`;
+  if (representation && representation.etag === undefined) {
+    representation.length = length;
+    representation.etag = baseEtag;
+  }
+  const encoding = length >= MIN_COMPRESS_BYTES
     ? negotiateEncoding(request.headers?.["accept-encoding"])
     : null;
   const ifNoneMatch = request.headers?.["if-none-match"];
@@ -90,7 +136,7 @@ export function sendJson(request, response, status, payload, options = {}) {
   response.setHeader("Vary", "Origin, Accept-Encoding");
   if(Number.isFinite(response.explorerStartedAt))response.setHeader('Server-Timing',`app;dur=${Math.max(0,performance.now()-response.explorerStartedAt).toFixed(1)}`);
 
-  const finish = (wireBody, wireEncoding, etag) => {
+  const finish = (wireBody, wireEncoding, etag, wireLength = wireBody?.byteLength) => {
     if (response.destroyed || response.writableEnded) return;
     response.setHeader("ETag", etag);
     if (conditional && matchesIfNoneMatch(ifNoneMatch, etag)) {
@@ -103,7 +149,7 @@ export function sendJson(request, response, status, payload, options = {}) {
     if (wireEncoding) {
       response.setHeader("Content-Encoding", wireEncoding);
     }
-    response.setHeader("Content-Length", wireBody.byteLength);
+    response.setHeader("Content-Length", wireLength);
     if (request.method === "HEAD") {
       response.end();
     } else {
@@ -111,31 +157,40 @@ export function sendJson(request, response, status, payload, options = {}) {
     }
   };
 
+  const finishIdentity = () => {
+    const skipBody = request.method === "HEAD" || (conditional && matchesIfNoneMatch(ifNoneMatch, baseEtag));
+    finish(skipBody ? null : identity(), null, baseEtag, length);
+  };
+
   if (!encoding) {
-    finish(body, null, baseEtag);
+    finishIdentity();
+    // Keep an encoded copy for subsequent identity responses without retaining
+    // both the parsed response and a second full-size copy.
+    if (body && representation && !representation.warmedIdentity && length >= MIN_COMPRESS_BYTES
+        && response.statusCode !== 304 && request.method !== "HEAD"
+        && !representation.compressed.size && !representation.pending.size) {
+      representation.warmedIdentity = true;
+      void representation.encode(zstdSupported ? "zstd" : "gzip", identity, length)
+        .then(compressed => { if (!compressed || !representation.compressed.size) representation.warmedIdentity = false; })
+        .catch(() => { representation.warmedIdentity = false; });
+    }
     return;
   }
 
   const candidateEtag = encodingEtag(baseEtag, encoding);
   if (conditional && matchesIfNoneMatch(ifNoneMatch, candidateEtag)) {
-    response.setHeader("ETag", candidateEtag);
-    response.statusCode = 304;
-    response.removeHeader("Content-Type");
-    response.removeHeader("Content-Length");
-    response.end();
+    finish(null, null, candidateEtag);
     return;
   }
 
-  // Compression runs on the threadpool. Callers do not await the result, so the
-  // returned promise never rejects: a failed compression falls back to identity.
-  return compressDynamic(body, encoding).then(
-    (compressed) => compressed && compressed.byteLength < body.byteLength
-      ? [compressed, encoding, candidateEtag]
-      : [body, null, baseEtag],
-    () => [body, null, baseEtag],
-  ).then((args) => {
+  // Compression runs on the threadpool. A failed compression falls back to identity.
+  const compression = representation
+    ? representation.encode(encoding, identity, length)
+    : compressDynamic(identity(), encoding);
+  return compression.catch(() => null).then(compressed => {
     try {
-      finish(...args);
+      if (compressed && compressed.byteLength < length) finish(compressed, encoding, candidateEtag);
+      else finishIdentity();
     } catch {
       response.destroy();
     }

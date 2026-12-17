@@ -18,7 +18,7 @@ test('roles and exact inheritance keep written questions unclassified with title
 test('ambiguous speech parents withhold all inherited annotations',()=>{const ns=nodes();ns.find(n=>n.id===speech).parentIds=[event,'MTG-PL-2026-10-07-PVCRE-ITM-13'];const r=projectRecordTopics(ns,options()).records.find(r=>r.id===speech);assert.equal(r.status,'ambiguous');assert.deepEqual(r.assignments,[]);});
 test('quarters use Brussels calendar date and include partial term boundaries',()=>{assert.equal(quarter('2024-07-16'),'2024-Q3');assert.deepEqual(topicPeriods(Date.parse('2024-09-30T22:30:00Z')),['2024-Q3','2024-Q4']);});
 test('overview uses sparse period objects, localized search and grouped detail',t=>{const store=fixture(t);writeTopicProjection(store,projectRecordTopics(nodes(),options()));const service=new RecordTopics(store),run=(view,query)=>service.query(new URLSearchParams(query),view);const overview=run('overview','');assert.equal(overview.items.length,1);assert.equal(overview.items[0].total,3);assert.equal(overview.items[0].series[0].period,'2026-Q4');assert.equal(run('search','q=fraude&lang=fr').results[0].role,'topic');assert.equal(run('search','q=corruption').results[0].total,3);const detail=run('detail','key=oeil:7.30.30.06');assert.equal(detail.total,3);assert.equal(detail.groups.length,1);assert.equal(detail.groups[0].speechCount,1);assert.equal(detail.groups[0].items.length,2);assert.equal(detail.facets.topics[0].n,3);assert.equal(run('detail','key=oeil:7.30.30.06&kind=speech').groups[0].speechCount,1);assert.equal(run('detail','key=oeil:7.30.30.06&to=2025-01-01').total,0);});
-test('search reads only matching totals and labels, preserving overview counts and published generations',t=>{
+test('search indexes preserve folded matching, role limits, counts and published generations',t=>{
  const store=fixture(t),projection=projectRecordTopics(nodes(),options());
  const keywords=Array.from({length:10},(_,i)=>({key:'eurovoc:'+(1000+i),role:'keyword',labels:{en:'Café policy',...(i===0?{fr:'Politique publique'}:{})}}));
  const assigned=projection.records.find(record=>record.id===doc);
@@ -33,16 +33,63 @@ test('search reads only matching totals and labels, preserving overview counts a
   assert.doesNotMatch(sql,/record_topic_(group_summary|filtered_groups|question_places|records)/);
   return prepare(sql);
  });
- const concept=t.mock.method(reader,'concept');
+ const totalsReads=()=>searchReads.mock.calls.filter(({arguments:[sql]})=>sql.includes('SUM(n)')).length;
  for(const [i,askers] of filters.entries())assert.deepEqual(read('search',{askers,lang:'fr'}).results,expected[i]);
- assert(concept.mock.calls.every(({arguments:[key]})=>key.startsWith('oeil:')));
- const matching=read('search',{q:'CAFE',lang:'fr',askers:'not-home'}).results;
+ assert.equal(totalsReads(),4);
+ const instance={lang:'fr',askers:'not-home'},matching=read('search',{...instance,q:'CAFE'}).results;
  assert.deepEqual(matching.map(item=>[item.key,item.labelLanguage,item.total,item.counts.document]),keywords.slice(0,8).map(({key},i)=>[key,i===0?'fr':'en',1,1]));
  assert.equal(matching[0].label,'Politique publique');
+ matching[0].label='changed';
+ matching[0].counts.document=99;
+ assert.deepEqual(read('search',{...instance,q:'PUBLIQUE'}).results,[{...matching[0],label:'Politique publique',counts:{...matching[0].counts,document:1}}]);
+ assert.deepEqual(read('search',instance).results,expected[3]);
+ assert.equal(totalsReads(),5,'changed queries and clearing the search reuse the full index');
+
  searchReads.mock.restore();
+ const publication=store.get('recordTopicProjection');
+ store.set('recordTopicProjection',null);
+ assert.deepEqual(read('search',instance),{ready:false});
+ store.set('recordTopicProjection',publication);
+ assert.equal(read('search',{...instance,q:'café'}).results.length,8);
+
+ // A replacement may publish a new data generation under the same source generation.
  writeTopicProjection(store,{records:[],concepts:[]},2);
+ store.set('recordTopicProjection',{...publication,dataGeneration:2});
+ assert.deepEqual(read('search',{...instance,q:'café'}),{ready:true,results:[]});
  store.set('active',2);
- assert.deepEqual(read('search',{q:'café'}),{ready:true,results:[]});
+ store.set('recordTopicProjection',{...publication,generation:2});
+ assert.deepEqual(read('search',{...instance,q:'café'}),{ready:true,results:[]});
+});
+
+test('search uses least-recently-used eviction across language and asker entries',t=>{
+ const store=fixture(t);writeTopicProjection(store,projectRecordTopics(nodes(),options()));
+ const reader=new RecordTopics(store),prepare=t.mock.method(store.db,'prepare');
+ const read=(lang,q='Géorgie')=>reader.query(new URLSearchParams({lang,q}),'search');
+ const totalsReads=()=>prepare.mock.calls.filter(({arguments:[sql]})=>sql.includes('SUM(n)')).length;
+ for(const lang of ['en','fr','de','it','hu','ro','da','es','et','fi','el','cs'])read(lang);
+ assert.equal(totalsReads(),12);
+ read('en','Georgia');
+ read('bg');
+ read('en');
+ assert.equal(totalsReads(),13);
+ read('fr');
+ assert.equal(totalsReads(),14,'the oldest unvisited entry was evicted');
+});
+
+test('large folded topic indexes evict entries before reaching the entry limit',t=>{
+ const store=fixture(t),key='eurovoc:100',label='policy '.repeat(60_000);
+ writeTopicProjection(store,{
+  concepts:[{key,role:'keyword',labels:{en:label}}],
+  records:[{id:doc,kind:'document',date:'2026-10-07',titles:{en:'Policy'},assignments:[{key,role:'keyword',paths:[]}]}],
+ });
+ const reader=new RecordTopics(store),prepare=t.mock.method(store.db,'prepare');
+ const read=lang=>reader.query(new URLSearchParams({lang,q:'unmatched'}),'search');
+ const totalsReads=()=>prepare.mock.calls.filter(({arguments:[sql]})=>sql.includes('SUM(n)')).length;
+ for(const lang of ['en','fr','de','it'])assert.deepEqual(read(lang).results,[]);
+ read('it');
+ assert.equal(totalsReads(),4);
+ read('en');
+ assert.equal(totalsReads(),5,'four indexes exceed the 4 MiB limit');
 });
 
 test('detail facets seek each selected record and preserve date, keyword, place and asker filters',t=>{

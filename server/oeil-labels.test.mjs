@@ -81,10 +81,21 @@ test('English search folds survive the concept cache limit without extra row rea
  writeTopicProjection(store,{concepts:[],records:[]});
  const put=store.db.prepare('INSERT INTO record_topic_concepts VALUES (?,?,?,?)'),total=store.db.prepare('INSERT INTO record_topic_totals VALUES (?,?,?,?,?)');
  store.transaction(()=>{for(let i=0;i<2005;i++){const key='oeil:9.99.'+i;put.run(1,key,'topic',JSON.stringify({key,role:'topic',labels:{en:i===0?'English needle':'English '+i,fr:'Français '+i},labelSource:{url:'https://example.test/source'}}));total.run(1,key,'2026-Q1','question',1);}});
- let reads=0;const prepare=store.db.prepare.bind(store.db);t.mock.method(store.db,'prepare',sql=>{const statement=prepare(sql);return sql==='SELECT body FROM record_topic_concepts WHERE generation=? AND key=?'?{get(...args){reads++;return statement.get(...args);}}:statement;});
- const result=new RecordTopics(store).query(new URLSearchParams('lang=fr&q=needle'),'search');
- assert.equal(reads,2005);assert.equal(result.results[0].key,'oeil:9.99.0');assert.equal(result.results[0].label,'Français 0');
+ let perKeyReads=0,conceptScans=0,totalScans=0;const prepare=store.db.prepare.bind(store.db);
+ t.mock.method(store.db,'prepare',sql=>{
+  const statement=prepare(sql);
+  if(sql==='SELECT body FROM record_topic_concepts WHERE generation=? AND key=?')return {get(...args){perKeyReads++;return statement.get(...args);}};
+  if(sql.startsWith('SELECT key,body FROM record_topic_concepts WHERE generation=?'))return {iterate(...args){conceptScans++;return statement.iterate(...args);},all(...args){conceptScans++;return statement.all(...args);}};
+  if(sql.includes('FROM record_topic_totals'))return {iterate(...args){totalScans++;return statement.iterate(...args);},all(...args){totalScans++;return statement.all(...args);}};
+  return statement;
+ });
+ const reader=new RecordTopics(store);
+ const result=reader.query(new URLSearchParams('lang=fr&q=needle'),'search');
+ assert.equal(perKeyReads,0);assert.equal(conceptScans,1);assert.equal(totalScans,1);
+ assert.equal(result.results[0].key,'oeil:9.99.0');assert.equal(result.results[0].label,'Français 0');
  const json=JSON.stringify(result);assert(!json.includes('englishFold'));assert(!json.includes('source'));assert(!json.includes('example.test'));
+ const repeat=reader.query(new URLSearchParams('lang=fr&q=needle'),'search');
+ assert.equal(conceptScans,1);assert.equal(totalScans,1);assert.deepEqual(repeat,result);
 });
 
 test('official and projected topic, keyword and place labels omit repeated source payloads',()=>{
