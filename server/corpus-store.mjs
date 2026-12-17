@@ -66,6 +66,9 @@ function interventionHeaders(fragments) {
   }
   return headers;
 }
+// The direct join reads one wide text record per match; the covering-index scan
+// costs the same for any query. Above this many matches the scan is cheaper.
+export const CORPUS_BROAD_MATCHES=2000;
 export const CORPUS_LIMITS=Object.freeze({searchLimit:50,searchOffset:1000,queryLength:200,queryTerms:12,sourceIds:1000,requestBytes:128*1024,highlightBytes:512*1024,highlightRanges:10000});
 
 function matchRanges(marked,limit) {
@@ -93,7 +96,7 @@ export function corpusQuery(input) {
 export class CorpusStore {
   constructor(directory,{indexFile=null,clock=Date.now,readOnly=false,initializeIndexes=false}={}) {
     if(!readOnly)mkdirSync(directory,{recursive:true});
-    this.clock=clock;this.owner=randomUUID();this.readOnly=readOnly;
+    this.clock=clock;this.owner=randomUUID();this.readOnly=readOnly;this.broadMatches=CORPUS_BROAD_MATCHES;
     this.filename=path.join(directory,'corpus-v1.sqlite');
     this.initializeIndexes=!readOnly&&(initializeIndexes||!existsSync(this.filename));
     this.db=observeSqlite(new DatabaseSync(this.filename,{readOnly}),'corpus');
@@ -881,6 +884,10 @@ export class CorpusStore {
       dataSource:'European Parliament Open Data API v2 (speech XML fragments; official question and answer DOCX distributions)',attribution:'European Parliament, CC BY 4.0'};
   }
 
+  // Counts from the FTS index alone and stops just past the threshold.
+  broadMatch(match) {
+    return this.db.prepare('SELECT COUNT(*) AS n FROM (SELECT 1 FROM texts_fts WHERE texts_fts MATCH ? LIMIT ?)').get(match,this.broadMatches+1).n>this.broadMatches;
+  }
   // Full-text search with optional joins to the attached activity index.
   search(params){return this.snapshot(()=>this.searchSnapshot(params));}
   searchSnapshot({query,kind=null,kinds=null,language=null,uiLanguage='en',member=null,country=null,addressee=null,countryMemberIds=null,countryMetadataIds=null,from=null,to=null,limit=20,offset=0,group='document',dateBasis=group==='question'?'question':'document',sort='relevance',sourceIds=null}) {
@@ -925,8 +932,11 @@ export class CorpusStore {
     // Resolve the language from its covering index before matching rowids to
     // wide text records. Keep FTS ahead of this materialized lookup: reversing
     // those loops would restart MATCH for every text in the chosen language.
-    const textScope=language?'filtered_text AS MATERIALIZED (SELECT id,document_id,language FROM texts WHERE language=?),':'';
-    const sql=`FROM texts_fts ${language?'CROSS JOIN filtered_text':'JOIN texts'} t ON t.id=texts_fts.rowid JOIN documents d ON d.id=t.document_id LEFT JOIN documents q ON d.kind='answer' AND q.source_id=d.parent_id AND q.kind='question' WHERE ${where.join(' AND ')}`;
+    // Broad searches in every language take the same route, because reading a
+    // wide record for each match exceeds the request deadline.
+    const materialized=Boolean(language)||this.broadMatch(match);
+    const textScope=materialized?`filtered_text AS MATERIALIZED (SELECT id,document_id,language FROM texts${language?' WHERE language=?':''}),`:'';
+    const sql=`FROM texts_fts ${materialized?'CROSS JOIN filtered_text':'JOIN texts'} t ON t.id=texts_fts.rowid JOIN documents d ON d.id=t.document_id LEFT JOIN documents q ON d.kind='answer' AND q.source_id=d.parent_id AND q.kind='question' WHERE ${where.join(' AND ')}`;
     const order=sort==='newest'?'date DESC,score,group_id':'score,date DESC,group_id';
     const pageOrder=sort==='newest'?'page.date DESC,page.score,page.group_id':'page.score,page.date DESC,page.group_id';
     // Count and select groups from one FTS traversal instead of repeating the

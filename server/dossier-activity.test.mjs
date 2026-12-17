@@ -412,3 +412,29 @@ test('an invalid declared debate is a concrete source gap',async t=>{
   const response=await x.service.query(x.q('speeches'));
   assert.equal(response.coverage.status,'partial');assert.match(response.coverage.gaps.join(' '),/invalid identifier/);
 });
+test('saved speeches are read by their exact IDs, not by scanning the dated index',async t=>{
+  const x=setup(t),ids=Array.from({length:150},(_,i)=>SPEECH.slice(0,-3)+String(800-i));
+  const put=x.store.db.prepare('INSERT INTO items(generation,source_key,source_id,mep,category,date,body) VALUES (?,?,?,?,?,?,?)');
+  const row=JSON.stringify({recordKind:'speech',speechKind:'PLENARY_DEBATE_SPEECH'});
+  for(const [i,id] of ids.entries())for(const mep of [OTHER,MEMBER])put.run(x.generation,'/speeches/'+id,id,mep,'plenary-contributions',['2026-09-15','2026-09-14',null][i%3],row);
+  x.records.get('/events/'+DEBATE).payload.data[0].consists_of=ids.map(uri);
+  assert(x.store.db.prepare("SELECT 1 FROM sqlite_master WHERE name='document_body_discovery'").get(),'the competing index exists');
+  const prepare=x.store.db.prepare.bind(x.store.db),reads=[];
+  t.mock.method(x.store.db,'prepare',sql=>{
+    const statement=prepare(sql);
+    if(!sql.startsWith('SELECT body,source_key FROM items'))return statement;
+    return {all:(...params)=>{const rows=statement.all(...params);reads.push({sql,params,rows});return rows;}};
+  });
+  // The rows carry no provenance, so only the query itself is under test.
+  for(const read of [x.q('speeches'),x.q('roles','')])await x.service.query(read).catch(()=>{});
+  assert.equal(reads.length,2);
+  for(const {sql,params,rows} of reads) {
+    const plan=statement=>prepare('EXPLAIN QUERY PLAN '+statement).all(...params).map(row=>row.detail).join('\n');
+    assert.match(plan(sql),/SEARCH items USING (?:INDEX \S+|PRIMARY KEY) \(generation=\? AND source_id=\?/);
+    assert.doesNotMatch(plan(sql),/document_body_discovery/);
+    const expected=prepare(sql.replace('SELECT body,source_key','SELECT source_key,date,source_id,mep').replace('+date','date')).all(...params);
+    assert(rows.length>0);assert.deepEqual(rows.map(row=>row.source_key),expected.map(row=>row.source_key));
+    const order=row=>[row.date||'',row.source_id,row.mep].join(' ');
+    assert.deepEqual(expected.map(order),expected.map(order).sort(),'dates, then IDs, then people; undated records first');
+  }
+});

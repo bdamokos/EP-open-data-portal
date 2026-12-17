@@ -78,17 +78,18 @@ export class SittingSnapshotReader {
   // latest refresh failed, for readers of final records such as past votes.
   // partial: with lastGood, also a body that never became complete (its voting records may be).
   // decodedBudget: share the remaining uncompressed JSON bytes across reads.
-  read(kind,version,id,{retained=false,lastGood=false,partial=false,decodedBudget}={}){
+  read(kind,version,id,{retained=false,lastGood=false,partial=false,decodedBudget,onStamp}={}){
     const maxOutputLength=Math.min(SNAPSHOT_MAX_BYTES,decodedBudget?.remainingBytes??SNAPSHOT_MAX_BYTES);
     try {
       // Filter on metadata before reading or decompressing any payload.
-      const row=this.connection()?.prepare(`SELECT body FROM sitting_snapshots WHERE kind=? AND version=? AND id=?${lastGood&&partial?'':' AND complete=1'}${lastGood?'':' AND error IS NULL AND next_check>?'}`).get(...[kind,version,id,...lastGood?[]:[retained?0:this.clock()]]);
+      const row=this.connection()?.prepare(`SELECT body${onStamp?",checked_at||':'||length(body)||':'||hex(substr(body,-8)) AS stamp":''} FROM sitting_snapshots WHERE kind=? AND version=? AND id=?${lastGood&&partial?'':' AND complete=1'}${lastGood?'':' AND error IS NULL AND next_check>?'}`).get(...[kind,version,id,...lastGood?[]:[retained?0:this.clock()]]);
       if(!row?.body)return null;
-      if(!decodedBudget)return decode(row.body);
+      if(!decodedBudget){const value=decode(row.body);onStamp?.(row.stamp);return value;}
       if(maxOutputLength===0)throw new SnapshotDecodeBudgetError();
       const json=gunzipSync(row.body,{maxOutputLength});
       const value=JSON.parse(json.toString('utf8'));
       decodedBudget.remainingBytes-=json.length;
+      onStamp?.(row.stamp);
       return value;
     }catch(error){
       if(error instanceof SnapshotDecodeBudgetError)throw error;
