@@ -35,4 +35,5 @@ export const slow = [
   {file: 'server/docx-fidelity.test.mjs', reason: 'Spawns Node to check retained DOCX fidelity.'},
   {file: 'server/test-runner.test.mjs', reason: 'Spawns Node to verify runner profiles, preload inheritance and capability failures.'},
   {file: 'server/profile-affiliation.test.mjs', reason: 'Spawns Node to check isolated profile and roster affiliation reads.'},
+  {file: 'server/member-vote-record-reader.test.mjs', reason: 'Spawns Node to check that an idle voting-record worker lets the process exit.'},
 ];
