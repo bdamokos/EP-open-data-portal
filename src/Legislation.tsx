@@ -40,8 +40,21 @@ import type {DirectoryMember} from './explorerTypes';
 import {brusselsDate,speechAvailability} from './plenaryAvailability.mjs';
 import {useData} from './data';
 import {defaultAgendaWeek,validateVotePeriods,type VotePeriodsResponse} from './plenaryPeriods.mjs';
-const DossierPage=lazy(()=>import('./DossierPage').then(module=>({default:module.DossierPage})));
+const loadDossierPage=()=>import('./DossierPage');
+const DossierPage=lazy(()=>loadDossierPage().then(module=>({default:module.DossierPage})));
 const Topics=lazy(()=>import('./Topics').then(module=>({default:module.Topics})));
+// Pointing at or focusing a dossier link fetches the dossier page's code before the click.
+function useDossierPagePreload() {
+  useEffect(()=>{
+    const stop=()=>{document.removeEventListener('pointerover',preload);document.removeEventListener('focusin',preload);};
+    function preload(event:Event) {
+      if(!(event.target instanceof Element)||!event.target.closest('a[href*="pl-mode=dossier"]'))return;
+      stop();loadDossierPage().catch(()=>{}); // Opening the dossier reports a failed load.
+    }
+    document.addEventListener('pointerover',preload);document.addEventListener('focusin',preload);
+    return stop;
+  },[]);
+}
 function usePlenaryDate() {
   const [today,setToday]=useState(brusselsDate);
   useEffect(()=>{const timer=setInterval(()=>setToday(brusselsDate()),60_000);return()=>clearInterval(timer);},[]);
@@ -132,6 +145,7 @@ export function Legislation(props:InsightProps&{members?:DirectoryMember[]}) {
   else if(selectedViewPeriod.startsWith('sitting:'))params.set('sitting',selectedViewPeriod.slice(8));
   else if(selectedViewPeriod.startsWith('week:'))params.set('week',selectedViewPeriod.slice(5));
   else if(sitting)params.set('sitting',sitting);
+  useDossierPagePreload();
   // The agenda opens on the week page, which reads the same route itself.
   const agendaWeekPage=agendaOpensWeekPage({mode,topic,sitting,agendaPeriod});
   const base=useInsightData<LegislationResponse|LegislationNavigationResponse>(['agenda','cloud','participation'].includes(mode)&&!agendaWeekPage ? ((calendarPending?null:'insights/legislation?'+params)) : null,sameAgendaRoute),navigation=base.data,data=navigation?.sitting ? (navigation as LegislationResponse) : null;

@@ -97,8 +97,10 @@ function lazyCatalogue(messages) {
  * Snapshot injected catalogues once. No bundled translations, mutable global locale,
  * HTML interpretation or implicit lookup of arbitrary source text.
  * Missing translations fall back as a whole message; unknown IDs return unchanged.
+ * With partialSource, translations may arrive before their source message, which
+ * extend() adds later; the build has then already compared the full catalogues.
  */
-export function createUiI18n({source, translations = {}, sourceLocale = 'en'}) {
+export function createUiI18n({source, translations = {}, sourceLocale = 'en', partialSource = false}) {
   const baseLocale = normalizeUiLocale(sourceLocale);
   const baseLanguage = new Intl.Locale(baseLocale).language;
   if (!source || typeof source !== 'object' || Array.isArray(source)) throw new TypeError('UI source catalogue is required');
@@ -106,12 +108,16 @@ export function createUiI18n({source, translations = {}, sourceLocale = 'en'}) {
   // allocating rendering tokens until a formatter asks for a message.
   const sourceMessages = new Map();
   const sourceSignatures = new Map();
-  for (const [id, value] of Object.entries(source)) {
-    const message = snapshotMessage(value);
-    const slots = signature(message);
-    if (slots) sourceSignatures.set(id, slots);
-    sourceMessages.set(id, message);
+  function extend(messages) {
+    for (const [id, value] of Object.entries(messages)) {
+      if (sourceMessages.has(id)) continue;
+      const message = snapshotMessage(value);
+      const slots = signature(message);
+      if (slots) sourceSignatures.set(id, slots);
+      sourceMessages.set(id, message);
+    }
   }
+  extend(source);
   const sources = lazyCatalogue(sourceMessages);
   const catalogues = new Map();
   for (const [language, catalogue] of Object.entries(translations)) {
@@ -120,8 +126,9 @@ export function createUiI18n({source, translations = {}, sourceLocale = 'en'}) {
     const messages = new Map();
     for (const [id, value] of Object.entries(catalogue)) {
       const original = sourceMessages.get(id);
-      if (original === undefined) throw new TypeError(`Unknown UI translation ID: ${id}`);
+      if (original === undefined && !partialSource) throw new TypeError(`Unknown UI translation ID: ${id}`);
       const message = snapshotMessage(value);
+      if (original === undefined) { messages.set(id, message); continue; }
       const slots = signature(message);
       if (message.plural !== original.plural || message.type !== original.type || slots !== (sourceSignatures.get(id) ?? '')) {
         throw new TypeError(`UI translation placeholders or plural contract differ: ${language}/${id}`);
@@ -176,5 +183,5 @@ export function createUiI18n({source, translations = {}, sourceLocale = 'en'}) {
       t: (id, values = {}, counts = {}) => render(id, values, false, counts),
       rich: (id, values = {}, counts = {}) => render(id, values, true, counts)});
   }
-  return Object.freeze({sourceLocale: baseLocale, forLocale});
+  return Object.freeze({sourceLocale: baseLocale, forLocale, extend});
 }

@@ -58,6 +58,8 @@ UI messages use stable IDs in `src/ui-locales/en.json`. Components use `useUiI18
 
 Each `src/ui-locales/<language>.json` is a flat dictionary by message ID; missing messages fall back to English individually. `plural-pairs.json` declares plural families and `plural-forms.json` holds reviewed native forms. Owned errors use `UiMessageError` and `uiErrorText`; external API error messages stay literal.
 
+The browser build ships each lazy view’s English messages with that view (`scripts/split-ui-messages.mjs`) and finds them by the IDs in the source. Write IDs out in full, or start a built ID with a literal dotted prefix (`'topics.kind.' + kind`).
+
 The interface language is chosen in the header. Readers show one `TextLanguagePicker` line above the text; don’t add other language selectors, except search filters. List languages in EU protocol order (`protocolOrder` in `server/language-order.mjs`).
 
 ## Data
