@@ -53,7 +53,7 @@ const stable=(a,b)=>b.date.localeCompare(a.date)||a.id.localeCompare(b.id);
 export function weekStandouts(sittingIds,{snapshots=sittingSnapshots,store=null}={}) {
   const none={closest:null,split:null};
   if(!sittingIds.length)return none;
-  const generation=store?.status().servingGeneration||null,sharedHistory=generation?groupHistorySnapshot(store,generation):null;
+  const generation=(store?.servingGeneration?.()??store?.status().servingGeneration)||null,sharedHistory=generation?groupHistorySnapshot(store,generation):null;
   const votes=[];
   for(const sittingId of sittingIds) {
     const saved=snapshots.read('votes',MEMBER_VOTE_SNAPSHOT_VERSION,sittingId,{lastGood:true});

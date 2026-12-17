@@ -56,9 +56,14 @@ export function speechWordTokens(text,language){
   }).filter(word=>{const letters=[...word.replace(/'/gu,'')].length;return letters>=3&&letters<=40&&!filter.has(filterKey(word,language));});
 }
 export const speechWordStopwords=language=>new Set(filters.get(language)||[]);
+// The fields of a full status this view uses, without counting the whole archive.
+const servingStatus=store=>store.questionCoverage&&store.get&&store.readSnapshot?store.readSnapshot(()=>{
+  const {servingGeneration,complete}=store.questionCoverage({includeInputs:false});
+  return {servingGeneration,complete,availabilityRevision:store.get('availabilityRevision')||0};
+}):store.status();
 export class SpeechWordInsights {
   constructor(store,{clock=Date.now,directory=process.env.ODP_CACHE_DIR,readTranscript,readCorpusData=retainedSpeechData,readCorpusPage=retainedSpeechPage}={}){this.store=store;this.clock=clock;this.directory=directory;this.readTranscript=readTranscript;this.readCorpusData=readCorpusData;this.readCorpusPage=readCorpusPage;this.cache=new Map();this.pending=new Map();}
-  async query(query){const status=this.store.status(),key=JSON.stringify([status.servingGeneration,status.availabilityRevision,query.member,query.language,query.start,query.end]),old=this.cache.get(key);if(old&&this.clock()-old.at<60_000)return old.value;if(this.pending.has(key))return this.pending.get(key);
+  async query(query){const status=servingStatus(this.store),key=JSON.stringify([status.servingGeneration,status.availabilityRevision,query.member,query.language,query.start,query.end]),old=this.cache.get(key);if(old&&this.clock()-old.at<60_000)return old.value;if(this.pending.has(key))return this.pending.get(key);
     const job=this.build(query,status);this.pending.set(key,job);try{const value=await job;this.cache.set(key,{at:this.clock(),value});while(this.cache.size>12)this.cache.delete(this.cache.keys().next().value);return value;}finally{this.pending.delete(key);}}
   async build(query,status){
     const person=this.store.db.prepare('SELECT body FROM members WHERE id=?').get(query.member);if(!person)throw new HttpError(404,'member_not_found','This MEP is not in the current roster.');

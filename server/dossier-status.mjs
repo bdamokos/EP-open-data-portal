@@ -146,7 +146,7 @@ export class DossierStatus {
     const store=this.activity.store;
     if(!store?.db||!this.activity.personLabel)return [];
     try {
-      const generation=store.status().servingGeneration,groupOn=generationGroupOn(store,generation);
+      const generation=store.servingGeneration?.()??store.status().servingGeneration,groupOn=generationGroupOn(store,generation);
       return rapporteurIds(null,work,leadCommitteeCodes(work)).map(id=>rapporteurPerson(store,this.activity,generation,groupOn,id,asOf)).filter(Boolean);
     }catch(error){if(isLocalRequestFailure(error))throw error;return [];}
   }

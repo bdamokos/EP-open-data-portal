@@ -103,6 +103,9 @@ export function* analyzeSpeechCloudSteps(records,language) {
   return [...words.values()].sort((a,b)=>b.speechCount-a.speechCount||b.occurrences-a.occurrences||a.word.localeCompare(b.word,language)).slice(0,60);
 }
 
+// Every page of a walk reads these two fields; a full status counts the whole archive.
+const servingStatus=store=>store.servingGeneration&&store.get&&store.readSnapshot?store.readSnapshot(()=>({servingGeneration:store.servingGeneration(),availabilityRevision:store.get('availabilityRevision')||0})):store.status();
+
 // Selected-view retrieval only: normal ODP cache/queue, no index or worker writes.
 export class SpeechCloudInsights {
   constructor(store,{request=odp,legislation,clock=Date.now,loadMetadata=async()=>new Map(),readCorpusPage=request===odp?retainedSpeechPage:null,walkMs=CLOUD_WALK_MS,readWeekCloud=request===odp?retainedWeekCloud:null,deferAnalysis=false}={}) {Object.assign(this,{store,request,legislation,clock,loadMetadata,readCorpusPage,walkMs,readWeekCloud,deferAnalysis});this.states=new Map();}
@@ -134,12 +137,12 @@ export class SpeechCloudInsights {
       projectionMiss=true;
       const scope=await this.scope(query);
       if(scope.dates.length) {
-        const projected=await this.readWeekCloud({week:query.week,language:query.language,dates:scope.dates.map(d=>d.start),generation:this.store.status().servingGeneration,demographicRevision:this.store.get?.('demographicRevision')||0,members:weekCloudMemberDigest(this.store.db)});
+        const projected=await this.readWeekCloud({week:query.week,language:query.language,dates:scope.dates.map(d=>d.start),generation:this.store.servingGeneration?.()??this.store.status().servingGeneration,demographicRevision:this.store.get?.('demographicRevision')||0,members:weekCloudMemberDigest(this.store.db)});
         projectionMiss=!projected;
         if(projected)return {...projected,scope:{...projected.scope,phase:scope.phase},coverage:{...projected.coverage,...calendarEvidence(scope)}};
       }
     }
-    const status=this.store.status(),{page,...selection}=query,key=JSON.stringify([status.servingGeneration,this.store.get?.('demographicRevision')||0,selection]);let state=this.states.get(key);
+    const status=servingStatus(this.store),{page,...selection}=query,key=JSON.stringify([status.servingGeneration,this.store.get?.('demographicRevision')||0,selection]);let state=this.states.get(key);
     if(projectionMiss&&page===0&&!state?.pending){this.states.delete(key);state=null;}
     // A fresh visit refreshes coverage, while an ongoing walk keeps its cursor.
     if(state&&page===0&&state.availabilityRevision!==status.availabilityRevision){this.states.delete(key);state=null;}

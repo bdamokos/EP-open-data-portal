@@ -58,7 +58,7 @@ async function heldProcedure(activity,id,request) {
  * a read asks Parliament for nothing. The route's view cache keeps the reply as a small derived file.
  */
 export async function weekItem(query,{store,activity,status,groupOn=()=>'unavailable',request=cachedAgendaRequest,pressStore=null,clock=Date.now}) {
-  const generation=store.status().servingGeneration,asOf=brusselsDay(clock());
+  const generation=store.servingGeneration?.()??store.status().servingGeneration,asOf=brusselsDay(clock());
   const works=[];
   for(const id of query.procedures){const held=await heldProcedure(activity,id,request);if(held)works.push(held);}
   const primary=works[0]?.work||null,reference=works[0]?.procedure.reference||null;

@@ -27,9 +27,10 @@ export function procedureTitle(work,language) {
   const titles=work.process_title&&typeof work.process_title==='object'?work.process_title:{},code=languagePreference(Object.keys(titles).filter(code=>typeof titles[code]==='string'&&titles[code].trim()),language)[0];
   return {title:code!==undefined?titles[code].trim():null,titleLanguage:code||null};
 }
+const servingGeneration=store=>store.servingGeneration?.()??store.status().servingGeneration;
 export function savedProcedureEvents(store,{start,end,language='en'}) {
-  if(!fastReadsReady(store,store.status().servingGeneration))return legacyProcedureEvents(store,{start,end,language});
-  const generation=store.status().servingGeneration;
+  const generation=servingGeneration(store);
+  if(!fastReadsReady(store,generation))return legacyProcedureEvents(store,{start,end,language});
   const candidates=store.db.prepare(`SELECT source_key,MAX(date) date FROM procedure_event_reads WHERE generation=? AND date BETWEEN ? AND ? GROUP BY source_key ORDER BY date DESC,source_key LIMIT 601`).all(generation,start,end);
   const read=store.db.prepare('SELECT key,body,fetched_at FROM source_reads WHERE generation=? AND key=?');
   const rows=candidates.slice(0,600).map(row=>read.get(generation,row.source_key));
@@ -92,11 +93,11 @@ export class TopicTrends {
   constructor(store,catalog,{clock=Date.now}={}){Object.assign(this,{store,catalog,clock});this.states=new Map();}
   async query(query) {
     requestSignal()?.throwIfAborted();
-    const {page,...selection}=query,key=JSON.stringify([this.store.status().servingGeneration,this.store.get('availabilityRevision')||0,selection]);let state=this.states.get(key);
+    const {page,...selection}=query,key=JSON.stringify([...this.store.readSnapshot(()=>[servingGeneration(this.store),this.store.get('availabilityRevision')||0]),selection]);let state=this.states.get(key);
     if(state&&this.clock()-state.at>30*60_000){this.states.delete(key);state=null;}
     if(!state){state=this.store.readSnapshot(()=>{
-      const saved=savedProcedureEvents(this.store,selection),generation=this.store.status().servingGeneration;
-      return {at:this.clock(),...saved,generation,revision:this.store.get('availabilityRevision')||0,checkedAt:this.store.get('lastSuccess'),gaps:savedGaps(this.store,generation,'procedures',{start:query.start,end:query.end,recordIds:saved.procedures.map(procedure=>procedure.id),restrictRecords:true}),indexComplete:this.store.status().complete,page:-1,result:null,pending:null};
+      const saved=savedProcedureEvents(this.store,selection),generation=servingGeneration(this.store);
+      return {at:this.clock(),...saved,generation,revision:this.store.get('availabilityRevision')||0,checkedAt:this.store.get('lastSuccess'),gaps:savedGaps(this.store,generation,'procedures',{start:query.start,end:query.end,recordIds:saved.procedures.map(procedure=>procedure.id),restrictRecords:true}),indexComplete:this.store.questionCoverage?.({includeInputs:false}).complete??this.store.status().complete,page:-1,result:null,pending:null};
     });this.states.set(key,state);while(this.states.size>4)this.states.delete(this.states.keys().next().value);}
     if(state.pending)await waitForRequest(state.pending);if(state.result&&!state.result.coverage.sourceError&&(state.page>=page||state.result.nextPage===null))return state.result;
     const job=sharedRequest(async()=>{
@@ -113,7 +114,7 @@ export class TopicTrends {
 }
 
 export function legacyProcedureEvents(store,{start,end,language='en'}) {
-  const generation=store.status().servingGeneration;
+  const generation=servingGeneration(store);
   const rows=store.db.prepare("SELECT key,body,fetched_at FROM sources WHERE generation=? AND kind='procedure' ORDER BY key").all(generation);
   const procedures=[],frontiers=Object.fromEntries(['debates','votes','committee'].map(kind=>[kind,[]]));
   for(const row of rows) {
