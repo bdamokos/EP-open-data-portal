@@ -24,4 +24,5 @@ export function createUiI18n(options: {
   source: UiCatalogue;
   translations?: Readonly<Partial<Record<UiLanguage, UiCatalogue>>>;
   sourceLocale?: string;
-}): UiI18n;
+  partialSource?: boolean;
+}): UiI18n & {extend(messages: UiCatalogue): void};

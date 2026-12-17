@@ -8,6 +8,7 @@ import { API_VERSION, versionedApiUrl } from "./server/api-version.mjs";
 
 import { browserNotices, chunkBrowserNotices } from "./scripts/browser-notices.mjs";
 import { splitUiLocaleDataPlugin } from "./scripts/split-ui-locale-data.mjs";
+import { splitUiMessagesPlugin } from "./scripts/split-ui-messages.mjs";
 const rootDir = fileURLToPath(new URL("./", import.meta.url));
 const uiLocalesDir = path.join(rootDir, "src", "ui-locales");
 let thirdPartyNotices = "";
@@ -27,7 +28,7 @@ export default defineConfig({
     generateBundle() {
       this.emitFile({type: "asset", fileName: "THIRD_PARTY_JAVASCRIPT_LICENSES.txt", source: thirdPartyNotices + "\n"});
     },
-  }, splitUiLocaleDataPlugin(uiLocalesDir), {
+  }, {...splitUiLocaleDataPlugin(uiLocalesDir), apply: 'serve'}, splitUiMessagesPlugin(rootDir), {
     name: 'api-contract-version',
     enforce: 'pre',
     load(id) {
@@ -88,6 +89,12 @@ export default defineConfig({
     manifest: true,
     rolldownOptions: {
       output: {
+        // React changes far less often than the application, so browsers keep it across releases.
+        // The second group keeps the remaining startup code in one file.
+        codeSplitting: {groups: [
+          {name: "vendor-react", test: /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/, priority: 1},
+          {name: "startup", tags: ["$initial"]},
+        ]},
         // postBanner preserves the per-chunk notices after minification and adjusts source maps.
         postBanner(chunk) {
           const notices = chunkBrowserNotices(chunk, rootDir).trim();

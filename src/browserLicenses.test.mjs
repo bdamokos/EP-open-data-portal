@@ -96,6 +96,8 @@ test('production JavaScript retains full notices for every bundled dependency', 
       chunksWithoutBanner++;
       assert.equal(chunkPackages.size, 0, `${chunk.fileName} bundles third-party modules without notices`);
       assert.ok(!chunk.code.includes('Third-party JavaScript notices'), `pure-app chunk ${chunk.fileName} must not embed third-party notices`);
+      // The bundler's own module helpers have no source to map.
+      if (chunk.moduleIds.length && chunk.moduleIds.every(id => id === '\0rolldown/runtime.js')) continue;
       if (!chunk.map) {
         assert.equal(Object.keys(chunk.modules).length, 0, `missing source map for ${chunk.fileName}`);
         assert.match(chunk.code.trim(), /^export\{[^}]+\}from["'][^"']+["'];?$/);
@@ -139,18 +141,21 @@ test('production JavaScript retains full notices for every bundled dependency', 
   const localeImports=[...new Set([...initial].flatMap(key=>manifest[key].dynamicImports??[]))].filter(key=>key.startsWith('src/ui-locales/'));
   assert.deepEqual(localeImports.sort(),languages.map(language=>`src/ui-locales/${language}.json`).sort());
   for (const key of [...secondary,...textSearchKeys,...nested,...languages.map(language=>`src/ui-locales/${language}.json`)]) assert(!initial.has(key), `${key} was pulled into the initial load`);
+  // Startup code stays in one application file beside the React and bundler-helper files.
+  assert.deepEqual([...initial].map(key => manifest[key].name).sort(), ['index', 'rolldown-runtime', 'vendor-react']);
   const initialFiles = new Set([...initial].map(key => manifest[key].file));
-  const initialSources = chunks.filter(chunk => initialFiles.has(chunk.fileName)).flatMap(chunk => chunk.map.sources);
+  const initialSources = chunks.filter(chunk => initialFiles.has(chunk.fileName)).flatMap(chunk => chunk.map?.sources ?? []);
   for (const name of ['Saved.tsx', 'Amendments.tsx', 'MemberVotes.tsx', 'DocumentContextReader.tsx', 'MemberMotionReader.tsx', 'DossierVoteText.tsx', 'MotionAmendments.tsx', 'europeMap.ts', 'worldMap.ts', 'PlacesMap.tsx', 'Topics.tsx', 'TopicTrends.tsx', 'pdf.mjs', 'plural-forms.json', 'existing.json', 'uiCatalogues.mjs', 'TextSearch.tsx', 'MemberDetail.tsx', 'InsightReaders.tsx', 'InsightCharts.tsx', 'SpeechInterventions.tsx']) {
     assert(!initialSources.some(source => source.endsWith('/' + name)), `${name} remains eager through another export`);
   }
   assert(!initialSources.some(source => source.includes('node_modules/fast-xml-parser/')), 'the browser must read XML natively, not bundle fast-xml-parser');
 
-  // Verify each lazy locale chunk carries only its own existing & plural-forms slices.
+  // Each lazy locale chunk carries its own composed plural forms, without superseded labels.
   const huChunk = chunks.find(chunk => chunk.fileName === manifest['src/ui-locales/hu.json'].file);
   const gaChunk = chunks.find(chunk => chunk.fileName === manifest['src/ui-locales/ga.json'].file);
   assert.ok(huChunk && gaChunk, 'expected emitted locale chunks for hu and ga');
-  assert.ok(huChunk.code.includes('Tagok') && huChunk.code.includes('EP-képviselő'), 'hu chunk must include its own existing and plural-forms data');
+  assert.ok(huChunk.code.includes('EP-képviselő'), 'hu chunk must include its own plural-forms data');
+  assert.ok(!huChunk.code.includes('Tagok'), 'hu chunk must not include labels its catalogue replaces');
   assert.ok(!huChunk.code.includes('bhFeisire'), 'hu chunk must not include other languages plural forms');
   assert.ok(gaChunk.code.includes('bhFeisire'), 'ga chunk must include its own plural-forms data');
   assert.ok(!gaChunk.code.includes('EP-képviselő'), 'ga chunk must not include other languages plural forms');
