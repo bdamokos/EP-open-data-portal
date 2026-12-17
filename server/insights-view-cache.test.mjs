@@ -47,6 +47,10 @@ test('disk reads account for exact UTF-8 bytes without serializing the parsed re
   assert.equal(stringify.mock.calls.length,0);
   assert.equal(cache.bytes,Buffer.byteLength(body));
   assert.equal(cache.budgetRefs.get(key).bytes,Buffer.byteLength(body));
+  stringify.mock.restore();
+  const memoryKey=cache.key('memory'),memoryRecord={key:memoryKey,at:1,value:view};
+  cache.remember(memoryKey,memoryRecord);
+  assert.equal(cache.bytes,Buffer.byteLength(body)+Buffer.byteLength(JSON.stringify(memoryRecord)));
 });
 
 test('wire hits reuse immutable JSON in all encodings with identical bytes, ETags and headers',async t=>{

@@ -41,7 +41,7 @@ export class InsightViewCache {
     }catch{return null;}
     finally {reads.delete(read);if(!reads.size)this.diskReads.delete(key);}
   }
-  remember(key,record,bytes) {
+  remember(key,record,bytes=Buffer.byteLength(JSON.stringify(record))) {
     if(bytes>this.maxRecordBytes)return;
     for(const read of this.diskReads.get(key)||[])read.superseded=true;
     const previous=this.cache.get(key);if(previous)this.bytes-=previous.bytes;
