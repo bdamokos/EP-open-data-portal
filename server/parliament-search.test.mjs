@@ -41,6 +41,38 @@ test('names and exact question metadata are searchable without a text corpus',as
   assert.equal((await service.query(query('q=Blue&type=question&from=2026-08-01'))).sections[0].total,0);
   assert.equal(calls.length,0,'question/name selection never reads agenda sources');
 });
+test('a search takes generation and roster facts without the full status census',async t=>{
+  const {service,store}=setup(t),{rosterFetchedAt}=store.status();
+  const status=t.mock.method(store,'status',()=>{throw new Error('full status census');});
+  const {sections}=await service.query(query('q=eva'));
+  assert.deepEqual(sections.map(section=>section.type),['mep','topic','question']);
+  assert.ok(rosterFetchedAt);assert.equal(sections[0].results[0].source.fetchedAt,rosterFetchedAt);
+  assert.equal(sections[0].coverage.complete,true);
+  assert.equal(status.mock.callCount(),0);
+});
+test('a store offering only status() gives the same search',async t=>{
+  const {service,store}=setup(t);
+  const minimal=new ParliamentSearch({db:store.db,status:()=>store.status()},{request:service.request,clock});
+  assert.deepEqual(await minimal.query(query('q=eva&type=mep')),await service.query(query('q=eva&type=mep')));
+});
+test('a generation published during a search rejects its mixed result',async t=>{
+  let publish=()=>{};
+  const {service,store,generation}=setup(t,{agenda:()=>{publish();return {...fixture.foreseen,fetchedAt:clock()};}});
+  publish=()=>store.set('active',generation+1);
+  await assert.rejects(()=>service.query(query('q=energy&type=topic')),{status:409,code:'generation_changed'});
+  assert.equal(store.servingGeneration(),generation+1);
+});
+test('an empty roster and a missing roster date keep their status() meaning',async t=>{
+  const {service,store}=setup(t),read=async()=>(await service.query(query('q=eva&type=mep'))).sections[0];
+  const same=()=>{const {servingGeneration,currentMeps,rosterFetchedAt}=store.status(),state=service.servingState();
+    assert.deepEqual({...state,currentMeps:Boolean(state.currentMeps)},{servingGeneration,currentMeps:Boolean(currentMeps),rosterFetchedAt});};
+  same();
+  store.db.prepare("DELETE FROM meta WHERE key='rosterFetchedAt'").run();
+  assert.equal((await read()).results[0].source.fetchedAt,null);same();
+  store.db.prepare('DELETE FROM members').run();
+  const empty=await read();
+  assert.equal(empty.total,0);assert.equal(empty.coverage.complete,false);same();
+});
 test('question search names its own failed records instead of inheriting unrelated archive failures',async t=>{
   const {service,store,generation}=setup(t);store.acquire();
   const put=store.db.prepare("INSERT INTO refresh_gaps(generation,key,kind,body) VALUES (?,?,'document','{}')");
