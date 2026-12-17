@@ -447,3 +447,47 @@ test('catalogue 204 needs an earlier page before it can establish availability',
     await worker.task(next);assert.deepEqual(checks(),[1,2]);
   }
 });
+
+test('questionCoverage matches status across working, published, gap, recovery and snapshot states',t=>{
+  const dir=temp(),store=new ActivityStore(dir,{clock:instant});
+  t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});
+  const assertParity=()=>{
+    const s=store.status(),c=store.questionCoverage(),slim=store.questionCoverage({includeInputs:false});
+    assert.equal(c.servingGeneration,s.servingGeneration);
+    assert.equal(c.complete,s.complete);
+    assert.equal(c.pendingSpeechRecoveries.count,s.pendingSpeechRecoveries.count);
+    assert.equal(c.published,Boolean(store.get('active')));
+    assert.equal(c.rosterReady,s.currentMeps>0);
+    assert.deepEqual(c.sourceCounts,s.sourceCounts);
+    assert.equal(c.availabilityRevision,s.availabilityRevision);
+    assert.deepEqual(c.progress,store.get('active')?null:s.progress);
+    assert.equal(c.rosterFetchedAt,s.rosterFetchedAt);
+    assert.equal(c.lastSuccessfulRefresh,s.lastSuccessfulRefresh);
+    assert.deepEqual(slim,{servingGeneration:s.servingGeneration,complete:s.complete,pendingSpeechRecoveries:{count:s.pendingSpeechRecoveries.count}});
+  };
+  assert.equal(store.servingGeneration(),0);
+  assertParity();
+  store.acquire();
+  const first=store.beginCycle();
+  store.enqueue(first.generation,'pending-q','document',{},80);
+  assert.equal(store.servingGeneration(),first.generation);
+  assertParity();
+  store.setMembers([{id:'257043',name:'MEP'}]);
+  store.putSource(first.generation,'/q','document',projectDocument(question),fetchedAt,documentRows(question,'/q',fetchedAt).rows);
+  store.finishTask(store.nextTask(first.generation));
+  store.publish(first.generation);
+  assertParity();
+  store.db.prepare('INSERT INTO refresh_gaps(generation,key,kind,error,attempts,failed_at) VALUES (?,?,?,?,?,?)').run(first.generation,'/gap','document','err',1,fetchedAt);
+  assert.equal(store.questionCoverage().complete,false);
+  assertParity();
+  store.db.prepare('DELETE FROM refresh_gaps WHERE generation=?').run(first.generation);
+  const savedRefresh=store.get('refreshPolicyGeneration');
+  store.set('refreshPolicyGeneration',first.generation+99);
+  assert.equal(store.questionCoverage().complete,false);
+  assertParity();
+  store.set('refreshPolicyGeneration',savedRefresh);
+  const second=store.beginCycle();
+  store.enqueue(second.generation,'speech-rec','speeches',{recoveryId:'MTG-PL-2026-10-07-OTH-1',detectedAt:fetchedAt,searchWindow:{start:'2026-10-07',end:'2026-10-07'}},80);
+  assert.equal(store.questionCoverage().pendingSpeechRecoveries.count,1);
+  assertParity();
+});
