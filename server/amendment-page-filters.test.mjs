@@ -119,6 +119,7 @@ for(const shared of [false,true])test(`compact ${shared?'shared':'legacy'} filte
   }
   reads.clear();
   assert.equal(amendmentsPage(store,{member:'42',limit:1}).total,4);
+  assert(!reads.has(plenary+':10'),'a confirmed later match needs no author probe');
   assert(!reads.has(plenary+':6'),'the only projected contributor is another member');
   assert(reads.has(plenary+':3')&&reads.has(plenary+':4'),'non-tabled and identity-conflict rows still need body checks');
   assert([...reads].every(id=>id.startsWith(plenary)));
@@ -126,6 +127,42 @@ for(const shared of [false,true])test(`compact ${shared?'shared':'legacy'} filte
   const filtered=amendmentsPage(store,{scope:'committee',member:'42',committee:'LIBE',procedure,outcome:'ADOPTED'});
   assert.deepEqual(filtered.items.map(row=>row.id),[committee.id+':10']);
   assert.deepEqual(reads,new Set([committee.id+':10']));
+});
+
+for(const shared of [false,true])test(`confirmed ${shared?'shared':'legacy'} contributors only read page bodies and still check missing projections`,t=>{
+  const {store,generation}=fixture(t,shared),{db}=store;
+  const target={id:'A-10-2026-0020',scope:'plenary',listProjectionVersion:3,procedureIds:[procedure]};
+  const rows=[42,'person/42','42','42'].map((personId,index)=>({id:target.id+'-AM-'+(index+1),number:index+1,
+    date,documentDate:date,procedureIds:[procedure],authors:[author(personId)],gaps:[]}));
+  rows[0].authors.push(author('4person/3'));
+  saveAmendmentRows(store,generation,target,rows,{gaps:[]});
+  assert.equal(amendmentsPage(store,{document:target.id,member:'43'}).total,0);
+  const query={document:target.id,member:'42',offset:1,limit:1},expected=amendmentsPage(store,query);
+  assert.equal(expected.total,4);
+  project(store,generation);
+  assert.equal(amendmentsPage(store,{document:target.id,member:'43'}).total,0,'only validated IDs may reach the contributor index');
+  db.prepare('DELETE FROM amendment_contributors WHERE generation=? AND amendment_id=?').run(generation,rows[3].id);
+  const reads=[];
+  db.function('observe_body',(id,body)=>{reads.push(id);return body;});
+  db.exec('CREATE TEMP VIEW amendments AS SELECT generation,id,target,date,outcome,observe_body(id,body) AS body FROM main.amendments');
+  assert.deepEqual(amendmentsPage(store,query),expected);
+  assert.deepEqual(reads.filter(id=>id!==rows[3].id),[rows[1].id],'skip preceding and following hits and fetch the page item once');
+  assert(reads.includes(rows[3].id),'an unprojected author still contributes to the total');
+  assert.equal(amendmentsPage(store,{...query,offset:3}).items[0].id,rows[3].id);
+});
+
+test('a legacy contributor ID normalized from an embedded prefix cannot prove a page match',t=>{
+  const {store,generation}=fixture(t),{db}=store;
+  const target={id:'A-10-2026-0021',listProjectionVersion:3,procedureIds:[procedure]},id=target.id+'-AM-1';
+  store.transaction(()=>{
+    db.prepare('INSERT INTO amendment_targets VALUES (?,?,?)').run(generation,target.id,JSON.stringify(target));
+    amendmentRowWriter(db)(generation,id,target.id,date,'unavailable',JSON.stringify({id,number:1,documentDate:date,
+      procedureIds:[procedure],authors:[author('4person/2')]}));
+  });
+  project(store,generation);
+  assert.equal(db.prepare('SELECT person_id FROM amendment_contributors WHERE generation=? AND amendment_id=?').get(generation,id).person_id,'42');
+  assert.equal(amendmentsPage(store,{document:target.id,member:'42'}).total,0);
+  assert.equal(amendmentsPage(store,{member:'42'}).total,4,'a mixed page must still verify the legacy hit');
 });
 
 test('a contributor on one conflicting variant cannot exclude a member on a variant without a dossier',t=>{

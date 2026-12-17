@@ -630,6 +630,7 @@ function pageBodies(store,sql,args,cacheable) {
   if(rows.length&&rows.reduce((n,row)=>n+row.body.length,0)<=10*1024*1024)documentPages.set(db,{key,rows});
   return rows;
 }
+const pageTargetLimit=10000;
 function pageTargets(db,generation,targets,{committee,procedure,document,scope}) {
   const links=procedure&&new Set(db.prepare('SELECT target FROM amendment_procedure_targets WHERE generation=? AND procedure_id=?').all(generation,procedure).map(row=>row.target));
   const known=new Map(targets.map(record=>[record.id,record])),ids=[],verify=new Set();
@@ -670,6 +671,8 @@ function pageSelection(store,generation,targets,{document,procedure,member,outco
     clauses.push('target IN (SELECT target FROM amendment_member_dependencies WHERE generation=? AND person_id=?)');
     args.push(generation,String(member));indexed=true;
   }
+  let contributorColumn='';
+  const confirmedTargets=new Set();
   if(projected&&numericMember&&Number.isSafeInteger(Number(member))&&
       store.get('committeeAmendmentIndexVersion')===committeeAmendmentIndexVersion&&
       store.get('amendmentContributorIdentityIndexVersion')===amendmentContributorIdentityIndexVersion) {
@@ -678,11 +681,27 @@ function pageSelection(store,generation,targets,{document,procedure,member,outco
     // A variant can have its own empty procedure list, and a retained row may
     // predate the current links. Keep the original author check for both.
     const trusted=targets.filter(record=>typeof record.id==='string'&&currentTargetLinks(record,record.id.startsWith('committee:'))&&
-      Array.isArray(record.procedureIds)&&record.procedureIds.length&&!record.gaps?.includes(variantsGap)).map(record=>record.id);
+      Array.isArray(record.procedureIds)&&record.procedureIds.length&&!record.gaps?.includes(variantsGap));
     if(trusted.length) {
       const identity='FROM amendment_contributors c INDEXED BY amendment_contributor_identity WHERE c.generation=page.generation AND c.amendment_id=page.id';
-      clauses.push(`(page.target NOT IN (SELECT value FROM json_each(?)) OR EXISTS(SELECT 1 ${identity} AND c.person_id=?) OR NOT EXISTS(SELECT 1 ${identity}))`);
-      args.push(JSON.stringify(trusted),String(member));
+      const hit=`EXISTS(SELECT 1 ${identity} AND c.person_id=?)`;
+      clauses.push(`(page.target NOT IN (SELECT value FROM json_each(?)) OR ${hit} OR NOT EXISTS(SELECT 1 ${identity}))`);
+      args.push(JSON.stringify(trusted.map(record=>record.id)),String(member));
+      // The trigger checks the same dates, conflicts and resolved status on
+      // aggregates and variants. Its replace() also strips embedded 'person/',
+      // but saveAmendmentRows runs checkedProposer on both before indexing,
+      // even with incomplete coverage. Never infer this for legacy rows.
+      if(targets.length<=pageTargetLimit&&fastReadsReady(store,generation,'targets')) {
+        for(const record of trusted) {
+          if(record.gaps?.includes(revisionGap))continue;
+          if(!record.id.startsWith('committee:')&&record.listProjectionVersion!==AMENDMENT_LINKS_VERSION)continue;
+          confirmedTargets.add(record.id);
+        }
+        if(confirmedTargets.size) {
+          contributorColumn=`,${hit} AS contributor_hit`;
+          args.unshift(String(member));
+        }
+      }
     }
   }
   if(outcome) {
@@ -712,9 +731,10 @@ function pageSelection(store,generation,targets,{document,procedure,member,outco
       const author=db.prepare(`SELECT 1 FROM amendments WHERE generation=? AND id=? AND
         (${memberMatchesSql('amendments.body')} OR EXISTS(SELECT 1 FROM json_each(amendments.body,'$.variants') AS variant WHERE ${memberMatchesSql('variant.value')}))`);
       const person=String(member),reference='person/'+member;
-      probes.push(({id})=>author.get(generation,id,person,reference,person,reference));
+      probes.push(({id,target,contributor_hit})=>(contributor_hit===1&&confirmedTargets.has(target))||
+        author.get(generation,id,person,reference,person,reference));
     }
-    const matches=db.prepare(`SELECT ${columns} FROM ${from} WHERE ${where}${order}`);
+    const matches=db.prepare(`SELECT ${columns}${contributorColumn} FROM ${from} WHERE ${where}${order}`);
     const rows=[],read=db.prepare('SELECT body FROM amendments WHERE generation=? AND id=?');
     let total=0;
     for(const candidate of matches.iterate(...args)) {
@@ -801,7 +821,7 @@ export function amendmentsPage(store,{document=null,procedure=null,member=null,o
   const key=scope==='committee'?list&&committeeScopeKey(list):document;
   // Coverage retains its original cap. Page membership must consider links
   // beyond that cap, so use the body predicate if the target set is truncated.
-  const targets=store.db.prepare('SELECT body FROM '+targetTable+' WHERE generation=?'+(key?' AND id=?':'')+' LIMIT 10001')
+  const targets=store.db.prepare('SELECT body FROM '+targetTable+' WHERE generation=?'+(key?' AND id=?':'')+' LIMIT '+(pageTargetLimit+1))
     .all(generation,...(key?[key]:[])).map(record=>parse(record.body));
   const {total,rows}=pageSelection(store,generation,targets,{document,procedure,member,outcome,limit,offset,scope,list,committee});
   const upcomingContext=scope!=='committee'?snapshot?.upcomingContext??upcomingScopeContext(store,generation):null;
