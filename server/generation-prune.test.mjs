@@ -68,6 +68,28 @@ test('additive preparation repairs legacy indexes without replay and plans seek 
   assert.deepEqual(snapshot(db),before);assert.equal(revision(db),rev);
 });
 
+test('cleanup seeks past both retained generations and removes orphans on either side and in the gap',t=>{
+  const {store,db}=fixture(t,'ON');
+  store.transaction(()=>amendmentsCopy(db,4,2));
+  const retained=snapshot(db),before=revision(db);
+  db.exec(`INSERT INTO amendment_page_reads(generation,id) VALUES (1,'old'),(3,'gap'),(5,'later');
+    INSERT INTO fast_read_progress VALUES ('amendments',1,'',1),('targets',3,'',1),('targets',6,'',1),('sources',6,'',1)`);
+  const prepare=db.prepare.bind(db),plans=[];
+  t.mock.method(db,'prepare',sql=>{
+    if(sql.startsWith('SELECT DISTINCT generation FROM ('))plans.push(prepare('EXPLAIN QUERY PLAN '+sql).all().map(row=>row.detail).join('\n'));
+    return prepare(sql);
+  });
+  store.transaction(()=>amendmentsPrune(db,4,2));
+  assert.deepEqual(snapshot(db),retained);
+  assert.ok(revision(db)>before);
+  assert.deepEqual(db.prepare('SELECT projection FROM fast_read_progress').all().map(row=>row.projection),['sources']);
+  assert.ok(plans.length);
+  for(const plan of plans) {
+    assert.match(plan,/SEARCH amendment_contributors .*generation[<>]/);
+    assert.doesNotMatch(plan,/SCAN (amendment|fast_read_progress)/);
+  }
+});
+
 test('beginCycle removes an older generation and working resume preserves the retained pair',t=>{
   const {store,db}=fixture(t,'OFF');
   db.exec("INSERT INTO fast_read_progress VALUES ('amendments',1,'',1),('targets',1,'',1),('sources',1,'',1)");
