@@ -292,6 +292,15 @@ export class ActivityWorker {
       (this.runStarted===undefined || this.clock()-this.runStarted<this.maxDuration) &&
       (this.runDeadline===undefined || this.monotonic()<this.runDeadline);
   }
+  saveTaskBody(task,nextBody) {
+    this.store.transaction(()=>{this.store.assertWriter();this.store.db.prepare('UPDATE tasks SET body=? WHERE generation=? AND key=?').run(JSON.stringify(nextBody),task.generation,task.key);});
+    task.body=nextBody;
+  }
+  clearCalendarCheck(task) {
+    if(!task.body?.calendarCheck)return;
+    const {calendarCheck:_drop,...clean}=task.body;
+    this.saveTaskBody(task,clean);
+  }
   // An empty speech window looks like an unavailable one: both are a first-page
   // 204. The sitting calendar tells them apart. Returns 'empty' with its sources
   // only when every year was read whole, lists valid sittings, has no ambiguous
@@ -303,7 +312,7 @@ export class ActivityWorker {
     for(let year=Number(start.slice(0,4));year<=Number(end.slice(0,4));year++) {
       if(verified.has(year))continue;
       if(!this.withinBudget()) {
-        this.store.taskProgress(task,{...body,calendarCheck:{record:{url:emptyRecord.url,fetchedAt:emptyRecord.fetchedAt},verifiedYears:[...verified],sources}});
+        this.saveTaskBody(task,{...body,calendarCheck:{record:{url:emptyRecord.url,fetchedAt:emptyRecord.fetchedAt},verifiedYears:[...verified],sources}});
         return {status:'deferred'};
       }
       const record=await this.request('/meetings',{year,limit:CALENDAR_PAGE,offset:0});
@@ -311,7 +320,9 @@ export class ActivityWorker {
       if(!nodes||nodes.length>=CALENDAR_PAGE)return {status:'unavailable'};
       let sittingCount=0;
       for(const node of nodes) {
-        if(!node||typeof node!=='object'||!node.had_activity_type)return {status:'unavailable'};
+        if(!node||typeof node!=='object')return {status:'unavailable'};
+        const rawType=typeof node.had_activity_type==='string'?node.had_activity_type:typeof node.had_activity_type?.id==='string'?node.had_activity_type.id:'';
+        if(!/^(?:https?:\/\/data\.europarl\.europa\.eu\/)?def\/ep-activities\/[A-Z][A-Z0-9_]*$/.test(rawType))return {status:'unavailable'};
         const idText=String(node.id?.id||node.id||''),activityId=String(node.activity_id||'');
         const looksPlenary=isPlenarySitting(node)||/^MTG-PL-/.test(activityId)||/(?:^|\/)MTG-PL-/.test(idText);
         if(looksPlenary) {
@@ -495,13 +506,12 @@ export class ActivityWorker {
         }
       }
       if(emptyRecord) {
-        const calendar=await this.sittingFreeWindow(task,body,emptyRecord);
+        let calendar;
+        try {calendar=await this.sittingFreeWindow(task,body,emptyRecord);}
+        catch(error) {this.clearCalendarCheck(task);throw error;}
         if(calendar.status==='deferred')return;
         if(calendar.status!=='empty') {
-          if(body.calendarCheck) {
-            const {calendarCheck:_drop,...clean}=body;
-            this.store.taskProgress(task,clean);
-          }
+          this.clearCalendarCheck(task);
           throw Object.assign(new Error('EP catalogue first page returned no content.'),{status:204,record:emptyRecord});
         }
         this.controller.signal.throwIfAborted();this.store.assertWriter();

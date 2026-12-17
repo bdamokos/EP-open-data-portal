@@ -485,6 +485,8 @@ test('a first-page 204 stays unavailable unless a whole calendar rules out every
     ['possibly cut calendar','2026-12-10','2026-12-13',()=>full],
     ['unidentified sitting','2026-12-10','2026-12-13',()=>[...december,{...sittingDay('2026-12-11'),activity_date:'2026-12-18'}]],
     ['untyped sitting record','2026-12-10','2026-12-13',()=>[...december,{id:'eli/dl/event/MTG-PL-2026-12-11',activity_id:'MTG-PL-2026-12-11',activity_date:'2026-12-11'}]],
+    ['malformed object type','2026-12-10','2026-12-13',()=>[...december,{id:'eli/dl/event/OTHER-1',activity_id:'OTHER-1',had_activity_type:{}}]],
+    ['malformed array type','2026-12-10','2026-12-13',()=>[...december,{id:'eli/dl/event/OTHER-2',activity_id:'OTHER-2',had_activity_type:[]}]],
     ['another year returned','2026-12-10','2026-12-13',()=>[sittingDay('2025-11-26')]],
     ['next year not listed yet','2026-12-18','2027-01-08',year=>year===2026?december:[]],
   ]) {
@@ -512,6 +514,28 @@ test('cross-year empty speech window verifies both years while respecting a sing
     'https://data.europarl.europa.eu/api/v2/meetings?year=2025&limit=100&offset=0&format=application%2Fld%2Bjson',
     'https://data.europarl.europa.eu/api/v2/meetings?year=2026&limit=100&offset=0&format=application%2Fld%2Bjson',
   ]);
+});
+
+test('deferred calendar check preserves attempts and clears calendarCheck on failure or thrown error',async t=>{
+  for(const mode of ['unavailable','throws']) {
+    const {store,generation,worker,key,body}=speechWindow(t,'2025-12-30','2026-01-02',year=>{
+      if(year===2025)return [sittingDay('2025-12-18')];
+      if(mode==='throws')throw Object.assign(new Error('EP API returned 503'),{status:503});
+      return [];
+    });
+    worker.budget=1;
+    store.enqueue(generation,key,'speeches',body,100);
+    store.db.prepare('UPDATE tasks SET attempts=4 WHERE generation=? AND key=?').run(generation,key);
+    worker.requests=0;await worker.task(store.nextTask(generation));
+    assert.equal(store.db.prepare('SELECT attempts FROM tasks WHERE key=?').get(key).attempts,4,mode+' preserves attempts on deferral 1');
+    worker.requests=0;await worker.task(store.nextTask(generation));
+    assert.equal(store.db.prepare('SELECT attempts FROM tasks WHERE key=?').get(key).attempts,4,mode+' preserves attempts on deferral 2');
+    worker.requests=0;const failingTask=store.nextTask(generation);
+    await assert.rejects(worker.task(failingTask),mode==='throws'?/503/:error=>error.status===204);
+    assert.equal(failingTask.body.calendarCheck,undefined,mode+' clears in-memory calendarCheck');
+    assert.equal(JSON.parse(store.db.prepare('SELECT body FROM tasks WHERE key=?').get(key).body).calendarCheck,undefined,mode+' clears persisted calendarCheck');
+    assert.equal(store.db.prepare('SELECT attempts FROM tasks WHERE key=?').get(key).attempts,4,mode+' keeps attempts intact for gap threshold');
+  }
 });
 
 test('questionCoverage matches status across working, published, gap, recovery and snapshot states',t=>{
