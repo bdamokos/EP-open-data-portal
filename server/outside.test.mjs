@@ -632,3 +632,57 @@ test('undated Outside recovery does not qualify another month while empty or tru
   for(let i=0;i<501;i++)store.putSource(generation,'outside:gap:cap:'+i,'outside-gap',{taskBody:{date:'2025-01-15'}},saved.fetchedAt);
   assert.equal(state(false),'observed');
 }));
+
+test('agenda and procedure sources are read in one indexed batch each with unchanged speaker views',withStore((store,generation)=>{
+  const query={term:'all',language:'en'},prefixes=['outside:agenda:','outside:procedure:'];
+  // The per-key reads the batches replace, answered through the same statement shape.
+  const perKey={...store,clock:()=>store.clock(),get:key=>store.get(key),source:(g,key)=>store.source(g,key),db:{prepare(sql){
+    const statement=store.db.prepare(sql);
+    if(!sql.includes('json_each(?) wanted'))return statement;
+    return {iterate:(keys,g)=>JSON.parse(keys).flatMap(key=>{const saved=store.source(g,key);return saved?[{key,body:JSON.stringify(saved.work)}]:[];})};
+  }}};
+  const observe=read=>{
+    const prepare=store.db.prepare,source=store.source,batches=[],single=[];
+    store.source=function(g,key){if(prefixes.some(prefix=>key.startsWith(prefix)))single.push(key);return source.call(this,g,key);};
+    store.db.prepare=function(sql){
+      const statement=prepare.call(this,sql);
+      if(!sql.includes('json_each(?) wanted'))return statement;
+      return {iterate:(...args)=>{batches.push({keys:JSON.parse(args[0]),plan:prepare.call(this,'EXPLAIN QUERY PLAN '+sql).all(...args).map(row=>row.detail)});return statement.iterate(...args);}};
+    };
+    try{return {result:read(),batches,single};}finally{delete store.source;delete store.db.prepare;}
+  };
+  store.putSource(generation,'outside:state','outside-state',{version:1},saved.fetchedAt);
+  const empty=observe(()=>outsideDirectory(store,query));
+  assert.deepEqual(empty.result.people,[]);assert.deepEqual(empty.batches,[]);assert.deepEqual(empty.single,[]);
+
+  seed(store,generation);
+  const [agenda]=fixture.agendas,work=outsideAgenda(agenda.activity,agenda.retrievedAt,agenda.sourceUrl);
+  const known='2099-0001',unknown='2099-0002',source={url:'https://data.europarl.europa.eu/api/v2/procedures/'+known,fetchedAt:saved.fetchedAt};
+  store.putSource(generation,'outside:procedure:'+known,'outside-procedure',{id:known,type:'COD',source},saved.fetchedAt);
+  // Same key in another generation: never an answer for this one.
+  store.putSource(generation+1,'outside:procedure:'+unknown,'outside-procedure',{id:unknown,type:'INI',source},saved.fetchedAt);
+  store.putSource(generation,'outside:agenda:'+work.id,'outside-agenda',{...work,procedureIds:[known,unknown,known]},saved.fetchedAt);
+  const speech=project(fixture.contributions.find(row=>project(row).parentIds.includes(work.id))),missing='MTG-PL-2099-01-01-ITM-001';
+  recordOutside(store,generation,{...speech,id:speech.id+'-missing',parentIds:[missing],parentDocumentIds:undefined});
+  const person=speech.participants[0];
+
+  for(const read of [target=>outsideDirectory(target,query),target=>outsideSpeaker(target,person,query)]) {
+    const {result,batches,single}=observe(()=>read(store));
+    assert.equal(JSON.stringify(result),JSON.stringify(read(perKey)));
+    assert.deepEqual(single,[]);assert.equal(batches.length,2);
+    for(const {keys,plan} of batches) {
+      assert.equal(new Set(keys).size,keys.length);
+      assert.match(plan.join('\n'),/SCAN wanted VIRTUAL TABLE[^\n]*\nSEARCH \S+ USING INDEX sqlite_autoindex_source(s|_rows)_1 \(generation=\? AND key=\?\)/);
+      assert.equal(plan.filter(line=>line.startsWith('SCAN')).length,1);
+    }
+    assert.ok(batches[0].keys.includes('outside:agenda:'+missing));
+    assert.ok(batches[1].keys.includes('outside:procedure:'+unknown));
+  }
+  const detail=outsideSpeaker(store,person,query),saw=detail.agendas.find(item=>item.id===work.id);
+  assert.deepEqual(saw.procedures,[{id:known,type:'COD',source},{id:unknown,type:null,source:null},{id:known,type:'COD',source}]);
+  assert.equal(detail.agendas.some(item=>item.id===missing),false);
+
+  // Without any procedure the second batch is not issued.
+  for(const row of fixture.agendas)store.putSource(generation,'outside:agenda:'+row.activity.activity_id,'outside-agenda',{...outsideAgenda(row.activity,row.retrievedAt,row.sourceUrl),procedureIds:[]},saved.fetchedAt);
+  assert.equal(observe(()=>outsideDirectory(store,query)).batches.length,1);
+}));
