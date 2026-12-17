@@ -271,14 +271,18 @@ test('the breakdown is absent without enough votes or texts, and when the member
 
 test('a tag filters the departures to that exact tag and keeps paginating',()=>{
   const reader=readerFor(breakdownDatabase());
-  const all=reader.query(MEP,{...query(),language:'en'});
+  const all=reader.query(MEP,{...query({limit:'50'}),language:'en'});
   assert.equal(all.departures.total,15);assert.equal(all.departures.tag,null);
   const first=reader.query(MEP,{...query({tag:'topic:100195'}),language:'en'});
   assert.equal(first.departures.total,15);
   assert.deepEqual(first.departures.tag,{key:'topic:100195',label:'consumption',language:'en'});
   assert.equal(first.departures.items.length,5);assert.equal(first.departures.nextOffset,5);
+  assert.deepEqual(first.breakdown,all.breakdown);
+  assert.deepEqual(first.departures.items,all.departures.items.slice(0,5));
   const page=reader.query(MEP,{...query({tag:'country:FRA',limit:'5',offset:'10'}),language:'en'});
   assert.equal(page.departures.items.length,5);assert.equal(page.departures.nextOffset,null);assert.equal(page.departures.total,15);
+  assert.deepEqual(page.breakdown,all.breakdown);
+  assert.deepEqual(page.departures.items,all.departures.items.slice(10));
   const none=reader.query(MEP,{...query({tag:'country:DEU'}),language:'en'});
   assert.equal(none.departures.total,0);assert.deepEqual(none.departures.items,[]);
   // The scope still applies: no whole-text vote carries the tag, so Final is empty.

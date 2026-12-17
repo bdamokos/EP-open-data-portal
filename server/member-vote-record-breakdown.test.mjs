@@ -65,3 +65,26 @@ test('a procedure and its lettered variant are one file when counting distinct p
   assert.equal(memberBreakdown(make(['2025-0271','2025-0810','2025-0810R','2025-0900'])).topics.eligible,1);
   assert.equal(memberBreakdown(make(['2025-0810','2025-0810R','2025-0810M'])).topics.eligible,0,'one file');
 });
+
+test('tracking decision tags preserves breakdown counts and ordering for repeated procedures',()=>{
+  const refs=['2025-0271','2025-0810','2025-0810R','2025-0900'];
+  const rows=[sitting('A'.repeat(20)+'aBnw'+'W'.repeat(40),index=>{
+    if(index>=23)return [[],[],[]];
+    return [[refs[index%refs.length]],['9','7'],['FRA','DEU']];
+  })];
+  for(const [scope,count] of [['all',21],['final',20]]) {
+    const unfiltered=memberBreakdown(rows,scope);
+    const {decisionTags,...filtered}=memberBreakdown(rows,scope,true);
+    assert.equal(unfiltered.decisionTags,null);
+    assert.deepEqual(filtered,{overall:unfiltered.overall,topics:unfiltered.topics,countries:unfiltered.countries});
+    assert.deepEqual(filtered.topics.rows.map(row=>[row.key,row.comparable]),[['topic:7',count],['topic:9',count]]);
+    assert.deepEqual(filtered.countries.rows.map(row=>[row.key,row.comparable]),[['country:DEU',count],['country:FRA',count]]);
+    const firstUntagged=scope==='all'?23:24;
+    assert.deepEqual([...decisionTags.keys()],[
+      ...Array.from({length:count},(_,index)=>'D'+index),
+      ...Array.from({length:64-firstUntagged},(_,index)=>'D'+(firstUntagged+index)),
+    ]);
+    assert.deepEqual(decisionTags.get('D0'),['topic:9','topic:7','country:FRA','country:DEU']);
+    assert.deepEqual(decisionTags.get('D24'),[]);
+  }
+});

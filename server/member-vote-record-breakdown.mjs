@@ -14,9 +14,30 @@ export const baseProcedure=id=>String(id).replace(/[A-Z]+$/,'');
 // [decisionId, procedures, microthesaurusIds, countryIds] entry per decision.
 // Abstentions and uncomparable votes are not comparable votes. A vote without
 // a tag counts towards the overall share only.
-export function memberBreakdown(rows,scope='all') {
+export function memberBreakdown(rows,scope='all',includeDecisionTags=false) {
   const lists={topic:new Map(),country:new Map()};
-  const decisionTags=new Map();
+  const decisionTags=includeDecisionTags?new Map():null;
+  const baseProcedures=new Map();
+  function countTags(map,prefix,ids,kind,procedures,keys) {
+    for(const id of ids) {
+      const key=prefix+id;
+      if(keys)keys.push(key);
+      let row=map.get(key);
+      if(!row) {
+        row={key,withGroup:0,against:0,procedures:new Set()};
+        map.set(key,row);
+      }
+      if(kind==='w')row.withGroup++;else row.against++;
+      for(const procedure of procedures) {
+        let base=baseProcedures.get(procedure);
+        if(base===undefined) {
+          base=baseProcedure(procedure);
+          baseProcedures.set(procedure,base);
+        }
+        row.procedures.add(base);
+      }
+    }
+  }
   let withGroup=0,against=0;
   for(const {vector,tags} of rows) {
     for(let index=0;index<vector.length;index++) {
@@ -27,14 +48,10 @@ export function memberBreakdown(rows,scope='all') {
       if(kind==='w')withGroup++;else against++;
       const entry=tags[index];if(!entry)continue;
       const [decisionId,procedures,micro,countries]=entry;
-      decisionTags.set(decisionId,[...micro.map(id=>'topic:'+id),...countries.map(id=>'country:'+id)]);
-      for(const [map,keys] of [[lists.topic,micro.map(id=>'topic:'+id)],[lists.country,countries.map(id=>'country:'+id)]])
-        for(const key of keys) {
-          const row=map.get(key)||{key,withGroup:0,against:0,procedures:new Set()};
-          if(kind==='w')row.withGroup++;else row.against++;
-          for(const procedure of procedures)row.procedures.add(baseProcedure(procedure));
-          map.set(key,row);
-        }
+      const keys=decisionTags?[]:null;
+      countTags(lists.topic,'topic:',micro,kind,procedures,keys);
+      countTags(lists.country,'country:',countries,kind,procedures,keys);
+      if(decisionTags)decisionTags.set(decisionId,keys);
     }
   }
   const comparable=withGroup+against,overall=comparable?withGroup/comparable:null;
