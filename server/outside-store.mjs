@@ -132,11 +132,14 @@ function agendasFor(store, generation, ids) {
   const agendas=sourceWorks(store,generation,'outside:agenda:',ids);
   const procedures=sourceWorks(store,generation,'outside:procedure:',[...agendas.values()].flatMap(work=>work.procedureIds));
   return new Map([...ids].map(id => {
-    const work = agendas.get(String(id));
-    if (!work) return [id,null];
-    return [id,{...work,procedures:work.procedureIds.map(id => {
-      const procedure = procedures.get(String(id));
-      return {id,type:procedure?.type || null,source:procedure?.source || null};
+    const key = String(id);
+    if (!agendas.has(key)) return [id,null];
+    const work = agendas.get(key);
+    return [id,{...work,procedures:work.procedureIds.map(pid => {
+      const pkey = String(pid);
+      if (!procedures.has(pkey)) return {id:pid,type:null,source:null};
+      const procedure = procedures.get(pkey);
+      return {id:pid,type:procedure.type || null,source:procedure.source || null};
     })}];
   }));
 }

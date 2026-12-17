@@ -682,6 +682,10 @@ test('agenda and procedure sources are read in one indexed batch each with uncha
   assert.deepEqual(saw.procedures,[{id:known,type:'COD',source},{id:unknown,type:null,source:null},{id:known,type:'COD',source}]);
   assert.equal(detail.agendas.some(item=>item.id===missing),false);
 
+  // Stored JSON null procedure stays distinguishable from an absent procedure.
+  store.db.prepare("INSERT OR REPLACE INTO sources(generation,key,kind,body,fetched_at) VALUES (?,?,'outside-procedure','null',?)").run(generation,'outside:procedure:'+unknown,saved.fetchedAt);
+  assert.throws(()=>outsideDirectory(store,query),TypeError);
+
   // Without any procedure the second batch is not issued.
   for(const row of fixture.agendas)store.putSource(generation,'outside:agenda:'+row.activity.activity_id,'outside-agenda',{...outsideAgenda(row.activity,row.retrievedAt,row.sourceUrl),procedureIds:[]},saved.fetchedAt);
   assert.equal(observe(()=>outsideDirectory(store,query)).batches.length,1);
