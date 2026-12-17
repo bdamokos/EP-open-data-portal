@@ -40,6 +40,15 @@ const week='2026-10-05',date='2026-10-07',id='MTG-PL-'+date;
 const periods={collect:async()=>({weeks:[{week,sittings:[{sittingId:id,date}]}]})};
 const clock=()=>Date.parse('2026-11-06T12:00:00Z');
 const observedSpeechDay=()=>({records:[{id:'chair',date,type:'chair',parentIds:[],people:[]}]});
+test('retained week votes use the serving generation without a status census',async()=>{
+ const options={periods,clock,readSpeechFacts:observedSpeechDay,pressStore:{}};
+ let reads=0;
+ const store={servingGeneration:()=>{reads++;return 0;},status:()=>assert.fail('unexpected status census')};
+ const result=await weekStory({week},{...options,store});
+ assert.equal(reads,1);
+ const fallback=await weekStory({week},{...options,store:{status:()=>{reads++;return {servingGeneration:0};}}});
+ assert.equal(reads,2);assert.deepEqual(result,fallback);
+});
 test('unfinished weeks do not read votes, press or corpus',async()=>{
  const result=await weekStory({week:'2026-11-09'},{periods,clock,readSpeechFacts:()=>assert.fail()});assert.equal(result.status,'unavailable');assert.deepEqual(result.highlights,[]);
 });

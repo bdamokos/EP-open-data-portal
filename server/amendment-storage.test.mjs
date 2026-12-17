@@ -127,40 +127,78 @@ test('the offline command fences writers, resumes both directions and preserves 
   } finally {restored.close();}
 });
 
-test('contributor pages in both layouts check wording only for the selected page or committee filter',t=>{
-  const {directory}=fixture(t),options={procedures:['2026-0001'],limit:1};
+test('contributor body probes follow distinct page IDs and committee filtering precedes pagination in both layouts',t=>{
+  const {directory}=fixture(t),options={procedures:['2026-0001','2026-0002'],limit:1};
   const read=store=>{
+    const {db}=store,prepare=db.prepare.bind(db),plans=[],details=[],filters=[];
+    db.function('detail_probe',(id,value)=>{details.push(id);return value;});
+    db.function('committee_probe',(id,value)=>{filters.push(id);return value;});
+    t.mock.method(db,'prepare',sql=>{
+      if(sql.includes('FROM amendment_contributors contributor')){
+        const committee=sql.includes("'$.committees'");
+        plans.push(prepare('EXPLAIN QUERY PLAN '+sql).all(2,JSON.stringify(options.procedures),2,0,...(committee?['IMCO']:[])).map(row=>row.detail).join('\n'));
+        sql=sql.replace("json_each(amendment.body,'$.committees')","json_each(committee_probe(amendment.id,amendment.body),'$.committees')");
+      }
+      if(sql.includes('FROM json_each(?) ids CROSS JOIN amendments')){
+        const plan=prepare('EXPLAIN QUERY PLAN '+sql).all('[]',2).map(row=>row.detail).join('\n');
+        assert.match(plan,/SEARCH (?:amendment|r) USING INDEX .* \(generation=\? AND id=\?\)/);
+        if(layout(db)==='view')assert.match(plan,/SEARCH b USING INTEGER PRIMARY KEY/);
+        sql=sql.replace("json_extract(amendment.body,'$.targetDocumentId')","detail_probe(amendment.id,json_extract(amendment.body,'$.targetDocumentId'))");
+      }
+      return prepare(sql);
+    });
     const first=amendmentContributors(store,options);
+    assert.deepEqual(details.splice(0),[id(1)],'two contributors including the lookahead share one body');
     const second=amendmentContributors(store,{...options,offset:first.next});
+    assert.deepEqual(details.splice(0),[id(1),id(2)]);
     const committee=amendmentContributors(store,{...options,committee:'IMCO'});
+    assert.deepEqual(filters.sort(),[id(1),id(2),id(3)]);
+    assert.deepEqual(details.splice(0),[id(2)]);
     assert.equal(first.next,1);
     assert.notEqual(first.items[0].personId,second.items[0].personId);
-    assert.equal(committee.items.length,1);
-    return {first,second,committee};
+    assert.equal(committee.items[0].id,id(2));assert.equal(committee.next,1);
+    const last=amendmentContributors(store,{...options,committee:'IMCO',offset:committee.next});
+    assert.equal(last.next,null);assert.equal(last.truncated,false);
+    assert.deepEqual([committee,last].map(p=>p.items[0].personId),['42','43']);
+    assert.equal(plans.length,4);
+    if(layout(db)==='view'){
+      assert.match(plans[0],/COVERING INDEX sqlite_autoindex_amendment_rows_1 \(generation=\? AND id=\?\)/);
+      assert.doesNotMatch(plans[0],/SEARCH b USING INTEGER PRIMARY KEY/);
+      assert.equal([...plans[2].matchAll(/SEARCH b USING INTEGER PRIMARY KEY/g)].length,1);
+    }
+    return JSON.stringify({first,second,committee,last});
   };
   const legacy=open(directory);
   let expected;
   try {
-    legacy.transaction(()=>amendmentRowWriter(legacy.db)(2,id(1),target,date,'unavailable',JSON.stringify(record(1,{committees:[{code:'IMCO'}]}))));
+    legacy.transaction(()=>amendmentRowWriter(legacy.db)(2,id(2),target,date,'unavailable',JSON.stringify(record(2,{committees:[{code:'IMCO'}],procedureIds:options.procedures}))));
     expected=read(legacy);
   }finally{legacy.close();}
   migrate(directory);
   const shared=open(directory);
+  try {assert.equal(read(shared),expected);}finally{shared.close();}
+});
+
+for(const shared of [false,true])test(`repeated ${shared?'shared':'legacy'} document pages reuse only raw rows from the same revision`,t=>{
+  const {directory}=fixture(t);
+  if(shared)migrate(directory);
+  const writer=open(directory),reader=new ActivityStore(directory,{clock,readOnly:true});
   try {
-    const prepare=shared.db.prepare.bind(shared.db),plans=[];
-    t.mock.method(shared.db,'prepare',sql=>{
-      if(sql.includes('FROM amendment_contributors contributor')){
-        const committee=sql.includes("'$.committees'");
-        plans.push(prepare('EXPLAIN QUERY PLAN '+sql).all(2,JSON.stringify(options.procedures),2,0,...(committee?['IMCO']:[])).map(row=>row.detail).join('\n'));
-      }
+    const prepare=reader.db.prepare.bind(reader.db);let reads=0;
+    t.mock.method(reader.db,'prepare',sql=>{
+      if(sql.startsWith('SELECT source.body FROM (SELECT generation,id,date,target,number FROM amendment_page_reads'))reads++;
       return prepare(sql);
     });
-    assert.deepEqual(read(shared),expected);
-    assert.equal(plans.length,3);
-    assert.match(plans[0],/COVERING INDEX sqlite_autoindex_amendment_rows_1 \(generation=\? AND id=\?\)/);
-    assert.equal([...plans[0].matchAll(/SEARCH b USING INTEGER PRIMARY KEY/g)].length,1);
-    assert.equal([...plans[2].matchAll(/SEARCH b USING INTEGER PRIMARY KEY/g)].length,2);
-  }finally{shared.close();}
+    const read=options=>reader.readSnapshot(()=>amendmentsPage(reader,{document:target,...options}));
+    const first=read({limit:500});
+    first.items[0].authors.length=0;
+    const options={document:target,limit:500,language:'fr'};
+    assert.equal(JSON.stringify(read(options)),JSON.stringify(amendmentsPage(writer,options)));
+    assert.equal(reads,1);
+    writer.transaction(()=>amendmentRowWriter(writer.db)(2,id(1),target,date,'unavailable',JSON.stringify(record(1,{authors:[{personId:'99',status:'resolved'}]}))));
+    assert.equal(read(options).items[0].authors[0].personId,'99');assert.equal(reads,2);
+    assert.equal(read({...options,offset:2}).items[0].id,id(2));assert.equal(reads,3);
+  }finally{reader.close();writer.close();}
 });
 
 for(const batched of [false,true])test(`shared ${batched?'batched':'atomic'} rotation and later writes store only new bodies`,t=>{

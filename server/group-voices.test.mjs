@@ -207,3 +207,65 @@ test('group topic counts use indexed joins and stay exact across statuses withou
  const page=groupVoicesPage(store,query('part=contributions&subject=oeil:7.30.30.06'));assert.equal(page.knownTotal,1);assert.equal(page.total,null);assert.deepEqual(page.contributions.map(c=>[c.id,c.topics]),[[voices[0].id,['oeil:3.10.01','oeil:7.30.30.06']]]);
  const plan=store.db.prepare("EXPLAIN QUERY PLAN SELECT json_extract(r.body,'$.status') FROM record_topic_records r INDEXED BY topic_record_status WHERE r.generation=? AND r.id=?").all(1,'x');assert(plan.some(p=>/COVERING INDEX topic_record_status/.test(p.detail)));
 });
+
+test('month discovery seeks across gaps, respects the term boundary and keeps only the newest 100 months',t=>{
+ const store=setup(t),{generation}=store.beginCycle(),{db}=store;
+ const put=db.prepare("INSERT INTO group_voice_observations VALUES (?,?,?,'{}')");
+ const expected=db.prepare("SELECT DISTINCT substr(date,1,7) month FROM group_voice_observations WHERE generation=? AND date>='2024-07-16' ORDER BY month DESC LIMIT 100");
+ const prepare=db.prepare.bind(db);let plan;
+ t.mock.method(db,'prepare',sql=>{
+  if(sql.includes('WITH RECURSIVE months'))plan=prepare('EXPLAIN QUERY PLAN '+sql).all(generation).map(r=>r.detail).join('\n');
+  return prepare(sql);
+ });
+ const compare=()=>assert.deepEqual(groupVoicesPage(store,query()).months,expected.all(generation).map(r=>r.month));
+ compare();
+ put.run(generation+1,'other','2026-03-01');
+ for(const day of ['2024-07-15','2024-07-16','2024-07-31','2024-12-01','2025-01-31','2026-10-01'])put.run(generation,day,day);
+ compare();
+ assert.match(plan,/SEARCH group_voice_observations USING COVERING INDEX group_voice_observation_date \(generation=\? AND date>\? AND date<\?\)/);
+ assert.doesNotMatch(plan,/SCAN group_voice_observations/);
+ store.transaction(()=>{for(let i=0;i<105;i++)put.run(generation,'later'+i,new Date(Date.UTC(2027,i,1)).toISOString().slice(0,10));});
+ compare();
+});
+
+test('all-group counts are shared across requests but never across mutations or rolled-back snapshots',async t=>{
+ const {writeTopicProjection}=await import('./topics-store.mjs');
+ const store=setup(t),{generation}=store.beginCycle(),worker=new ActivityWorker(store,{clock:now});
+ initializeGroupVoices(worker,generation,[]);
+ const a=speech(),key='oeil:3.10.01';
+ store.putSource(generation,'/speeches/'+a.activity_id,'speech',{groupVoices:groupVoiceProjection(a,{fetchedAt:stamp})},stamp);store.publish(generation);
+ writeTopicProjection(store,{records:[{id:a.activity_id,kind:'speech',date:a.activity_date,members:['42'],status:'classified',assignments:[{key,role:'topic',paths:[]}]}],concepts:[{key,role:'topic',labels:{en:'Topic'}}]});
+ const reader=new ActivityStore(path.dirname(store.filename),{clock:now,readOnly:true});t.after(()=>reader.close());
+ const {db}=reader,prepare=db.prepare.bind(db);let reads=0;
+ t.mock.method(db,'prepare',sql=>{
+  const statement=prepare(sql);
+  if(sql.includes('COUNT(DISTINCT d.speech)')){
+   const method=sql.includes('GROUP BY')?'all':'get',run=statement[method].bind(statement);
+   statement[method]=(...args)=>{reads++;return run(...args);};
+  }
+  return statement;
+ });
+ // Like the topic reader worker, keep the connection but not the store wrapper.
+ const read=params=>reader.readSnapshot(()=>groupVoicesPage({db,clock:now,get:k=>reader.get(k),readSnapshot:fn=>fn()},query(params)));
+ const sd=page=>page.groupSubjects.find(g=>g.id==='S_D');
+ const first=read(),cold=reads;
+ assert(cold>0);assert.equal(sd(first).subjects[key],1);
+ sd(first).subjects[key]=55;
+ const params='group=PPE&lang=fr&limit=1&offset=1',other=read(params);
+ assert.equal(reads,cold);assert.equal(sd(other).subjects[key],1);
+ assert.equal(JSON.stringify(other),JSON.stringify(groupVoicesPage(store,query(params))));
+ assert.equal(sd(read('period=2026-09')).total,0);assert.equal(reads,2*cold);
+ for(let month=1;month<=8;month++)read('period=2026-0'+month);
+ const before=reads;read();assert.equal(reads,before+cold,'oldest window was evicted');
+ store.db.exec('BEGIN');
+ try{
+  store.db.exec('DELETE FROM group_voice_designations');
+  assert.equal(sd(groupVoicesPage(store,query())).total,0);
+  assert.equal(sd(read()).total,1);
+ }finally{store.db.exec('ROLLBACK');}
+ assert.equal(sd(groupVoicesPage(store,query())).total,1);
+ store.db.exec('DELETE FROM record_topic_memberships');
+ assert.deepEqual(sd(read()).subjects,{});assert.deepEqual(sd(groupVoicesPage(store,query())).subjects,{});
+ store.db.exec('DELETE FROM group_voice_designations');
+ assert.equal(sd(read()).total,0);assert.equal(sd(groupVoicesPage(store,query())).total,0);
+});

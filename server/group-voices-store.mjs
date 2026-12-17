@@ -118,7 +118,10 @@ function localized(titles,language){
 // Summary uses only indexed scalar designation rows. Source bodies are read at
 // most once per person for a name, and only for the bounded contribution page.
 // Nothing here reads raw XML, refreshes a source or infers group membership.
-export function groupVoicesPage(store,query){return store.readSnapshot(()=>groupVoicesSnapshot(store,query));}
+export function groupVoicesPage(store,query){
+  const nested=store.db.isTransaction;
+  return store.readSnapshot(()=>groupVoicesSnapshot(store,query,nested));
+}
 // Topic keys come from indexed memberships and resolution from the record
 // status index; full records are never read per contribution. CROSS JOIN keeps
 // the bounded designation range as the outer loop over membership probes.
@@ -129,17 +132,66 @@ function topicSql(store){
   return {
     keys:store.db.prepare(`SELECT DISTINCT d.speech,m.key FROM (${scopeSql}) d CROSS JOIN record_topic_memberships m ON m.generation=? AND m.record_id=d.speech JOIN record_topic_concepts c ON c.generation=m.generation AND c.key=m.key AND c.role='topic'`),
     unresolved:store.db.prepare(`SELECT DISTINCT d.speech FROM (${scopeSql}) d LEFT JOIN record_topic_records r${statusIndex} ON r.generation=? AND r.id=d.speech WHERE ${unresolvedSql}`),
-    counts:store.db.prepare(`SELECT m.key,COUNT(DISTINCT d.speech) n FROM (${scopeSql}) d CROSS JOIN record_topic_memberships m ON m.generation=? AND m.record_id=d.speech JOIN record_topic_concepts c ON c.generation=m.generation AND c.key=m.key AND c.role='topic' GROUP BY m.key`),
-    totals:store.db.prepare(`SELECT COUNT(DISTINCT d.speech) contributions,COUNT(DISTINCT d.person) speakers,COUNT(DISTINCT CASE WHEN ${unresolvedSql} THEN d.speech END) unresolved FROM (${scopeSql}) d LEFT JOIN record_topic_records r${statusIndex} ON r.generation=? AND r.id=d.speech`),
+    aggregates:()=>({
+      counts:store.db.prepare(`SELECT m.key,COUNT(DISTINCT d.speech) n FROM (${scopeSql}) d CROSS JOIN record_topic_memberships m ON m.generation=? AND m.record_id=d.speech JOIN record_topic_concepts c ON c.generation=m.generation AND c.key=m.key AND c.role='topic' GROUP BY m.key`),
+      totals:store.db.prepare(`SELECT COUNT(DISTINCT d.speech) contributions,COUNT(DISTINCT d.person) speakers,COUNT(DISTINCT CASE WHEN ${unresolvedSql} THEN d.speech END) unresolved FROM (${scopeSql}) d LEFT JOIN record_topic_records r${statusIndex} ON r.generation=? AND r.id=d.speech`),
+    }),
   };
 }
-function groupVoicesSnapshot(store,query){
+// Seek backwards to the last observed date strictly before each YYYY-MM
+// prefix. Missing months cost no probes and the term starts mid-July.
+function observedMonths(db,generation){
+  return db.prepare(`WITH RECURSIVE months(month) AS (
+    SELECT substr(MAX(date),1,7) FROM group_voice_observations WHERE generation=?1 AND date>='2024-07-16'
+    UNION ALL
+    SELECT (SELECT substr(MAX(date),1,7) FROM group_voice_observations
+      WHERE generation=?1 AND date>='2024-07-16' AND date<months.month)
+    FROM months WHERE month IS NOT NULL LIMIT 100
+  ) SELECT month FROM months WHERE month IS NOT NULL ORDER BY month DESC`).all(generation).map(r=>r.month);
+}
+
+// Workers reuse a connection across snapshots but create a new store wrapper
+// each time. data_version tracks external commits, total_changes local writes.
+// Never cache a caller's uncommitted changes, which may subsequently roll back.
+const aggregateCaches=new WeakMap();
+function groupAggregates(db,nested,generation,topicGeneration,query,sql){
+  const changes=db.prepare('SELECT total_changes() n').get().n;
+  let cache,key;
+  // A nested snapshot is safe on the workers' read-only connections, where
+  // total_changes stays zero. Bypass it on a connection that has written.
+  if(!nested||changes===0){
+    const revision=db.prepare('PRAGMA data_version').get().data_version;
+    cache=aggregateCaches.get(db);
+    if(!cache||cache.revision!==revision||cache.changes!==changes){
+      cache={revision,changes,windows:new Map()};
+      aggregateCaches.set(db,cache);
+    }
+    key=JSON.stringify([generation,topicGeneration,query.from,query.to]);
+    const hit=cache.windows.get(key);
+    if(hit){cache.windows.delete(key);cache.windows.set(key,hit);return hit;}
+  }
+  const aggregate=sql?.aggregates();
+  const overflow=db.prepare('SELECT 1 FROM group_voice_designations WHERE generation=? AND group_id=? AND date>=? AND date<=? ORDER BY date DESC,speech,person LIMIT 1 OFFSET ?');
+  const fallback=sql?null:db.prepare(`SELECT COUNT(DISTINCT speech) contributions,COUNT(DISTINCT person) speakers FROM (${scopeSql})`);
+  const groups=Object.keys(GROUP_VOICE_GROUPS).map(id=>{
+    const args=[generation,id,query.from,query.to];
+    const counts=aggregate?aggregate.counts.all(...args,topicGeneration):[];
+    const totals=aggregate?aggregate.totals.get(...args,topicGeneration):fallback.get(...args);
+    return {id,counts,totals,truncated:Boolean(overflow.get(...args,GROUP_VOICE_LIMITS.rows))};
+  });
+  if(cache){
+    cache.windows.set(key,groups);
+    if(cache.windows.size>8)cache.windows.delete(cache.windows.keys().next().value);
+  }
+  return groups;
+}
+function groupVoicesSnapshot(store,query,nested){
   const generation=generationOf(store),range=scopeRows(store,generation,query),truncated=range.truncated;
   const topics=new RecordTopics(store),topicGeneration=topics.state?.generation,sql=topicGeneration?topicSql(store):null,topicLabels={};
   const label=key=>{if(!(key in topicLabels)){const c=topics.concept(key,query.language);topicLabels[key]={label:c?.label||key,labelLanguage:c?.labelLanguage||null,...(c?.labelSource?{labelSource:c.labelSource}:{})};}return key;};
-  const scope=group=>[generation,group,query.from,query.to,topicGeneration];
-  const keys=new Map(),unresolved=new Set(sql?sql.unresolved.all(...scope(query.group)).map(r=>r.speech):range.rows.map(r=>r.speech));
-  if(sql)for(const r of sql.keys.all(...scope(query.group))){if(!keys.has(r.speech))keys.set(r.speech,[]);keys.get(r.speech).push(label(r.key));}
+  const scope=[generation,query.group,query.from,query.to,topicGeneration];
+  const keys=new Map(),unresolved=new Set(sql?sql.unresolved.all(...scope).map(r=>r.speech):range.rows.map(r=>r.speech));
+  if(sql)for(const r of sql.keys.all(...scope)){if(!keys.has(r.speech))keys.set(r.speech,[]);keys.get(r.speech).push(label(r.key));}
   for(const list of keys.values())list.sort((a,b)=>a.localeCompare(b));
   const rows=range.rows.map(r=>({...r,topicKnown:!unresolved.has(r.speech),topicKeys:keys.get(r.speech)||[]})),unknownTopics=new Set(rows.filter(r=>!r.topicKnown).map(r=>r.speech)).size;
   const topicAvailability={state:!topics.state?'unavailable':unknownTopics?'partial':'available',unresolvedContributions:unknownTopics};
@@ -158,13 +210,16 @@ function groupVoicesSnapshot(store,query){
   if(query.part==='summary'){
     const grouped=new Map();
     for(const row of rows){let person=grouped.get(row.person);if(!person){person={...identity(store,generation,row.person,row.speech),total:0,subjects:{},days:{}};grouped.set(row.person,person)}person.total++;person.days[row.date]=(person.days[row.date]||0)+1;for(const key of row.topicKeys)person.subjects[key]=(person.subjects[key]||0)+1;}
-    return {...page,ready:Boolean(topics.state),groupSubjects:Object.keys(GROUP_VOICE_GROUPS).map(id=>{
-      // One indexed aggregate per group; counts stay exact over the same rows.
-      const subjects={},args=scope(id);if(sql)for(const r of sql.counts.all(...args))subjects[label(r.key)]=r.n;
-      const totals=sql?sql.totals.get(...args):(t=>({...t,unresolved:t.contributions}))(store.db.prepare(`SELECT COUNT(DISTINCT speech) contributions,COUNT(DISTINCT person) speakers FROM (${scopeSql})`).get(generation,id,query.from,query.to));
-      return {id,total:totals.contributions,speakerTotal:totals.speakers,subjects,unresolvedContributions:totals.unresolved,truncated:Boolean(store.db.prepare('SELECT 1 FROM group_voice_designations WHERE generation=? AND group_id=? AND date>=? AND date<=? ORDER BY date DESC,speech,person LIMIT 1 OFFSET ?').get(generation,id,query.from,query.to,GROUP_VOICE_LIMITS.rows))};}),groups:Object.entries(GROUP_VOICE_GROUPS).map(([id,label])=>({id,label})),subjects:Object.entries(topicLabels).map(([id,metadata])=>({id,...metadata})),
+    // Replay topic keys in SQL order after the selected group's keys. Labels
+    // and all response objects are local to the request, including cache hits.
+    const groupSubjects=groupAggregates(store.db,nested,generation,topicGeneration,query,sql).map(({id,counts,totals,truncated})=>{
+      const subjects={};
+      for(const r of counts)subjects[label(r.key)]=r.n;
+      return {id,total:totals.contributions,speakerTotal:totals.speakers,subjects,unresolvedContributions:totals.unresolved??totals.contributions,truncated};
+    });
+    return {...page,ready:Boolean(topics.state),groupSubjects,groups:Object.entries(GROUP_VOICE_GROUPS).map(([id,label])=>({id,label})),subjects:Object.entries(topicLabels).map(([id,metadata])=>({id,...metadata})),
       people:[...grouped.values()].sort((a,b)=>b.total-a.total||(a.name||a.id).localeCompare(b.name||b.id)),
-      months:store.db.prepare("SELECT DISTINCT substr(date,1,7) AS month FROM group_voice_observations WHERE generation=? AND date>='2024-07-16' ORDER BY month DESC LIMIT 100").all(generation).map(r=>r.month),
+      months:observedMonths(store.db,generation),
       subjectMethod:'Official document classifications and exact debate or procedure context. Topic counts can overlap; totals count distinct speaking designations.'};
   }
   return page;

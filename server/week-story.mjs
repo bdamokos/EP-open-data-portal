@@ -22,7 +22,7 @@ export async function weekStory(query,{store=null,periods=votePeriods,snapshots=
   const empty={version:WEEK_STORY_VERSION,week:query.week,status:'unavailable',stories:[],highlights:[],press:{}};
   const calendar=await periods.collect(),ids=finishedWeekSittings(calendar,query.week,brusselsDay(clock()));
   if(!ids.length)return empty;
-  const projected=snapshots!==sittingSnapshots?await projectWeekVoteFacts(ids,{store,snapshots}):await retainedWeekVoteFacts({ids,directory:absolutePathFromEnvironment('ACTIVITY_INDEX_DIR'),generation:store?.status().servingGeneration});
+  const projected=snapshots!==sittingSnapshots?await projectWeekVoteFacts(ids,{store,snapshots}):await retainedWeekVoteFacts({ids,directory:absolutePathFromEnvironment('ACTIVITY_INDEX_DIR'),generation:store?.servingGeneration?store.servingGeneration():store?.status().servingGeneration});
   const {votes,storyVotes,completeVotes}=projected,agenda=new Map(projected.agenda.map(item=>[item.agendaItemId,item]));
   const dates=ids.map(id=>id.slice(7,17)),facts=await readSpeechFacts({dates});
   // No held rows on a requested sitting date is a gap, not an observed zero.
