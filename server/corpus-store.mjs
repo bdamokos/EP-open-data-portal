@@ -9,7 +9,7 @@ import {sourceMissing, missingSourceDelay, transientSourceDelay, confirmSourceRe
 import {languagePreference} from './language-order.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID, createHash } from 'node:crypto';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { zstdCompressSync, zstdDecompressSync } from 'node:zlib';
 import path from 'node:path';
@@ -76,19 +76,32 @@ const mondayOf=date=>{
   if(!Number.isFinite(day.getTime())||day.toISOString().slice(0,10)!==date)return null;
   day.setUTCDate(day.getUTCDate()-(day.getUTCDay()+6)%7);return day.toISOString().slice(0,10);
 };
+const SPEECH_READ_TRIGGERS=Object.freeze([
+  'speech_metadata_catalog_insert','speech_metadata_catalog_update','speech_metadata_catalog_delete',
+  'speech_catalog_clean_insert','speech_catalog_clean_update','speech_catalog_dirty_delete',
+  'week_cloud_scope_speech_metadata_INSERT','week_cloud_scope_speech_metadata_UPDATE','week_cloud_scope_speech_metadata_DELETE',
+  'week_cloud_scope_speech_catalog_INSERT','week_cloud_scope_speech_catalog_UPDATE','week_cloud_scope_speech_catalog_DELETE',
+  'week_cloud_inputs_speech_catalog_INSERT','week_cloud_inputs_speech_catalog_UPDATE','week_cloud_inputs_speech_catalog_DELETE',
+  'week_cloud_inputs_meta_INSERT','week_cloud_inputs_meta_UPDATE','week_cloud_inputs_meta_DELETE',
+  'week_cloud_INSERT_NEW','week_cloud_DELETE_OLD','week_cloud_UPDATE_OLD','week_cloud_UPDATE_NEW',
+]);
+const SPEECH_READ_TRIGGER_LIST=SPEECH_READ_TRIGGERS.map(name=>`'${name}'`).join(',');
 // What a metadata read of these speeches or sittings depends on, in one small
 // statement. Triggers advance a week's revision for each metadata change that
 // can reach it, including the earlier speeches role reuse reads, and the input
 // revision for catalogue readiness. Null when those triggers are not in place.
-// The corpus-wide speech revision is only quoted in answers, so it stays apart.
+// The corpus-wide speech revision is only quoted in answers, so its decimal
+// width stays in state (for byte-budget parity) while its exact value stays apart.
 export function speechReadState(db,{dates=[],sourceIds=[],websiteSitting=null}) {
   const weeks=[...new Set([...dates,...sourceIds.map(id=>id.slice(7,17)),...(websiteSitting===null?[]:[websiteSitting])].map(mondayOf))].sort();
   if(!weeks.length||weeks.includes(null))return null;
   const row=db.prepare(`SELECT (SELECT value FROM meta WHERE key='weekCloudSchema') schema,(SELECT value FROM meta WHERE key='speechReadRevision') evidence,
+    (SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name IN (${SPEECH_READ_TRIGGER_LIST})) triggers,
     (SELECT revision FROM week_cloud_inputs WHERE id=1) inputs,EXISTS(SELECT 1 FROM speech_catalog_dirty) pending,
     (SELECT json_group_object(value,(SELECT revision FROM week_cloud_revisions WHERE week=w.value)) FROM json_each(?) w) weeks`).get(JSON.stringify(weeks));
-  if(parse(row.schema)!==WEEK_CLOUD_SCHEMA)return null;
-  return {state:JSON.stringify([row.inputs,row.pending,row.weeks]),evidenceRevision:parse(row.evidence)};
+  if(parse(row.schema)!==WEEK_CLOUD_SCHEMA||row.triggers!==SPEECH_READ_TRIGGERS.length)return null;
+  const evidence=parse(row.evidence),evidenceWidth=Number.isSafeInteger(evidence)?String(evidence).length:null;
+  return {state:JSON.stringify([row.inputs,row.pending,row.weeks,evidenceWidth]),evidenceRevision:evidence};
 }
 
 function matchRanges(marked,limit) {
@@ -120,6 +133,7 @@ export class CorpusStore {
     this.filename=path.join(directory,'corpus-v1.sqlite');
     this.initializeIndexes=!readOnly&&(initializeIndexes||!existsSync(this.filename));
     this.db=observeSqlite(new DatabaseSync(this.filename,{readOnly}),'corpus');
+    try {const {dev,ino}=statSync(this.filename,{bigint:true});this.fileIdentity=JSON.stringify([this.filename,String(dev),String(ino)]);}catch{this.fileIdentity=null;}
     this.db.function('speech_order_ms',{deterministic:true},(start,date)=>{const value=Date.parse(start||date);return Number.isFinite(value)?value:null;});
     this.db.function('question_addressee_ids',{deterministic:true},body=>body===null?null:JSON.stringify(questionAddressees(parse(body)).map(item=>item.id)));
     if(!this.initializeIndexes) {
@@ -620,7 +634,7 @@ export class CorpusStore {
     return this.snapshot(()=>{
       const result=read();if(!params.revisioned)return result;
       const keep=!result.records.some(record=>record.metadataUnavailable);
-      return {state:keep?speechReadState(this.db,params)?.state??null:null,json:JSON.stringify(result)};
+      return {identity:this.fileIdentity,state:keep?speechReadState(this.db,params)?.state??null:null,json:JSON.stringify(result)};
     });
   }
   speechDataSnapshot(params,cloudOnly=false) {

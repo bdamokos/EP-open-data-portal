@@ -12,7 +12,9 @@ import {setTimeout as delay} from 'node:timers/promises';
 // interactive consumers never create a corpus, acquire its lease or refresh it.
 const corpusDirectory=()=>{
   const current=absolutePathFromEnvironment('CORPUS_DIR');
-  return booleanFromEnvironment('CORPUS_ENABLED')&&current&&existsSync(path.join(current,'corpus-v1.sqlite'))?current:null;
+  const found=booleanFromEnvironment('CORPUS_ENABLED')&&current&&existsSync(path.join(current,'corpus-v1.sqlite'))?current:null;
+  if(!found)closeSpeechReadProbe();
+  return found;
 };
 
 // Every read starts a worker and unpacks its rows again, so recent answers are
@@ -38,17 +40,29 @@ const speechAnswers=new KeptAnswers({maxEntries:64,maxBytes:16*1024*1024}),weekA
 // One idle read-only connection checks the state on the API thread: a few
 // indexed rows, never a speech body. Any failure leaves the read to a worker.
 let probe;
-function currentState(current,params) {
+export function closeSpeechReadProbe() {
+  if(!probe)return;
+  try{probe.db.close();}catch{}
+  probe=null;
+}
+function fileIdentity(current) {
   try {
-    const file=path.join(current,'corpus-v1.sqlite'),{dev,ino}=statSync(file,{bigint:true}),identity=JSON.stringify([file,String(dev),String(ino)]);
+    const file=path.join(current,'corpus-v1.sqlite'),{dev,ino}=statSync(file,{bigint:true});
+    return JSON.stringify([file,String(dev),String(ino)]);
+  }catch {return null;}
+}
+function currentState(current,params) {
+  const identity=fileIdentity(current);
+  if(!identity){closeSpeechReadProbe();return null;}
+  try {
     if(probe?.identity!==identity) {
-      probe?.db.close();probe=null;
-      const db=new DatabaseSync(file,{readOnly:true});
+      closeSpeechReadProbe();
+      const db=new DatabaseSync(path.join(current,'corpus-v1.sqlite'),{readOnly:true});
       try {db.exec('PRAGMA busy_timeout=0; PRAGMA query_only=ON; PRAGMA cache_size=-256;');}catch(error){db.close();throw error;}
       probe={identity,db};
     }
     const found=speechReadState(probe.db,params);return found&&{...found,identity};
-  }catch {return null;}
+  }catch {closeSpeechReadProbe();return null;}
 }
 // Role evidence quotes the corpus-wide speech revision, which any speech write
 // advances. State the current one, as a fresh read would.
@@ -60,13 +74,13 @@ function parseAnswer(json,evidenceRevision) {
   return result;
 }
 async function keptRead(answers,current,params,load) {
-  const found=currentState(current,params);if(!found)return load(params);
+  const found=currentState(current,params);if(!found)return load(params,null);
   const key=JSON.stringify([found.identity,params]),kept=answers.get(key,found.state);
   if(kept)return parseAnswer(kept,found.evidenceRevision);
-  const answer=await load({...params,revisioned:true});if(!answer)return null;
-  // The worker names the state of its own snapshot, so a write since the check
-  // above cannot file old rows under a newer state.
-  if(answer.state)answers.set(key,answer.state,answer.json);
+  const answer=await load({...params,revisioned:true},found.identity);if(!answer)return null;
+  // The worker names the state and file identity of its own snapshot, and we
+  // confirm the corpus file was not replaced before or during the read.
+  if(answer.state&&answer.identity===found.identity&&fileIdentity(current)===found.identity)answers.set(key,answer.state,answer.json);
   return parseAnswer(answer.json);
 }
 
@@ -111,9 +125,9 @@ let weekReader,weekDirectory;const weekReads=new SerialFactReads();
 export async function retainedWeekSpeechFacts(params) {
   const current=corpusDirectory();if(!current)return {records:[]};
   // Facts carry no language, so every language and view of a week shares them.
-  try{return await keptRead(weekAnswers,current,params,params=>weekReads.read(JSON.stringify([current,params]),async()=>{
+  try{return await keptRead(weekAnswers,current,params,(loadParams,identity)=>weekReads.read(JSON.stringify([current,identity,loadParams]),async()=>{
     if(weekDirectory!==current){weekDirectory=current;weekReader=new CorpusReader(current,{timeoutMs:8000});}
-    return weekReader.query('speech-week-facts',params);
+    return weekReader.query('speech-week-facts',loadParams);
   }));}
   catch{requestSignal()?.throwIfAborted();return null;}
 }

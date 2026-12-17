@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {cpSync,mkdtempSync,renameSync,rmSync} from 'node:fs';
+import {cpSync,mkdtempSync,readdirSync,readlinkSync,renameSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {CorpusStore,speechReadState} from './corpus-store.mjs';
 import {CorpusReader} from './corpus-reader.mjs';
-import {KeptAnswers,retainedSpeechData,retainedSpeechMetadata,retainedWeekSpeechFacts} from './corpus-speeches.mjs';
+import {KeptAnswers,closeSpeechReadProbe,retainedSpeechData,retainedSpeechMetadata,retainedWeekSpeechFacts} from './corpus-speeches.mjs';
 import {allowSlowCorpusReaders} from './test-support/corpus-reader.mjs';
 
 const at='2026-10-30T10:00:00Z',api='https://data.europarl.europa.eu/api/v2/speeches',website='https://www.europarl.europa.eu/doceo/document/CRE-10-2026-10-20-OTH-9_EN.xml';
@@ -21,12 +21,13 @@ function fixture(t) {
   const directory=mkdtempSync(path.join(tmpdir(),'kept-answers-')),corpus=path.join(directory,'corpus'),store=new CorpusStore(corpus);store.acquire();
   const old={CORPUS_DIR:process.env.CORPUS_DIR,CORPUS_ENABLED:process.env.CORPUS_ENABLED};
   process.env.CORPUS_DIR=corpus;process.env.CORPUS_ENABLED='on';
-  t.after(()=>{store.close();for(const [key,value] of Object.entries(old))value===undefined?delete process.env[key]:process.env[key]=value;rmSync(directory,{recursive:true,force:true});});
+  let closed=false;const close=()=>{if(!closed){closed=true;store.close();}};
+  t.after(()=>{closeSpeechReadProbe();close();for(const [key,value] of Object.entries(old))value===undefined?delete process.env[key]:process.env[key]=value;rmSync(directory,{recursive:true,force:true});});
   const query=CorpusReader.prototype.query;let reads=0;
   t.mock.method(CorpusReader.prototype,'query',function(...args){reads++;return query.apply(this,args);});
   const check=async(read,fresh,expected)=>{const before=reads,value=await read();assert.equal(JSON.stringify(value),JSON.stringify(fresh()));assert.equal(reads-before,expected);return value;};
   const add=(value,url=api)=>{store.putSpeechMetadata(value,url,at);return value.activity_id;};
-  return {directory,corpus,store,add,check,
+  return {directory,corpus,store,close,add,check,
     data:(params,expected)=>check(()=>retainedSpeechData(params),()=>store.speechData(params),expected),
     week:(params,expected)=>check(()=>retainedWeekSpeechFacts(params),()=>store.weekSpeechFacts(params),expected)};
 }
@@ -85,7 +86,53 @@ test('state is unknown without the revision triggers or for an impossible date',
   const f=fixture(t);
   assert(speechReadState(f.store.db,{dates:['2026-10-20']}));
   assert.equal(speechReadState(f.store.db,{dates:['2026-02-31']}),null);assert.equal(speechReadState(f.store.db,{}),null);
+  f.store.db.exec('DROP TRIGGER week_cloud_scope_speech_metadata_DELETE');
+  assert.equal(speechReadState(f.store.db,{dates:['2026-10-20']}),null,'missing required trigger disables caching');
   f.store.set('weekCloudSchema',1);assert.equal(speechReadState(f.store.db,{dates:['2026-10-20']}),null);
+});
+test('in-flight corpus replacement cannot cache stale rows under the replacement identity',async t=>{
+  const f=fixture(t),params={dates:['2026-10-20']};f.add(activity(1));
+  const copy=path.join(f.directory,'copy');f.store.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');cpSync(f.corpus,copy,{recursive:true});
+  const other=new CorpusStore(copy);other.db.prepare('DELETE FROM lease').run();other.acquire();
+  other.putSpeechMetadata(activity(2),api,at);other.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');other.close();
+  const origQuery=CorpusReader.prototype.query;let release,entered,swapped=false;
+  const started=new Promise(resolve=>{entered=resolve;});
+  const gate=new Promise(resolve=>{release=resolve;});
+  t.mock.method(CorpusReader.prototype,'query',async function(...args){
+    if(!swapped){swapped=true;entered();await gate;}
+    return origQuery.apply(this,args);
+  });
+  const first=retainedWeekSpeechFacts(params);
+  await started;
+  f.close();
+  renameSync(f.corpus,f.corpus+'-old');renameSync(copy,f.corpus);
+  const second=retainedWeekSpeechFacts(params);
+  release();
+  await first;
+  assert.equal((await second).rows,2,'replacement file read does not coalesce with or receive stale pre-replacement rows');
+  assert.equal((await retainedWeekSpeechFacts(params)).rows,2,'subsequent read stays on the replacement rows');
+});
+test('crossing an evidence revision digit width invalidates kept speech data',async t=>{
+  const f=fixture(t),role='<role>Vice-President of the Commission</role>',a=f.add(activity(1,{role}));
+  f.store.set('speechReadRevision',9);
+  const params={sourceIds:[a],metadataOnly:true};
+  await f.data(params,1);
+  assert.equal((await f.data(params,0)).records[0].metadata.speakers[0].roleSource.evidenceRevision,9);
+  // Same width (8 -> 9) reuses; width change (9 -> 10) invalidates so page sizing matches a fresh read.
+  f.store.set('speechReadRevision',10);
+  const next=await f.data(params,1);
+  assert.equal(next.records[0].metadata.speakers[0].roleSource.evidenceRevision,10);
+});
+test('disabling or deleting the corpus closes the idle read probe',async t=>{
+  const f=fixture(t);f.add(activity(1));
+  await f.week({dates:['2026-10-20']},1);
+  f.close();
+  rmSync(f.corpus,{recursive:true,force:true});
+  assert.deepEqual(await retainedWeekSpeechFacts({dates:['2026-10-20']}),{records:[]});
+  if(process.platform==='linux') {
+    const open=readdirSync('/proc/self/fd').map(fd=>{try{return readlinkSync('/proc/self/fd/'+fd);}catch{return '';}});
+    assert.equal(open.some(target=>target.includes(f.corpus)),false,'no file descriptor remains open to the deleted corpus');
+  }
 });
 test('kept answers stay within their entry and byte limits, dropping the least recently used',()=>{
   const kept=new KeptAnswers({maxEntries:2,maxBytes:100});
