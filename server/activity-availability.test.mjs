@@ -116,3 +116,28 @@ test('each role frontier is a bounded index seek with no body reads or temporary
     assert.match(sql,/LIMIT 1$/);
   }
 });
+
+test('Latest Activities reads each gap selection once and matches separate reads',t=>{
+  const {store,insert}=fixture(t);store.set('active',1);store.setMembers([{id:'42',name:'Member'}]);
+  for(const category of ['plenary-contributions','written-questions','oral-questions','priority-questions','reports','opinions','motions'])insert({category,recordKind:'document'});
+  const gap=store.db.prepare('INSERT INTO refresh_gaps(generation,key,kind,body) VALUES (1,?,?,?)');
+  const body=JSON.stringify({start:'2026-10-01',end:'2026-10-03'});
+  gap.run('speech-gap','speeches',body);gap.run('/parliamentary-questions/E-10-2026-000001','document',body);gap.run('/documents/A-10-2026-0001','document',body);
+  const prepare=store.db.prepare.bind(store.db),selections=[];
+  const mock=t.mock.method(store.db,'prepare',sql=>{
+    const statement=prepare(sql);
+    if(/^SELECT key,COALESCE.*FROM refresh_gaps/s.test(sql)){const iterate=statement.iterate.bind(statement);statement.iterate=(...args)=>{selections.push(sql);return iterate(...args);};}
+    return statement;
+  });
+  store.db.exec("UPDATE items SET body=json_set(body,'$.titles',json('{}'),'$.files',json('[]'))");
+  const read=()=>{selections.length=0;return store.page('42');};
+  const page=read();assert.equal(selections.length,3);assert.equal(new Set(selections).size,3);
+  // The gap selections of a later read are its own.
+  gap.run('/documents/A-10-2026-0002','document',body);
+  const later=read();assert.equal(selections.length,3);
+  mock.mock.restore();
+  const reports=value=>value.availability.find(source=>source.sourceKey==='reports').gaps.map(gap=>gap.sourceId);
+  assert.deepEqual(reports(page),['/documents/A-10-2026-0001']);assert.deepEqual(reports(later),['/documents/A-10-2026-0001','/documents/A-10-2026-0002']);
+  const separate=aggregate(store,1,{limited:later.total===null}).filter(source=>source.sourceKey!=='plenary-contributions');
+  assert.equal(separate.length,6);assert.equal(JSON.stringify(later.availability),JSON.stringify(separate));
+});

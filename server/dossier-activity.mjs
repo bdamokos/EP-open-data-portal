@@ -23,6 +23,8 @@ const validDay=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)
 const date=value=>validDay(value)?value:null;
 const source=(record,language=null)=>({url:record.url,fetchedAt:typeof record.fetchedAt==='number'?new Date(record.fetchedAt).toISOString():record.fetchedAt||null,language,...sourceCacheState(record)});
 const apiUrl=endpoint=>'https://data.europarl.europa.eu/api/v2'+endpoint;
+// The full status counts every source and amendment; only its generation is needed here.
+const servingGeneration=store=>store.servingGeneration?store.servingGeneration():store.status().servingGeneration;
 const sorted=items=>items.sort((a,b)=>(a.date||'9999').localeCompare(b.date||'9999')||(a.start||'').localeCompare(b.start||'')||a.id.localeCompare(b.id));
 const pick=(titles,language,fallback)=>{const code=languagePreference(Object.keys(titles||{}).filter(key=>typeof titles[key]==='string'&&titles[key].trim()),language)[0];return {title:code?titles[code]:fallback,titleLanguage:code||null};};
 const stage=value=>{const values=[...new Set(refs(value).map(tail))];return values.length===1?values[0]:null;};
@@ -97,7 +99,7 @@ export class DossierActivity {
   }
   // The saved procedure only: a missing one is not read from Parliament.
   heldProcedure(id,language) {
-    const saved=this.store.source?.(this.store.status().servingGeneration,'/procedures/'+id);
+    const saved=this.store.source?.(servingGeneration(this.store),'/procedures/'+id);
     if(!saved?.work)return null;
     const time=Date.parse(saved.fetchedAt);
     try{return this.identified({url:apiUrl('/procedures/'+id),fetchedAt:Number.isFinite(time)?time:null,payload:{data:[saved.work]}},id,language);}
@@ -163,7 +165,7 @@ export class DossierActivity {
     result.participantCoverage=speechResult.coverage;
     const people=new Map(result.participants.map(person=>[person.id,{...person,speeches:[]}]));
     this.store.readSnapshot(()=>{
-      if(this.store.status().servingGeneration!==result.generation){result.participantCoverage={...speechResult.coverage,status:'unavailable',retryable:true,gaps:['The activity index changed. Retry participants.']};return;}
+      if(servingGeneration(this.store)!==result.generation){result.participantCoverage={...speechResult.coverage,status:'unavailable',retryable:true,gaps:['The activity index changed. Retry participants.']};return;}
       for(const speech of speechResult.items){
         let person=people.get(speech.personId);
         if(!person){person={id:speech.personId,name:this.personLabel(speech.personId,result.generation),roles:[],speeches:[]};people.set(person.id,person);}
@@ -171,7 +173,7 @@ export class DossierActivity {
       }
     });
     this.store.readSnapshot(()=>{
-      if(this.store.status().servingGeneration!==result.generation)return;
+      if(servingGeneration(this.store)!==result.generation)return;
       const contributions=amendmentContributors(this.store,{procedures:[result.procedure.id],offset:query.participantOffset||query.offset||0,limit:DOSSIER_ACTIVITY_LIMITS.speechRows});
       result.amendmentGeneration=amendmentGeneration(this.store);
       result.participantPagination={offset:query.participantOffset||query.offset||0,next:contributions.next};
@@ -202,7 +204,7 @@ export class DossierActivity {
   async query(query) {
     const {reference,language,member,section,offset,targetOffset,limit}=query,id=reference.split('(')[0].replace('/','-');
     const {work,procedure}=await this.procedure(id,language,reference);
-    const local=this.store.readSnapshot(()=>{const generation=this.store.status().servingGeneration;return {generation,memberName:member?this.personLabel(member,generation):null,...this.localRoles(work,procedure,generation)};});
+    const local=this.store.readSnapshot(()=>{const generation=servingGeneration(this.store);return {generation,memberName:member?this.personLabel(member,generation):null,...this.localRoles(work,procedure,generation)};});
     const coverage={status:'complete',gaps:section==='roles'?[...local.gaps]:[],sources:[procedure.source],checkedTargets:[],uncheckedTargets:[],checkedScope:section,observedCount:null,truncated:false},pagination={offset,targetOffset,limit,next:null};
     const result={version:DOSSIER_ACTIVITY_VERSION,procedure,memberId:member,memberName:local.memberName,participants:local.participants.map(person=>({...person,amendmentCounts:{committee:null,plenary:null},amendments:[]})),section,items:[],pagination,coverage,generation:local.generation};
     const page=(items,nextTarget=null)=>{result.items=items.slice(offset,offset+limit);pagination.next=offset+limit<items.length?{offset:offset+limit,targetOffset}:nextTarget;coverage.observedCount=items.length;coverage.truncated=Boolean(pagination.next);};
@@ -244,7 +246,7 @@ export class DossierActivity {
     }catch(error){if(isLocalRequestFailure(error))throw error;coverage.retryable=true;coverage.failedDebates.push(tail(event.id));coverage.gaps.push('A linked debate is unavailable.');}
     for(const id of declarationConflicts)declarations.delete(id);
     const retained=this.store.readSnapshot(()=>{
-      if(this.store.status().servingGeneration!==result.generation)return null;
+      if(servingGeneration(this.store)!==result.generation)return null;
       if(!children.size)return {rows:[],missing:[]};
       const ids=[...children.keys()],slots=ids.map(()=>'?').join(',');
       const projections=this.store.db.prepare("SELECT source_id,mep,json_extract(body,'$.recordKind') recordKind,json_extract(body,'$.speechKind') kind FROM items WHERE generation=? AND source_id IN ("+slots+')').all(result.generation,...ids);
@@ -335,7 +337,7 @@ export class DossierActivity {
     }
     coverage.sources.push(source(record));
     const captured=this.store.readSnapshot(()=>{
-      if(this.store.status().servingGeneration!==result.generation)throw new HttpError(409,'dossier_generation_changed','The activity index changed. Retry amendments.');
+      if(servingGeneration(this.store)!==result.generation)throw new HttpError(409,'dossier_generation_changed','The activity index changed. Retry amendments.');
       const generation=amendmentGeneration(this.store),data=this.readAmendments(this.store,{...(committeeTarget?{scope:'committee',list:committeeTarget.listId,procedure:procedure.id,committee:query.committee}:{document:target}),member,language,offset,limit});
       return {generation,data};
     });

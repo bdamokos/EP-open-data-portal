@@ -3,8 +3,13 @@ import assert from 'node:assert/strict';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
 import {ActivityStore} from './activity-index-store.mjs';
-import {collectOutsideWikidata,outsideWikidataDue} from './outside-wikidata-collector.mjs';
+import {collectOutsideWikidata,outsideWikidataDue,outsideWikidataSelection,OUTSIDE_WIKIDATA_POLICY} from './outside-wikidata-collector.mjs';
+import {ActivityWorker} from './activity-index-worker.mjs';
+import {dispatchCollector,ordinaryCollectorTurn} from './collector-dispatch.mjs';
+import {backfillFastReads,fastReadsReady} from './fast-read-projections.mjs';
+import {brusselsDay} from './analysis-period.mjs';
 import {outsideNameSearchUrl,outsideNamesUrl,outsideEvidenceQuery,outsideWikidataUrl,outsideWikidataRequest,resolveOutsideWikidata,outsideCandidateEvidence,OUTSIDE_WIKIDATA_LIMITS} from './outside-wikidata-source.mjs';
 import {projectOutsideSpeakers,readOutsideSpeakers,outsideSpeakerCoverage} from './story-outside-speakers.mjs';
 import {storyTables} from './story-facts-storage.mjs';
@@ -120,4 +125,92 @@ for(const layout of ['legacy','shared'])test('Wikidata groups eligible appearanc
  assert(due(now+2*DAY),'future appearance is now eligible');
  store.db.exec("DELETE FROM outside_contributions WHERE person='10' AND generation=1 AND date='2025-01-03'");
  assert(due(),'historical input removed');
+});
+// The selection as first defined, over whole speech bodies.
+function referencePerson(store,at) {
+ return store.db.prepare(`SELECT o.person,o.inputs FROM (
+   SELECT person,MAX(date) latest,COUNT(*) inputs FROM outside_contributions
+   WHERE generation=1 AND date<=? AND json_extract(body,'$.term')=10 GROUP BY person
+ ) o LEFT JOIN sources s ON s.generation=1 AND s.key='wikidata:person:'||o.person
+ WHERE COALESCE(json_extract(s.body,'$.nextRead'),0)<=? OR COALESCE(json_extract(s.body,'$.policy'),'')<>?
+   OR o.latest>substr(s.fetched_at,1,10) OR json_extract(s.body,'$.inputs')<>o.inputs
+ ORDER BY o.person LIMIT 1`).get(brusselsDay(at),at,OUTSIDE_WIKIDATA_POLICY)||null;
+}
+const backfill=store=>{while(backfillFastReads(store,1)){/* every batch */}};
+const selectionQueries=prepare=>prepare.mock.calls.map(call=>call.arguments[0]).filter(sql=>sql.includes('WITH appearances'));
+async function layoutFixture(t,layout) {
+ const old=process.env.ACTIVITY_SOURCE_LAYOUT;process.env.ACTIVITY_SOURCE_LAYOUT=layout;
+ try{return await fixture(t);}finally{if(old===undefined)delete process.env.ACTIVITY_SOURCE_LAYOUT;else process.env.ACTIVITY_SOURCE_LAYOUT=old;}
+}
+const settle=(store,person,patch={},fetched=stamp)=>store.putSource(1,'wikidata:person:'+person,'wikidata-person',{policy:OUTSIDE_WIKIDATA_POLICY,inputs:1,nextRead:now+7*DAY,...patch},fetched);
+
+for(const layout of ['legacy','shared'])test('the directory projection selects the same person as whole contributions with '+layout+' sources',async t=>{
+ const store=await layoutFixture(t,layout);
+ add(store,'2');add(store,'10');add(store,'10','Guest speaker','2025-03-10');add(store,'30','Guest speaker','2026-11-05');add(store,'40','Guest speaker','2026-10-30');
+ // Another term and another generation never count.
+ store.db.exec("INSERT INTO outside_contributions SELECT generation,speech||'-9','05',date,json_set(body,'$.term',9) FROM outside_contributions WHERE person='2'");
+ store.db.exec("INSERT INTO outside_contributions SELECT 2,speech,'01',date,body FROM outside_contributions WHERE person='2'");
+ backfill(store);assert(fastReadsReady(store,1,'outside'));
+ const ready=value=>store.db.prepare("UPDATE fast_read_progress SET ready=? WHERE projection='outside' AND generation=1").run(value);
+ const compare=label=>{for(const at of [now,now+1000,now+3*DAY,now+8*DAY,now+400*DAY]){
+  const projected=outsideWikidataSelection(store,at);
+  ready(0);const whole=outsideWikidataSelection(store,at);ready(1);
+  const reference=referencePerson(store,at);
+  assert.deepEqual({...projected,row:projected.row&&{...projected.row}},{...whole,row:whole.row&&{...whole.row}},label);
+  assert.deepEqual(projected.row&&{...projected.row},reference&&{...reference},label);
+ }return outsideWikidataSelection(store,now);};
+ assert.deepEqual({...compare('no saved reads').row},{person:'10',inputs:2});
+ settle(store,'10',{inputs:2});assert.deepEqual({...compare('first person settled').row},{person:'2',inputs:1});
+ settle(store,'2',{nextRead:now+1000});settle(store,'40');
+ const idle=compare('everyone settled');assert.equal(idle.row,null);assert.equal(idle.until,now+1000,'the earliest retry ends the empty result');
+ settle(store,'10',{inputs:1});assert.equal(compare('count changed').row.person,'10');
+ settle(store,'10',{inputs:2,policy:'obsolete'});assert.equal(compare('policy changed').row.person,'10');
+ settle(store,'10',{inputs:2},'2026-02-23T12:00:00Z');assert.equal(compare('newer appearance').row.person,'10');
+ store.db.exec("DELETE FROM outside_contributions WHERE generation=1 AND person='10'");assert.equal(compare('person removed').row,null);
+ store.db.exec('DELETE FROM outside_contributions');assert.equal(compare('nobody').row,null);
+});
+test('the due check reads the term index once the projection is complete and whole contributions before',async t=>{
+ const store=await fixture(t);for(let i=1;i<=40;i++)add(store,String(i));
+ const select=()=>{const prepare=t.mock.method(store.db,'prepare');const selection=outsideWikidataSelection(store,now),[sql]=selectionQueries(prepare);prepare.mock.restore();return {person:selection.row?.person,sql};};
+ // Rows exist from the insert trigger, but an unfinished backfill proves nothing.
+ store.db.exec("DELETE FROM outside_directory_reads WHERE person='1'");
+ for(const state of ['absent','partial']){
+  if(state==='partial')backfillFastReads(store,1,5);
+  store.db.exec("DELETE FROM outside_directory_reads WHERE person='1'");
+  assert(!fastReadsReady(store,1,'outside'));const before=select();assert.match(before.sql,/FROM outside_contributions/,state);assert.equal(before.person,'1',state);
+ }
+ store.db.exec("DELETE FROM fast_read_progress WHERE projection='outside'");backfill(store);
+ const after=select();assert.equal(after.person,'1');assert.match(after.sql,/FROM outside_directory_reads/);assert(!after.sql.includes('outside_contributions'));
+ const plan=store.db.prepare('EXPLAIN QUERY PLAN '+after.sql).all().map(row=>row.detail).join('\n');
+ assert.match(plan,/outside_directory_reads USING INDEX outside_read_term \(generation=\? AND term=\? AND date<\?\)/);
+});
+test('one dispatch turn evaluates the due selection once and re-reads it after any input change',async t=>{
+ const store=await fixture(t);let at=now;add(store,'1');add(store,'2');settle(store,'1',{nextRead:now+60_000});settle(store,'2');store.release();
+ const worker=new ActivityWorker(store,{clock:()=>at,budget:20});store.acquire();
+ store.set('upcoming:next',now+30*DAY);store.set('lastSuccess',stamp);
+ const none=async()=>false,options={topic:none,story:none,upcoming:none};
+ const prepare=t.mock.method(store.db,'prepare');
+ const evaluations=async(between=()=>{},{collected=false}={})=>{
+  store.set('topicCollectorDispatch',{ordinary:0,next:'wikidata'});prepare.mock.resetCalls();
+  worker.due();assert.equal(selectionQueries(prepare).length,1,'the scheduler always reads current state');
+  await between();assert.equal(await dispatchCollector(worker,options),collected);
+  return selectionQueries(prepare).length;
+ };
+ assert.equal(await evaluations(),1,'nothing due');
+ assert.equal(await evaluations(()=>{at+=5;}),1,'the clock advanced but nobody became due');
+ assert.equal(await evaluations(()=>{store.renew();}),1,'unrelated local writes');
+ assert.equal(await evaluations(()=>ordinaryCollectorTurn(worker)),2,'an ordinary task may record appearances');
+ const other=new DatabaseSync(store.filename);t.after(()=>other.close());
+ assert.equal(await evaluations(()=>{other.exec("INSERT OR REPLACE INTO meta VALUES ('elsewhere','1')");}),2,'another connection committed');
+ store.putSource(2,'outside:state','outside-state',{},stamp);
+ assert.equal(await evaluations(()=>store.set('active',2)),2,'the generation changed');store.set('active',1);
+ worker.due();await dispatchCollector(worker,options);prepare.mock.resetCalls();
+ await dispatchCollector(worker,options);assert.equal(selectionQueries(prepare).length,1,'a selection serves one turn');
+ // A due person is selected once, then read; the settled record ends the work.
+ store.db.exec("UPDATE outside_contributions SET body=json_set(body,'$.header.role','President of Ukraine') WHERE person='1'");
+ assert.equal(await evaluations(()=>{at=now+60_000;},{collected:true}),2,'the retry came due during the turn');
+ assert.equal(store.source(1,'wikidata:person:1').work.status,'not-needed');assert.equal(store.source(1,'wikidata:person:1').work.inputs,1);
+ settle(store,'1',{nextRead:0});assert.equal(await evaluations(undefined,{collected:true}),1,'a due person');
+ assert(store.source(1,'wikidata:person:1').work.nextRead>at);
+ assert.equal(await evaluations(()=>{at=now+DAY;}),2,'a new day admits further appearances');
 });
