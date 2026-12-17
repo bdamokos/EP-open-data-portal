@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {ActivityStore} from './activity-index-store.mjs';
+import {amendmentRowWriter} from './amendment-storage.mjs';
+import {migrateAmendmentBodies} from './migrate-amendment-bodies.mjs';
+import {migrateSourceBodies} from './migrate-source-bodies.mjs';
 import {upcomingVotes,upcomingVotesQuery,ballotInputs} from './upcoming-votes.mjs';
 const sitting='MTG-PL-2026-11-12',agendaItemId=sitting+'-OJ-ITM-V-48',documentId='A-10-2026-0270';
 const agenda={activity_id:agendaItemId,had_activity_type:'def/ep-activities/PLENARY_VOTE',based_on_a_realization_of:['eli/dl/doc/'+documentId],activity_label:{en:'Statute: proxy voting'}};
@@ -32,6 +39,43 @@ test('ballot revision uses the serving generation and mutation revision without 
    assert.equal(data.revision,createHash('sha256').update(JSON.stringify(['retained',generation,mutation,[],data.bindings])).digest('hex'));
   }
  }finally{db.close();}
+});
+
+for(const shared of [false,true])test(`all ${shared?'shared':'legacy'} ballot documents reuse one voting-list context in one read snapshot`,async t=>{
+ const directory=mkdtempSync(join(tmpdir(),'ballot-snapshot-')),clock=()=>Date.parse('2026-11-12T10:00Z');
+ if(shared) {
+   const seed=new ActivityStore(directory,{clock});
+   try {assert(seed.acquire());}finally{seed.close();}
+   for(const migrate of [migrateAmendmentBodies,migrateSourceBodies])migrate({activityDirectory:directory,clock,log:()=>{}});
+ }
+ const writer=new ActivityStore(directory,{clock});
+ assert(writer.acquire());
+ const {generation}=writer.beginCycle(),put=amendmentRowWriter(writer.db);
+ const docs=[documentId,'A-10-2026-0271'],date=sitting.slice(7),next='MTG-PL-2026-11-13';
+ const save=(doc,number)=>writer.transaction(()=>put(generation,doc+'-AM-1',doc,date,'unavailable',
+   JSON.stringify({id:doc+'-AM-1',number,targetDocumentId:doc,authors:[],decisions:[],gaps:[]})));
+ for(const doc of docs)save(doc,1);
+ const items=docs.map(doc=>({date,id:agendaItemId,documentIds:[doc],kind:'PLENARY_VOTE'}));
+ writer.putSource(generation,'upcoming:agenda','upcoming-agenda',{items:[...items,{date:next.slice(7)}]},new Date(clock()).toISOString());
+ const store=new ActivityStore(directory,{clock,readOnly:true}),reads=[];
+ t.after(()=>{store.close();writer.close();rmSync(directory,{recursive:true,force:true});});
+ store.votingListsForSitting=id=>{
+   assert(store.db.isTransaction);
+   reads.push(id);
+   if(reads.length===1)save(docs[1],2);
+   return docs.map(doc=>({sittingId:id,documentId:doc,agendaItemId,rows:[{amendments:[{number:1}]}]}));
+ };
+ const day={sittingId:sitting,agenda:[{...agenda,based_on_a_realization_of:docs}]};
+ const load=()=>ballotInputs({sitting,language:'en'},{store,clock,lists:async()=>[],reader:{snapshot:async()=>({id:'day',days:[day]})}});
+ const data=await load();
+ assert.deepEqual(reads,[]);
+ const first=data.loadAmendments();
+ assert.strictEqual(data.loadAmendments(),first);
+ assert.deepEqual(reads,[sitting,next]);
+ assert.deepEqual(first.amendments.map(row=>row.scheduledVotes.length),[1,1]);
+ const second=(await load()).loadAmendments();
+ assert.deepEqual(second.amendments.map(row=>row.scheduledVotes.length),[1,0]);
+ assert.deepEqual(reads,[sitting,next,sitting,next]);
 });
 
 test('unlisted future sittings never probe a meeting, including repeated arbitrary dates',async()=>{

@@ -180,6 +180,51 @@ test('contributor body probes follow distinct page IDs and committee filtering p
   try {assert.equal(read(shared),expected);}finally{shared.close();}
 });
 
+for(const shared of [false,true])test(`the ${shared?'shared':'legacy'} contributor page reads target metadata and checks revision conflicts per row`,t=>{
+  const directory=mkdtempSync(path.join(tmpdir(),'amendment-details-'));
+  if(shared) {
+    open(directory).close();
+    migrate(directory);
+    migrateSourceBodies({activityDirectory:directory,clock,log:()=>{}});
+  }
+  const store=open(directory),{db}=store;
+  t.after(()=>{store.close();rmSync(directory,{recursive:true,force:true});});
+  const {generation}=store.beginCycle(),procedureIds=['2026-0002','2026-0001'],source={url:'https://example.org/list',fetchedAt:date};
+  const revisionList='LIBE-AM-123457',revisionId='committee:'+revisionList+':1';
+  store.transaction(()=>{
+    const put=amendmentRowWriter(db);
+    const saveTarget=meta=>db.prepare('INSERT INTO amendment_targets VALUES (?,?,?)').run(generation,meta.id,
+      JSON.stringify({proposerComplete:true,procedureIds,gaps:[],...meta}));
+    saveTarget({id:target,listProjectionVersion:3});
+    for(let i=1;i<=2001;i++)put(generation,id(i),target,date,'unavailable',JSON.stringify(record(i,{
+      procedureIds,variants:[],proposerSource:source,tabling:{date:i===1?'2026-10-14':date},
+    })));
+    for(const listId of ['LIBE-AM-123456',revisionList]) {
+      const key='committee:'+listId,countConflict=listId===revisionList;
+      const meta={id:key,scope:'committee',committeeProjectionVersion:1,targetDocumentId:'LIBE-PR-123456',listId};
+      saveTarget({...meta,gaps:countConflict?['Linked list revisions require distinct-amendment reconciliation.']:[]});
+      const row=record(1,{...meta,id:key+':1',variants:[],procedureIds,countConflict,metadataSource:source});
+      put(generation,row.id,key,date,'unavailable',JSON.stringify(row));
+    }
+  });
+  const queries=[{},{offset:2000},{asOf:date,offset:2000},{scope:'committee',limit:1}];
+  const read=query=>amendmentContributors(store,{procedures:procedureIds,...query});
+  assert(!store.fastReadsReady(generation,'amendments'));
+  const expected=queries.map(read);
+  assert.equal(expected[0].next,2000);
+  assert.deepEqual(expected[1].items.map(item=>item.countConflict),[0,0,1]);
+  assert.equal(expected[2].items.length,2);
+  while(store.backfillFastReads(generation)){}
+  const reads=new Set();
+  db.function('observe_detail',(id,body)=>{reads.add(id);return body;});
+  db.exec('CREATE TEMP VIEW amendments AS SELECT generation,id,target,date,outcome,observe_detail(id,body) AS body FROM main.amendments');
+  for(const [i,query] of queries.entries()) {
+    reads.clear();
+    assert.equal(JSON.stringify(read(query)),JSON.stringify(expected[i]));
+    assert.deepEqual(reads,new Set(i===0?[]:[revisionId]),'only the disputed list needs its body, including lookahead');
+  }
+});
+
 for(const shared of [false,true])test(`the ${shared?'shared':'legacy'} contributor cache is bounded and follows the read snapshot`,t=>{
   const {directory}=fixture(t),procedure='2026-0020',wideProcedure='2026-0021';
   const count=4097,first=10000,later='2026-10-14',options={procedures:[procedure]};

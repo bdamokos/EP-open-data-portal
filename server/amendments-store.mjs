@@ -30,6 +30,8 @@ export function invalidateAmendmentLinks(store,generation) {
   return updateGenerationRows(store.db,{table:'sources',key:'key',indexedBy:'amendment_link_invalidation',from:sourcesIndexedBy(store.db,'amendment_link_invalidation'),where:amendmentLinkInvalidationWhere,set:"body=json_remove(body,'$.amendmentLinksVersion')"},generation);
 }
 const retainedComponentsGap='Previously accepted amendment components are retained after an incomplete refresh.';
+const revisionGap='Linked list revisions require distinct-amendment reconciliation.';
+const variantsGap='Conflicting amendment-list variants are retained; displayed wording and authorship are withheld.';
 const wordingUpgradeGap='Amendment wording is unverified until the current document parser refreshes its source.';
 const proposerDateGap='The amendment proposer date is unavailable; author identities cannot be checked against a mandate.';
 const sourceFreshnessGap='Some amendment wording source distributions are pending, unverified or failed; retained wording is labelled.';
@@ -188,6 +190,42 @@ export function amendmentContributors(store,options={}) {
   return store.readSnapshot(()=>contributorPage(store,options));
 }
 
+// Fresh worker rows inherit the document and ordered procedures from their
+// target. A partial rebuild can retain entire older rows with different links.
+function currentTargetLinks(record,committee) {
+  return record&&Object.hasOwn(record,'proposerComplete')&&!record.gaps?.includes(retainedComponentsGap)&&
+    (committee?record.committeeProjectionVersion===1:Object.hasOwn(record,'listProjectionVersion'));
+}
+
+function readContributorDetails(store,generation,ids) {
+  const {db}=store,details=new Map();
+  if(fastReadsReady(store,generation,'amendments')&&fastReadsReady(store,generation,'targets')) {
+    const targets=new Map(),lookup=db.prepare('SELECT body FROM amendment_target_reads WHERE generation=? AND id=?');
+    const pages=db.prepare(`SELECT page.id,page.target FROM json_each(?) ids CROSS JOIN amendment_page_reads page
+      ON page.generation=? AND page.id=ids.value`);
+    for(const {id,target} of pages.iterate(JSON.stringify(ids),generation)) {
+      if(!targets.has(target)) {
+        const body=lookup.get(generation,target)?.body,record=body&&parse(body),committee=target?.startsWith('committee:');
+        // Only committee list revisions set countConflict. Check the original
+        // rows for those lists, and for missing, legacy or retained targets.
+        const current=currentTargetLinks(record,committee)&&record.id===target&&Array.isArray(record.procedureIds)&&
+          record.procedureIds.length&&!record.gaps?.includes(revisionGap);
+        targets.set(target,current?{targetDocumentId:record.targetDocumentId??(committee?null:target),
+          countConflict:0,procedureIds:JSON.stringify(record.procedureIds)}:null);
+      }
+      const row=targets.get(target);
+      if(row)details.set(id,row);
+    }
+  }
+  const fallback=ids.filter(id=>!details.has(id));
+  if(!fallback.length)return details;
+  const rows=db.prepare(`SELECT amendment.id,json_extract(amendment.body,'$.targetDocumentId') targetDocumentId,
+      COALESCE(json_extract(amendment.body,'$.countConflict'),0) countConflict,json_extract(amendment.body,'$.procedureIds') procedureIds
+    FROM json_each(?) ids CROSS JOIN amendments amendment ON amendment.generation=? AND amendment.id=ids.value`);
+  for(const row of rows.iterate(JSON.stringify(fallback),generation))details.set(row.id,row);
+  return details;
+}
+
 const contributorDetailCaches=new WeakMap();
 const contributorDetailLimit=4096,contributorDetailByteLimit=2*1024*1024;
 function contributorDetails(store,generation,ids) {
@@ -215,21 +253,22 @@ function contributorDetails(store,generation,ids) {
   }
   if(!missing.length)return details;
   // Probe the indexed key once per miss, including the lookahead row.
-  for(const row of db.prepare(`SELECT amendment.id,json_extract(amendment.body,'$.targetDocumentId') targetDocumentId,
-      COALESCE(json_extract(amendment.body,'$.countConflict'),0) countConflict,json_extract(amendment.body,'$.procedureIds') procedureIds
-    FROM json_each(?) ids CROSS JOIN amendments amendment ON amendment.generation=? AND amendment.id=ids.value`).all(JSON.stringify(missing),generation)) {
-    details.set(row.id,row);
+  const loaded=readContributorDetails(store,generation,missing);
+  for(const id of missing) {
+    const row=loaded.get(id);
+    if(!row)continue;
+    details.set(id,row);
     if(!cache)continue;
     // Account for up to two bytes per code unit and bound per-entry overhead
     // independently with the entry limit.
-    const bytes=2*(row.id.length+(row.targetDocumentId?.length||0)+(row.countConflict?.length||0)+(row.procedureIds?.length||0));
+    const bytes=2*(id.length+(row.targetDocumentId?.length||0)+(row.countConflict?.length||0)+(row.procedureIds?.length||0));
     if(bytes>contributorDetailByteLimit)continue;
     while(cache.rows.size>=contributorDetailLimit||cache.bytes+bytes>contributorDetailByteLimit) {
       const [oldest,entry]=cache.rows.entries().next().value;
       cache.rows.delete(oldest);
       cache.bytes-=entry.bytes;
     }
-    cache.rows.set(row.id,{row,bytes});
+    cache.rows.set(id,{row,bytes});
     cache.bytes+=bytes;
   }
   return details;
@@ -591,9 +630,6 @@ function pageBodies(store,sql,args,cacheable) {
   if(rows.length&&rows.reduce((n,row)=>n+row.body.length,0)<=10*1024*1024)documentPages.set(db,{key,rows});
   return rows;
 }
-// Fresh worker rows inherit these fields from their target. A partial rebuild
-// can retain entire older rows, including their original links. Check those
-// targets and legacy rows against the body, even if the current links differ.
 function pageTargets(db,generation,targets,{committee,procedure,document,scope}) {
   const links=procedure&&new Set(db.prepare('SELECT target FROM amendment_procedure_targets WHERE generation=? AND procedure_id=?').all(generation,procedure).map(row=>row.target));
   const known=new Map(targets.map(record=>[record.id,record])),ids=[],verify=new Set();
@@ -602,8 +638,7 @@ function pageTargets(db,generation,targets,{committee,procedure,document,scope})
     if(scope!=='all'&&isCommittee!==(scope==='committee'))continue;
     const record=known.get(target);
     if(!committee&&!procedure&&!document){ids.push(target);continue;}
-    if(!record||!Object.hasOwn(record,'proposerComplete')||record.gaps?.includes(retainedComponentsGap)||
-        (isCommittee?record.committeeProjectionVersion!==1:!Object.hasOwn(record,'listProjectionVersion')))verify.add(target);
+    if(!currentTargetLinks(record,isCommittee))verify.add(target);
     else if((links&&!links.has(target))||(committee&&!record.committees?.some(c=>c.code===committee))||
       (document&&record.targetDocumentId!==document))continue;
     ids.push(target);
@@ -628,11 +663,27 @@ function pageSelection(store,generation,targets,{document,procedure,member,outco
     clauses.push('target IN (SELECT value FROM json_each(?))');args.push(JSON.stringify(candidates.ids));indexed=true;
     verify=candidates.verify;checkLinks=verify.size>0;
   }
-  if(member&&!single&&/^[1-9]\d*$/.test(member)&&amendmentDependenciesReady(store,generation)) {
+  const numericMember=member&&/^[1-9]\d*$/.test(member);
+  if(numericMember&&!single&&amendmentDependenciesReady(store,generation)) {
     // Includes variants, unresolved evidence and rows without dossier links.
     // Only the original author/date checks establish a match.
     clauses.push('target IN (SELECT target FROM amendment_member_dependencies WHERE generation=? AND person_id=?)');
     args.push(generation,String(member));indexed=true;
+  }
+  if(projected&&numericMember&&Number.isSafeInteger(Number(member))&&
+      store.get('committeeAmendmentIndexVersion')===committeeAmendmentIndexVersion&&
+      store.get('amendmentContributorIdentityIndexVersion')===amendmentContributorIdentityIndexVersion) {
+    // The identity index starts with (generation, amendment_id). Only reject a
+    // different contributor when the row actually has dossier-linked authors.
+    // A variant can have its own empty procedure list, and a retained row may
+    // predate the current links. Keep the original author check for both.
+    const trusted=targets.filter(record=>typeof record.id==='string'&&currentTargetLinks(record,record.id.startsWith('committee:'))&&
+      Array.isArray(record.procedureIds)&&record.procedureIds.length&&!record.gaps?.includes(variantsGap)).map(record=>record.id);
+    if(trusted.length) {
+      const identity='FROM amendment_contributors c INDEXED BY amendment_contributor_identity WHERE c.generation=page.generation AND c.amendment_id=page.id';
+      clauses.push(`(page.target NOT IN (SELECT value FROM json_each(?)) OR EXISTS(SELECT 1 ${identity} AND c.person_id=?) OR NOT EXISTS(SELECT 1 ${identity}))`);
+      args.push(JSON.stringify(trusted),String(member));
+    }
   }
   if(outcome) {
     // The version gate covers the exact split predicate, per amendment ID.
@@ -743,9 +794,9 @@ if(!isMainThread&&workerData?.amendmentPageReader) {
   });
 }
 
-export function amendmentsPage(store,{document=null,procedure=null,member=null,outcome=null,language='en',limit=20,offset=0,scope='plenary',list=null,committee=null}={}) {
+export function amendmentsPage(store,{document=null,procedure=null,member=null,outcome=null,language='en',limit=20,offset=0,scope='plenary',list=null,committee=null}={},snapshot) {
   if(store.get('amendmentReadVersion')!==amendmentReadVersion)throw new HttpError(503,'activity_index_initializing','The activity index is preparing its local query indexes. Retry shortly.');
-  const generation=amendmentGeneration(store);
+  const generation=snapshot?.generation??amendmentGeneration(store);
   const targetTable=fastReadsReady(store,generation,'targets')?'amendment_target_reads':'amendment_targets';
   const key=scope==='committee'?list&&committeeScopeKey(list):document;
   // Coverage retains its original cap. Page membership must consider links
@@ -753,7 +804,7 @@ export function amendmentsPage(store,{document=null,procedure=null,member=null,o
   const targets=store.db.prepare('SELECT body FROM '+targetTable+' WHERE generation=?'+(key?' AND id=?':'')+' LIMIT 10001')
     .all(generation,...(key?[key]:[])).map(record=>parse(record.body));
   const {total,rows}=pageSelection(store,generation,targets,{document,procedure,member,outcome,limit,offset,scope,list,committee});
-  const upcomingContext=scope!=='committee'?upcomingScopeContext(store,generation):null;
+  const upcomingContext=scope!=='committee'?snapshot?.upcomingContext??upcomingScopeContext(store,generation):null;
   const items=rows.map(record=>{
     const row=withScheduledVotes(store,generation,checkedAmendmentRead(parse(record.body)),upcomingContext);
 
