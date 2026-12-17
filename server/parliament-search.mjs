@@ -168,8 +168,15 @@ export class ParliamentSearch {
     const titled=source?pick(source.title_dcterms):{title:null,titleLanguage:null};
     return section([{id:parsed.id,type:'reference',kind:/^A-/.test(parsed.id)?'report':'document',reference:source?.label||parsed.id,...titled,date:source?.document_date||null,dossier:linked}]);
   }
+  // The generation and roster facts a search needs, with the meaning status()
+  // gives them. The full status also counts every source and amendment row.
+  servingState() {
+    const store=this.store;
+    if(!['readSnapshot','servingGeneration','hasRoster','get'].every(name=>typeof store[name]==='function'))return store.status();
+    return store.readSnapshot(()=>({servingGeneration:store.servingGeneration(),currentMeps:store.hasRoster(),rosterFetchedAt:store.get('rosterFetchedAt')}));
+  }
   async query(query) {
-    const status=this.store.status(),generation=status.servingGeneration;
+    const status=this.servingState(),generation=status.servingGeneration;
     if(!generation)throw new HttpError(503,'search_unavailable','Search unavailable.');
     const selected=types.filter(type=>query.type==='all'||query.type===type),matches=new Map(selected.map(type=>[type,[]]));
     const totals=new Map(selected.map(type=>[type,0]));
@@ -258,7 +265,7 @@ export class ParliamentSearch {
       const next=query.offset+10;
       return {type,total,results:rows.slice(query.offset,next),nextOffset:next<total&&next<=1000?next:null,truncated:total>1010,coverage:coverage[type]};
     })];
-    if(this.store.status().servingGeneration!==generation)throw new HttpError(409,'generation_changed','Search changed. Try again.');
+    if((this.store.servingGeneration?.()??this.store.status().servingGeneration)!==generation)throw new HttpError(409,'generation_changed','Search changed. Try again.');
     return {version:PARLIAMENT_SEARCH_VERSION,query:query.query,offset:query.offset,sections};
   }
 }
