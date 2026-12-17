@@ -22,10 +22,25 @@ export async function fillWeekCloud(store,checkpoint) {
   const {dates}=pending,language=pending.languages[0];
   if(dates.length>5)return false;
   const facade={db:{prepare:sql=>store.db.prepare(sql.replace('FROM members','FROM idx.members'))},status:()=>({servingGeneration:identity.generation}),get:()=>identity.demographics};
-  const cloud=new SpeechCloudInsights(facade,{clock:store.clock,readWeekCloud:null,request:async()=>{throw new Error('Projection must use retained data only.');},readCorpusPage:async params=>{await checkpoint();return store.speechPage(params.offset>0?{...params,coverage:false}:params);},textResolver:id=>store.db.prepare(`SELECT t.body FROM documents d JOIN texts t ON t.document_id=d.id WHERE d.source_id=? AND d.kind='speech' AND t.source_format='xml-fragment' AND t.language=? AND t.chars<=2097152 ORDER BY (t.translation_type='original') DESC,(t.source_key=?) DESC,t.source_key LIMIT 1`).get(id,language,language)?.body||'',deferAnalysis:true,walkMs:{first:0,next:0}});
-  cloud.scope=async()=>({kind:'week',dates:dates.map(start=>({start,end:start})),ids:null,phase:'past',title:null,titleLanguage:null});
+  const scope={kind:'week',dates:dates.map(start=>({start,end:start})),ids:null,phase:'past',title:null,titleLanguage:null};
   const query=speechCloudQuery(new URLSearchParams({week:pending.week,lang:language}),{now:store.clock()});
-  const first=store.speechPage({dates,from:dates[0],to:dates.at(-1),language,limit:50});
+  const readPage=params=>store.speechPage({...params,cloudOnly:true,coverage:params.offset===0});
+  const readCorpusPage=async params=>{
+    await checkpoint();
+    // Consume the preflight once. A revision restart must read a fresh first page.
+    if(first&&params.offset===0&&params.expectedRevision===undefined) {
+      const page=first;first=null;return page;
+    }
+    return readPage(params);
+  };
+  const resolve=store.db.prepare(`SELECT body FROM texts WHERE chars<=2097152 AND id=(
+    SELECT t.id FROM documents d JOIN texts t ON t.document_id=d.id
+    WHERE d.source_id=? AND d.kind='speech' AND t.source_format='xml-fragment' AND t.language=?
+    ORDER BY (t.translation_type='original') DESC,(t.source_key=?) DESC,t.source_key LIMIT 1)`);
+  const cloud=new SpeechCloudInsights(facade,{clock:store.clock,readWeekCloud:null,request:async()=>{throw new Error('Projection must use retained data only.');},
+    readCorpusPage,textResolver:id=>resolve.get(id,language,language)?.body||'',deferAnalysis:true,walkMs:{first:0,next:0}});
+  cloud.scope=async()=>scope;
+  let first=readPage(cloud.corpusSelection(scope,query,0));
   if(!first||first.missingRetainedLanguage) {
     store.transaction(()=>{store.assertWriter();store.db.prepare('INSERT OR REPLACE INTO week_clouds VALUES (?,?,?,?,?,?,?,NULL,?)').run(pending.week,language,pending.revision,WEEK_CLOUD_VERSION,JSON.stringify(dates),identity.generation,identity.demographics,inputs);});
     markReadyIfFinished(store,today,identity);
@@ -67,9 +82,10 @@ function pendingWeek(store,today,identity,inputs=weekCloudInputs(store,identity.
 export function weekCloudWorkDue(store) {
   if(!store.attachIndex()||!store.db.prepare("SELECT 1 FROM speech_catalog WHERE kind='PLENARY_DEBATE_SPEECH' LIMIT 1").get())return false;
   const today=new Date(store.clock()).toLocaleDateString('en-CA',{timeZone:'Europe/Brussels'});
-  if(store.get('weekCloudReady')===readyStamp(store,today,indexIdentity(store)))return false;
+  const identity=indexIdentity(store);
+  if(store.get('weekCloudReady')===readyStamp(store,today,identity))return false;
   if(store.db.prepare("SELECT 1 FROM speech_catalog WHERE kind='PLENARY_DEBATE_SPEECH' AND date<? AND date<=? LIMIT 1").get(store.get('weekCloudSeed')||'9999-12-31',today))return true;
-  return Boolean(pendingWeek(store,today,indexIdentity(store)));
+  return Boolean(pendingWeek(store,today,identity));
 }
 
 // Week revisions move without the global inputs; any bump changes their total.

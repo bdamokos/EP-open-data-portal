@@ -165,7 +165,7 @@ export class SpeechCloudInsights {
     if(!state.scope){const scope=await this.scope(query);requestSignal()?.throwIfAborted();state.scope=scope;}
     const days=['sitting','week'].includes(state.scope.kind)?Math.max(1,state.scope.dates.length):1,limits={pages:CLOUD_LIMITS.pages*days,textBytes:CLOUD_LIMITS.textBytes*days};
     if(state.corpusMode===undefined&&state.scope.dates.length&&this.readCorpusPage) {
-      state.corpusFirst=await this.readCorpusPage(this.corpusSelection(state,query,0));
+      state.corpusFirst=await this.readCorpusPage(this.corpusSelection(state.scope,query,0));
       requestSignal()?.throwIfAborted();state.corpusMode=Boolean(state.corpusFirst?.total>0&&!state.corpusFirst.missingRetainedLanguage);
     }
     if(state.corpusMode)return this.buildCorpus(state,query,page,limits);
@@ -241,10 +241,10 @@ export class SpeechCloudInsights {
     state.dirty=false;releaseTexts(state);
     return state.result;
   }
-  corpusSelection(state,query,offset,coverage=true) {
-    return {member:query.member,from:state.scope.dates[0].start,to:state.scope.dates.at(-1).end,
-      dates:query.member?null:state.scope.dates.map(window=>window.start),sourceIds:state.scope.ids?[...state.scope.ids]:null,
-      language:query.language,offset,limit:CLOUD_LIMITS.pageSize,expectedRevision:state.corpusRevision,
+  corpusSelection(scope,query,offset,expectedRevision,coverage=true) {
+    return {member:query.member,from:scope.dates[0].start,to:scope.dates.at(-1).end,
+      dates:query.member?null:scope.dates.map(window=>window.start),sourceIds:scope.ids?[...scope.ids]:null,
+      language:query.language,offset,limit:CLOUD_LIMITS.pageSize,expectedRevision,
       // Each response refreshes availability once; later reads in its batch skip the scans.
       ...(coverage?{}:{coverage:false})};
   }
@@ -262,7 +262,7 @@ export class SpeechCloudInsights {
       // the batch: the result below must still describe every page read.
       let result;
       try {
-        result=state.corpusFirst||await this.readCorpusPage(this.corpusSelection(state,query,state.cursor.offset,read===0));
+        result=state.corpusFirst||await this.readCorpusPage(this.corpusSelection(state.scope,query,state.cursor.offset,state.corpusRevision,read===0));
         requestSignal()?.throwIfAborted();
       }catch(error){if(read&&!requestSignal()?.aborted)break;throw error;}
       if(!result){if(read)break;throw new HttpError(503,'corpus_unavailable','Saved speeches are temporarily unavailable. Please retry.');}
