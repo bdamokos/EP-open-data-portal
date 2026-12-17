@@ -73,7 +73,7 @@ export function demographicMetadata(id,observations=[],attempt=null,rosterAttemp
   return {...result,label:observations.find(o=>o.kind==='profile')?.label||observations.find(o=>o.kind==='roster')?.label||null,'api:political-group':observations.find(o=>o.kind==='roster')?.groupCode||null,demographicProvenance:provenance,metadataFetchedAt:dates.at(-1)||null,rosterMetadataFetchedAt:observations.find(o=>o.kind==='roster')?.retrievedAt||null};
 }
 export function retainedDemographicMetadata(store,members) {
-  const generation=store.get('working')?.generation||store.status().servingGeneration;
+  const generation=store.get('working')?.generation||store.servingGeneration();
   const rows=store.db.prepare("SELECT body FROM sources WHERE generation=? AND key>='demographic:' AND key<'demographic;' AND kind IN ('demographic','demographic-attempt','demographic-roster-attempt')").all(generation);
   const observations=new Map(),attempts=new Map();let rosterAttempt=null;
   for(const row of rows) {

@@ -45,7 +45,7 @@ test('cancelled cooperative work closes the iterator before consuming further st
 
 function savedStore() {
   const work={id:'eli/dl/doc/E-10-2026-000001',identifier:'E-10-2026-000001',document_date:'2026-10-01',work_type:'def/QUESTION_WRITTEN',title_dcterms:{en:'Digital Services Act and platform safety',fr:'Titre fourni'},creator:['person/1']};
-  return {clock:()=>Date.now(),get:()=>null,readSnapshot:fn=>fn(),status:()=>({currentMeps:1,servingGeneration:1,complete:false,sourceCounts:{document:1}}),db:{prepare(sql){
+  return {clock:()=>Date.now(),get:()=>null,readSnapshot:fn=>fn(),servingGeneration:()=>1,questionCoverage:()=>({rosterReady:true,servingGeneration:1,complete:false,sourceCounts:{document:1}}),db:{prepare(sql){
     if(sql.includes('FROM group_history_snapshots'))return {get:()=>undefined};
     if(sql.includes('FROM refresh_gaps'))return {all:()=>[]};
     if(sql.includes('FROM fast_read_progress'))return {get:()=>({ready:1})};

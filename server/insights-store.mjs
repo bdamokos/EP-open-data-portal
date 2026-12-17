@@ -115,19 +115,19 @@ export class QuestionInsights {
   constructor(store,{clock=Date.now,loadMetadata=savedMetadata,loadQuestionBodies=cachedEnglishQuestionBodies}={}) {this.store=store;this.clock=clock;this.loadMetadata=loadMetadata;this.loadQuestionBodies=loadQuestionBodies;this.cache=new Map();this.pending=new Map();this.cacheBytes=0;}
   async analysis(query) {
     requestSignal()?.throwIfAborted();
-    const status=this.store.status();if(!status.currentMeps||!status.servingGeneration)throw new HttpError(503,'insights_loading','The saved activity index is not available yet.');
+    const status=this.store.questionCoverage();if(!status.rosterReady||!status.servingGeneration)throw new HttpError(503,'insights_loading','The saved activity index is not available yet.');
     const groupOn=generationGroupOn(this.store,status.servingGeneration);
     // A published generation's question inputs are frozen. Work on the next
     // generation changes availability, not the titles/bodies being analysed.
     // Initial loading still needs the mutable working generation's revisions.
-    const published=this.store.get('active')===status.servingGeneration;
+    const published=status.published;
     const key=JSON.stringify([status.servingGeneration,historyCacheKey(this.store,status.servingGeneration),this.store.get('demographicRevision')||0,published?'published':[status.availabilityRevision,status.complete,status.progress?.completed],status.rosterFetchedAt,query.start,query.end]);
     const readEvidence=()=>({gaps:savedGaps(this.store,status.servingGeneration,'questions',{start:query.start,end:query.end}),revision:this.store.get('availabilityRevision')||0,checkedAt:this.store.get('lastSuccess')});
     const evidence=this.store.readSnapshot(readEvidence);
     const current=(value,afterWait=false)=>{
       const original={status,...evidence};
       const state=afterWait&&published?this.store.readSnapshot(()=>{
-        const latest=this.store.status();
+        const latest=this.store.questionCoverage({includeInputs:false});
         // New failures can arrive during local async reads. Refresh only the
         // already published generation; never promote older mutable inputs
         // to the complete state of their first publication.
@@ -196,8 +196,8 @@ export class QuestionInsights {
     const subjectBase=a.questions.filter(q=>!query.subject||q.places.some(place=>place.id===query.subject));
     const recipientBase=subjectBase.filter(hasAddressee),timeBase=recipientBase.filter(inTime),countryBase=timeBase.filter(hasCountry),selected=countryBase.filter(hasTopic);
     const filtered=Boolean(query.country||query.group||query.addressee||query.subject||query.cluster||query.word),overflow=a.availability.some(source=>source.gaps.some(gap=>gap.reason==='gap-list-limit')),hasGaps=a.availability.some(source=>source.gaps.length);
-    const sameGeneration=this.store.status().servingGeneration===a.status.servingGeneration;
-    const availability=hasGaps&&(filtered||overflow)&&sameGeneration?this.store.readSnapshot(()=>{
+    const sameGeneration=hasGaps&&(filtered||overflow)&&this.store.servingGeneration()===a.status.servingGeneration;
+    const availability=sameGeneration?this.store.readSnapshot(()=>{
       const gaps=savedGaps(this.store,a.status.servingGeneration,'questions',{start:query.start,end:query.end,recordIds:selected.slice(query.offset,query.offset+query.limit).map(question=>question.id),restrictRecords:filtered});
       return a.availability.map(source=>({...source,gaps}));
     }):filtered?a.availability.map(source=>({...source,gaps:source.gaps.filter(gap=>gap.reason!=='record-gap-summary'&&(!gap.sourceId?.startsWith('/parliamentary-questions/')||selected.some(question=>gap.sourceId==='/parliamentary-questions/'+question.id)))})):a.availability;

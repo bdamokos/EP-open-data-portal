@@ -203,6 +203,43 @@ test('a full queue reclaims completed records and preserves sitting completion d
   assert.equal(store.get('working'),null);assert.equal(store.get('sequence'),generation);
 });
 
+test('checkpoints and reclamation read only a displaced cursor or a reclaimed current-day motion body',t=>{
+  const {store,worker,generation,clock,write}=setup(t),prepare=store.db.prepare.bind(store.db);
+  const payload=JSON.stringify({offset:750,padding:'x'.repeat(12_000)}),reads=[];
+  t.mock.method(store.db,'prepare',sql=>{
+    const statement=prepare(sql);
+    if(/^SELECT (?:\*|[^\n]*\bbody\b[^\n]*) FROM amendment_jobs/.test(sql)){
+      assert.match(sql,/WHERE generation=\? AND key=\?$/);
+      const get=statement.get.bind(statement);
+      statement.get=(...args)=>{reads.push(args);return get(...args);};
+    }
+    return statement;
+  });
+  write(()=>{
+    const put=prepare('INSERT INTO amendment_jobs VALUES (?,?,?,?,?,?,?,?,?)'),future=clock()+60_000;
+    for(let i=0;i<200;i++)put.run(generation,'delayed:'+i,'amendment-extract',payload,10,0,2,future,'Retry');
+    worker.checkpointContinuations(generation);
+    assert.deepEqual(reads,[]);
+    store.enqueue(generation,'core:due','document',{endpoint:'/plenary-documents/'+target},100);
+    worker.checkpointContinuations(generation);
+    assert.deepEqual(reads.splice(0),[[generation,'delayed:0']]);
+    const displaced=store.source(generation,'amendment:continuations').work.tasks.find(task=>task.key==='delayed:0');
+    assert.deepEqual(displaced,{generation,key:'delayed:0',kind:'amendment-extract',body:payload,priority:10,done:0,attempts:2,retry_at:future,error:'Retry'});
+    prepare('DELETE FROM amendment_jobs WHERE generation=?').run(generation);
+    prepare("DELETE FROM sources WHERE generation=? AND key='amendment:continuations'").run(generation);
+    const sittingId=i=>'MTG-PL-'+date+'-fixture-'+i;
+    const motionKey=i=>'motion-outcomes:'+String(i).padStart(3,'0')+':'+date;
+    for(let i=0;i<200;i++)put.run(generation,motionKey(i),'motion-outcomes',JSON.stringify({sittingId:sittingId(i),payload}),10,1,0,0,null);
+    assert.equal(enqueueAmendment(store,generation,'new:slot','amendment-reparse',{},100),true);
+    assert.deepEqual(reads.splice(0),[[generation,'new:slot'],[generation,motionKey(0)]]);
+    store.enqueue(generation,'core:next','document',{endpoint:'/plenary-documents/'+target},100);
+    worker.checkpointContinuations(generation);
+    assert.deepEqual(reads,[[generation,motionKey(1)]]);
+    assert.deepEqual(store.source(generation,'amendment:continuations').work.completed,
+      [0,1].map(i=>({key:motionKey(i),kind:'motion-outcomes',sittingId:sittingId(i)})));
+  });
+});
+
 test('a checkpoint above 200 dependencies keeps progressed cursors and compact discovery through legacy advancement',async t=>{
   const {store,worker,generation,write,advance,clock,publish}=setup(t,{budget:0});
   const protectedKey='protected:cursor',sitting='MTG-PL-2026-10-08',waitingSitting='MTG-PL-2026-10-07',waitingMotion='motion-outcomes:'+waitingSitting+':'+date;

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {upcomingVotes,upcomingVotesQuery,ballotInputs} from './upcoming-votes.mjs';
 const sitting='MTG-PL-2026-11-12',agendaItemId=sitting+'-OJ-ITM-V-48',documentId='A-10-2026-0270';
 const agenda={activity_id:agendaItemId,had_activity_type:'def/ep-activities/PLENARY_VOTE',based_on_a_realization_of:['eli/dl/doc/'+documentId],activity_label:{en:'Statute: proxy voting'}};
@@ -19,6 +20,19 @@ test('Commission proposals on a vote item do not become separate ballots',async(
 test('unverified scope remains a gap when no amendments can be displayed',async()=>{const data=await inputs();data.amendments=[];data.partialDocuments=[documentId];const response=await upcomingVotes({sitting,language:'en'},{inputs:async()=>data});assert.equal(response.items[0].partial,true);assert.deepEqual(response.items[0].rows,[]);});
 
 test('an unavailable held sitting cannot become an empty successful ballot',async()=>{await assert.rejects(()=>ballotInputs({sitting:'MTG-PL-2026-09-15',language:'en'},{store:{},reader:{snapshot:async()=>({days:[]})}}),error=>error.status===503);});
+
+test('ballot revision uses the serving generation and mutation revision without a census',async()=>{
+ const {DatabaseSync}=await import('node:sqlite'),{prepareBallotBindings}=await import('./ballot-bindings-store.mjs');const db=new DatabaseSync(':memory:');prepareBallotBindings(db);
+ try {
+  let generation=1,mutation=7;
+  const store={db,servingGeneration:()=>generation,get:key=>key==='amendmentMutationRevision'?mutation:null};
+  const options={store,reader:{snapshot:async()=>({id:'retained',days:[{sittingId:sitting,agenda:[]}]})},clock:()=>Date.parse('2026-11-13'),lists:async()=>[]};
+  for([generation,mutation] of [[1,7],[2,7],[2,8]]) {
+   const data=await ballotInputs({sitting,language:'en'},options);
+   assert.equal(data.revision,createHash('sha256').update(JSON.stringify(['retained',generation,mutation,[],data.bindings])).digest('hex'));
+  }
+ }finally{db.close();}
+});
 
 test('unlisted future sittings never probe a meeting, including repeated arbitrary dates',async()=>{
  let calls=0;for(const sitting of ['MTG-PL-9999-12-31','MTG-PL-2026-12-25','MTG-PL-2026-12-25'])await assert.rejects(()=>ballotInputs({sitting,language:'en'},{store:{},clock:()=>Date.parse('2026-11-03'),meetings:{catalogue:async()=>({nodes:[],coverage:{status:'complete'}})},request:()=>{calls++;throw Error('No upstream meeting probe');}}),error=>error.status===404);assert.equal(calls,0);

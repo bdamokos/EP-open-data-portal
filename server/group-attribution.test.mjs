@@ -55,7 +55,7 @@ test('question authors use the response generation even when publication changes
   const {QuestionInsights,insightQuery}=await import('./insights-store.mjs');
   let generation=1,reads=0;
   const question={id:'eli/dl/doc/E-10-2026-000001',identifier:'E-10-2026-000001',work_type:'def/ep-document-types/QUESTION_WRITTEN',document_date:'2026-06-16',inverse_answers_to:[{identifier:'E-10-2026-000001-ASW',document_date:'2026-06-20'}],title_dcterms:{en:'Digital safeguards'},creator:['person/124846']};
-  const store={clock:()=>Date.now(),get:()=>null,readSnapshot:fn=>fn(),status:()=>({currentMeps:1,servingGeneration:generation,complete:false,sourceCounts:{document:1}}),db:{prepare(sql){
+  const store={clock:()=>Date.now(),get:()=>null,readSnapshot:fn=>fn(),servingGeneration:()=>generation,questionCoverage:()=>({rosterReady:true,servingGeneration:generation,complete:false,sourceCounts:{document:1}}),db:{prepare(sql){
     if(sql.includes('FROM group_history_snapshots'))return {get(g){reads++;assert.equal(g,1);return {body:JSON.stringify({members})};}};
     if(sql.includes('FROM refresh_gaps'))return {all:()=>[]};
     if(sql.includes('FROM fast_read_progress'))return {get:()=>({ready:1})};

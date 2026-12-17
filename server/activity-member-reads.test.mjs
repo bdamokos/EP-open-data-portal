@@ -83,29 +83,30 @@ test('member counts follow row eligibility, serving generation and incomplete co
   assert.equal(expected(store,generation,null).total,5);
 });
 
-test('actual member counts are index-only and filtered pages avoid sorting or JSON evaluation',t=>{
+test('default and filtered pages seek the member index and counts read only index entries',t=>{
   const {store}=fixture(t),prepare=store.db.prepare.bind(store.db),queries=[];
   t.mock.method(store.db,'prepare',sql=>{
     const statement=prepare(sql);
-    if(sql.includes('INDEXED BY activity_member_roles'))for(const method of ['get','all']) {
+    if(sql.includes('INDEXED BY activity_member_roles')||sql.startsWith('SELECT body FROM items')&&sql.includes('ORDER BY date DESC'))for(const method of ['get','all']) {
       const execute=statement[method].bind(statement);
       statement[method]=(...args)=>{queries.push({sql,args});return execute(...args);};
     }
     return statement;
   });
   store.page('42');store.page('42',{category:'plenary-contributions',limit:2,offset:1});
-  assert.equal(queries.length,5); // Two total counts, two category counts, one filtered page.
+  assert.equal(queries.length,6); // Two total counts, two category counts, two pages.
   const tableRoot=prepare("SELECT rootpage FROM sqlite_schema WHERE name='items'").get().rootpage;
   for(const {sql,args} of queries) {
     const plan=prepare('EXPLAIN QUERY PLAN '+sql).all(...args).map(row=>row.detail).join('\n');
     assert.match(plan,/activity_member_roles \(generation=\? AND mep=\?/);
-    assert.doesNotMatch(plan,/SCAN|TEMP B-TREE/);
+    assert.doesNotMatch(plan,/SCAN/);
+    if(sql.includes('COUNT(*)')||sql.includes('AND category=?'))assert.doesNotMatch(plan,/TEMP B-TREE/);
     const program=prepare('EXPLAIN '+sql).all(...args);
     assert(!program.some(row=>row.opcode==='Function'&&/json_extract/.test(row.p4)),'eligibility must come from the partial index');
     if(sql.includes('COUNT(*)')) {
       const tableCursor=program.find(row=>row.opcode==='OpenRead'&&row.p2===tableRoot)?.p1;
       assert(!program.some(row=>row.opcode==='Column'&&row.p1===tableCursor),'counts must not read table columns');
-    } else assert.match(plan,/category=\?/);
+    } else if(sql.includes('AND category=?'))assert.match(plan,/category=\?/);
   }
 });
 

@@ -60,7 +60,7 @@ export async function ballotInputs(query,{store,request=odp,reader=memberVotes,l
     return amendmentData={amendments,partialDocuments};
   };
   const bindings=readSittingBallotBindings(store.db,query.sitting);
-  const revision=sourceRevision?createHash('sha256').update(JSON.stringify([sourceRevision,store.status().servingGeneration,store.get('amendmentMutationRevision'),votingLists.map(v=>[v.documentId,v.agendaItemId,v.alsoOn,v.revision?.sha256]),bindings])).digest('hex'):null;
+  const revision=sourceRevision?createHash('sha256').update(JSON.stringify([sourceRevision,store.servingGeneration(),store.get('amendmentMutationRevision'),votingLists.map(v=>[v.documentId,v.agendaItemId,v.alsoOn,v.revision?.sha256]),bindings])).digest('hex'):null;
   return {day,loadAmendments,lists:votingLists,bindings,revision,documentOf:id=>heldDocument(store,id)};
 }
 // Bindings keep their exact vote item. They follow the report only from an item

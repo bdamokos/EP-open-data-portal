@@ -145,6 +145,34 @@ export class RecordTopics{
  if(rankKeywords&&parts.keywords.length){const topicKeys=parts.topics.map(k=>k.key),keywordKeys=parts.keywords.map(k=>k.key),signature=JSON.stringify([topicKeys,[...keywordKeys].sort()]);let shared=this.rankCounts.get(signature);if(!shared){shared=new Map();if(topicKeys.length){const rows=this.db.prepare('SELECT k.key,COUNT(DISTINCT k.record_id) n FROM record_topic_memberships k JOIN record_topic_memberships t ON t.generation=k.generation AND t.record_id=k.record_id WHERE k.generation=? AND k.kind IN (\'debate\',\'document\',\'question\',\'speech\',\'vote\') AND k.key IN ('+keywordKeys.map(()=>'?').join(',')+') AND t.key IN ('+topicKeys.map(()=>'?').join(',')+') GROUP BY k.key').all(this.state.generation,...keywordKeys,...topicKeys);shared=new Map(rows.map(r=>[r.key,r.n]));}if(this.rankCounts.size>=50)this.rankCounts.clear();this.rankCounts.set(signature,shared);}
  parts.keywords=orderRecordKeywords(parts.keywords,{title:r.titles?.[languagePreference(Object.keys(r.titles||{}),language)[0]]||'',concepts:new Map(keywordKeys.map(key=>[key,this.rawConcepts.get(key)])),counts:shared});}
  return {id:r.id,kind:r.kind,status:r.status,...parts};}
+ search(params,generation,language,askers){
+  const text=params.get('q')||'';
+  if(text.length>120)throw new HttpError(400,'invalid_query','Use a shorter search.');
+  const q=fold(text),filtered=askers!=='all';
+  const table=filtered?'record_topic_filtered_totals':'record_topic_totals';
+  const args=[generation,...(filtered?[askers]:[]),JSON.stringify(topicPeriods()),...(q?[]:[generation])];
+  const totals=new Map();
+  for(const row of this.db.prepare(`SELECT key,kind,SUM(n) n FROM ${table}
+    WHERE generation=?${filtered?' AND askers=?':''} AND period IN (SELECT value FROM json_each(?))
+    ${q?'':"AND key IN (SELECT key FROM record_topic_concepts WHERE generation=? AND role='topic')"}
+    GROUP BY key,kind`).iterate(...args)){
+   let item=totals.get(row.key);
+   if(!item){item={key:row.key,total:0,counts:counts()};totals.set(row.key,item);}
+   item.total+=row.n;item.counts[row.kind]+=row.n;
+  }
+  const limits={topic:0,keyword:0,place:0},results=[];
+  for(const {key,total,counts} of [...totals.values()].sort((a,b)=>b.total-a.total||a.key.localeCompare(b.key))){
+   if(!q&&limits.topic===8)break;
+   const c=this.concept(key,language);
+   if(!c||!Object.hasOwn(limits,c.role)||limits[c.role]>=8)continue;
+   const matches=q?fold(c.label).includes(q)||c.englishFold.includes(q):c.role==='topic';
+   if(!matches)continue;
+   limits[c.role]++;
+   const {role,label,labelLanguage,labelSource,id,iso3,deprecated}=c;
+   results.push({key,role,label,labelLanguage,...(labelSource?{labelSource}:{}),...(id?{id,iso3,...(deprecated?{deprecated:true}:{})}:{}),total,counts});
+  }
+  return {ready:true,results};
+ }
  query(params,view='records'){this._state=undefined;this.concepts.clear();this.rawConcepts.clear();this.rankCounts.clear();return this.store.readSnapshot(()=>this.querySnapshot(params,view));}
  querySnapshot(params,view,chartOnly=false){
  const allowed=view==='records'?['ids','lang']:view==='search'?['q','lang','askers']:view==='overview'?['role','lang','askers']:['key','lang','kind','keyword','place','from','to','offset','askers'];
@@ -159,6 +187,7 @@ export class RecordTopics{
  if(from&&to&&from>to)throw new HttpError(400,'invalid_query','Choose a date range.');
  if(!generation||askers==='not-home'&&view!=='detail'&&!this.state.askerSubsets?.includes('not-home'))return {ready:false};
  if(view==='records')return {ready:true,records:[...new Set(ids)].map(id=>this.record(id,language))};
+ if(view==='search')return this.search(params,generation,language,askers);
  const periods=topicPeriods(),summary=new Map(),storedCoverage=this.store.get('recordTopicCoverage'),coverage=storedCoverage?{...storedCoverage,pending:storedCoverage.pending??Math.max(0,storedCoverage.referenced-storedCoverage.read-storedCoverage.unavailable)}:storedCoverage,calendar=this.store.get('recordTopicCalendar')||{},extras={sittingDays:calendar.sittingDays||{},periodTotals:calendar.periodTotals||{},partial:calendar.partial||{first:'2024-07-16',last:null}};
  // Overview totals were bounded by the build day; detail and question splits
  // use the same bound so both count the same records.
@@ -170,16 +199,15 @@ export class RecordTopics{
  const top=value=>{if(!value)return undefined;const t=typeof value==='string'?JSON.parse(value):value;return {key:t.key,title:t.titles?.[languagePreference(Object.keys(t.titles||{}),language)[0]]||null,date:t.date,...((Object.hasOwn(t,'procedural')?t.procedural===1:procedural.get(generation,t.key))?{kind:'record'}:{})};};
  if(view!=='detail'){
  // The overview lists one role; reading only that role's keys skips the keyword concepts and their top-group lookups.
- const overviewRole=view==='overview';
- for(const row of this.db.prepare('SELECT key,period,kind,n FROM '+(askers==='all'?'record_topic_totals':'record_topic_filtered_totals')+' WHERE generation=?'+(askers==='all'?'':' AND askers=?')+(overviewRole?' AND key IN (SELECT key FROM record_topic_concepts WHERE generation=? AND role=?)':'')).iterate(generation,...(askers==='all'?[]:[askers]),...(overviewRole?[generation,role]:[]))){
- if(!periods.includes(row.period))continue;let item=summary.get(row.key);if(!item){const c=this.concept(row.key,language);if(!c||c.role==='hidden')continue;item={...c,englishFold:c.englishFold,total:0,counts:counts(),series:[]};summary.set(row.key,item);}item.total+=row.n;item.counts[row.kind]+=row.n;let s=item.series.find(s=>s.period===row.period);if(!s){s={period:row.period,...counts()};item.series.push(s);}s[row.kind]+=row.n;
+ const roleScope=' WHERE generation=?'+(askers==='all'?'':' AND askers=?')+' AND key IN (SELECT key FROM record_topic_concepts WHERE generation=? AND role=?)',roleArgs=[generation,...(askers==='all'?[]:[askers]),generation,role];
+ for(const row of this.db.prepare('SELECT key,period,kind,n FROM '+(askers==='all'?'record_topic_totals':'record_topic_filtered_totals')+roleScope).iterate(...roleArgs)){
+ if(!periods.includes(row.period))continue;let item=summary.get(row.key);if(!item){const c=this.concept(row.key,language);if(!c||c.role==='hidden')continue;item={...c,total:0,counts:counts(),series:[]};summary.set(row.key,item);}item.total+=row.n;item.counts[row.kind]+=row.n;let s=item.series.find(s=>s.period===row.period);if(!s){s={period:row.period,...counts()};item.series.push(s);}s[row.kind]+=row.n;
  }
- for(const r of this.db.prepare('SELECT key,period,groups,top FROM '+(askers==='all'?'record_topic_group_summary':'record_topic_filtered_groups')+' WHERE generation=?'+(askers==='all'?'':' AND askers=?')+(overviewRole?' AND key IN (SELECT key FROM record_topic_concepts WHERE generation=? AND role=?)':'')).iterate(generation,...(askers==='all'?[]:[askers]),...(overviewRole?[generation,role]:[]))){const item=summary.get(r.key);if(!item)continue;if(!r.period)item.groupsTotal=r.groups;else {const period=item.series.find(s=>s.period===r.period);if(period)Object.assign(period,{groups:r.groups,top:top(r.top)});}}
+ for(const r of this.db.prepare('SELECT key,period,groups,top FROM '+(askers==='all'?'record_topic_group_summary':'record_topic_filtered_groups')+roleScope).iterate(...roleArgs)){const item=summary.get(r.key);if(!item)continue;if(!r.period)item.groupsTotal=r.groups;else {const period=item.series.find(s=>s.period===r.period);if(period)Object.assign(period,{groups:r.groups,top:top(r.top)});}}
  for(const item of summary.values())if(item.role==='place')for(const s of item.series)Object.assign(s,{questionHome:0,questionElsewhere:0,questionUnknown:0});
  for(const r of this.db.prepare("SELECT key,substr(date,1,4)||'-Q'||CAST((CAST(substr(date,6,2) AS INTEGER)+2)/3 AS INTEGER) period,askers,COUNT(*) n FROM record_topic_question_places WHERE generation=? AND date>='2024-07-16' AND date<=?"+(askers==='all'?'':" AND askers IN (SELECT value FROM json_each(?))")+' GROUP BY key,period,askers').iterate(generation,bound,...(askers==='all'?[]:[JSON.stringify(askers==='not-home'?['elsewhere','unknown']:[askers])]))){const s=summary.get(r.key)?.series.find(s=>s.period===r.period);if(s)s['question'+r.askers[0].toUpperCase()+r.askers.slice(1)]=r.n;}
  const items=[...summary.values()].sort((a,b)=>b.total-a.total||a.key.localeCompare(b.key));
- if(view==='overview')return {ready:true,coverage,...extras,periods,items:items.filter(c=>c.role===role).map(({key,label,labelLanguage,labelSource,id,iso3,deprecated,total,counts,series,groupsTotal})=>({key,label,labelLanguage,...(labelSource?{labelSource}:{}),...(id?{id,iso3,...(deprecated?{deprecated:true}:{})}:{}),total,groupsTotal,counts,series:series.map(sparsePoint)}))};
- const text=params.get('q')||'';if(text.length>120)throw new HttpError(400,'invalid_query','Use a shorter search.');const q=fold(text),limits={topic:0,keyword:0,place:0};return {ready:true,results:items.filter(c=>(!q?c.role==='topic':(fold(c.label).includes(q)||c.englishFold.includes(q)))&&limits[c.role]++<8).map(({key,role,label,labelLanguage,labelSource,id,iso3,deprecated,total,counts})=>({key,role,label,labelLanguage,...(labelSource?{labelSource}:{}),...(id?{id,iso3,...(deprecated?{deprecated:true}:{})}:{}),total,counts}))};
+ return {ready:true,coverage,...extras,periods,items:items.filter(c=>c.role===role).map(({key,label,labelLanguage,labelSource,id,iso3,deprecated,total,counts,series,groupsTotal})=>({key,label,labelLanguage,...(labelSource?{labelSource}:{}),...(id?{id,iso3,...(deprecated?{deprecated:true}:{})}:{}),total,groupsTotal,counts,series:series.map(sparsePoint)}))};
  }
  const concept=this.concept(key,language);if(concept?.role==='hidden')throw new HttpError(400,'invalid_topic','Choose a topic.');
  const where=['m.generation=?','m.key=?',"m.kind IN ('debate','document','question','speech','vote')","m.date>=?","m.date<=?"],args=[generation,key,from&&from>'2024-07-16'?from:'2024-07-16',to&&to<bound?to:bound];
@@ -217,7 +245,12 @@ export class RecordTopics{
  const chartParams=new URLSearchParams(params);for(const name of ['kind','from','to','askers','offset'])chartParams.delete(name);
  const scoped=['kind','from','to','askers','offset'].some(name=>params.has(name)&&!(name==='offset'&&Number(params.get(name))===0));
  const chart=scoped?this.querySnapshot(chartParams,'detail',true):{periods,series,peaks,total,groupsTotal:groupTotal};
- const facets={keywords:[],places:[],topics:[]};for(const row of this.db.prepare('SELECT f.key,COUNT(*) n FROM record_topic_memberships f JOIN (SELECT m.record_id,m.generation '+selection+') s ON s.generation=f.generation AND s.record_id=f.record_id GROUP BY f.key ORDER BY n DESC,f.key').iterate(...args)){const c=this.concept(row.key,language);if(c&&c.role!=='hidden')facets[c.role==='topic'?'topics':c.role==='place'?'places':'keywords'].push({key:c.key,label:c.label,labelLanguage:c.labelLanguage,...(c.labelSource?{labelSource:c.labelSource}:{}),...(c.id?{id:c.id,iso3:c.iso3}:{}),n:row.n});}
+ // Select the topic/date window first, then probe its records' memberships.
+ const facets={keywords:[],places:[],topics:[]};
+ const facetRows=this.db.prepare(`SELECT f.key,COUNT(*) n FROM record_topic_memberships m INDEXED BY topic_selection
+   CROSS JOIN record_topic_memberships f INDEXED BY record_topic_record ON f.generation=m.generation AND f.record_id=m.record_id
+   WHERE ${where.join(' AND ')} GROUP BY f.key ORDER BY n DESC,f.key`);
+ for(const row of facetRows.iterate(...args)){const c=this.concept(row.key,language);if(c&&c.role!=='hidden')facets[c.role==='topic'?'topics':c.role==='place'?'places':'keywords'].push({key:c.key,label:c.label,labelLanguage:c.labelLanguage,...(c.labelSource?{labelSource:c.labelSource}:{}),...(c.id?{id:c.id,iso3:c.iso3}:{}),n:row.n});}
  const groups=this.db.prepare('SELECT group_key,MAX(date) date '+selection+' GROUP BY group_key ORDER BY date DESC,group_key LIMIT 20 OFFSET ?').all(...args,offset).map(g=>{
  const recordScope=' FROM record_topic_records r JOIN (SELECT m.record_id,m.generation '+selection+' AND m.group_key=?) s ON s.generation=r.generation AND s.record_id=r.id';
  const rows=this.db.prepare('SELECT r.body'+recordScope+" WHERE r.kind<>'speech' ORDER BY r.date DESC,r.id").all(...args,g.group_key).map(r=>JSON.parse(r.body));

@@ -44,7 +44,7 @@ import { performance } from 'node:perf_hooks';
 import { ODP_BASE, boundedUpstream, backoffUpstream, observedOdpFetch } from './odp.mjs';
 import { amendmentTask, rebuildAmendmentTarget, scheduleAmendments, scheduleSittingOutcomes, prepareAmendments, amendmentParserUpgradeDue, prepareAmendmentParserUpgrade, parseSavedSplits, refreshSittingTargets, failAmendmentTask, amendmentDownloads } from './amendments-worker.mjs';
 import { projectAmendmentDecisions, projectAmendmentSplits, AMENDMENT_SITTING_PROJECTION_VERSION } from './amendments.mjs';
-import { enqueueAmendment, amendmentReadVersion, nextAmendmentTask, amendmentGeneration, amendmentsCopy, amendmentCompletionMarker, invalidateAmendmentLinks } from './amendments-store.mjs';
+import { enqueueAmendment, amendmentReadVersion, nextAmendmentTask, amendmentGeneration, amendmentsCopy, amendmentCompletionMarker, needsAmendmentCompletionMarker, invalidateAmendmentLinks } from './amendments-store.mjs';
 import {amendmentBodyGcPending,collectAmendmentBodies} from './amendment-storage.mjs';
 import {collectSourceBodies,sourceBodyGcPending,sourceStorage} from './source-storage.mjs';
 const bodyGcPending=db=>amendmentBodyGcPending(db)||sourceBodyGcPending(db);
@@ -238,15 +238,15 @@ export class ActivityWorker {
         ORDER BY (attempts>0 OR retry_at>0 OR COALESCE(json_extract(body,'$.offset'),0)>0 OR COALESCE(json_extract(body,'$.stage'),'results')<>'results' OR COALESCE(json_array_length(body,'$.results'),0)>0 OR COALESCE(json_array_length(body,'$.decisions'),0)>0 OR COALESCE(json_array_length(body,'$.splits'),0)>0 OR COALESCE(json_array_length(body,'$.sources'),0)>0 OR kind NOT IN ('document','procedure','motion-outcomes')) DESC,priority DESC,key
         LIMIT ?`).all(generation,2*CONTINUATION_LIMIT+1):[];
       const incomingTotal=includeCore?this.store.db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE generation=? AND (done IN (-1,0) OR done IS NULL) AND key NOT LIKE 'outside:agenda-membership:%'").get(generation).n:0;
-      const queued=new Map(this.store.db.prepare('SELECT * FROM amendment_jobs WHERE generation=? ORDER BY key').all(generation).map(task=>[task.key,task]));
+      const queued=new Map(this.store.db.prepare('SELECT key,kind,done,retry_at FROM amendment_jobs WHERE generation=? ORDER BY key').all(generation).map(task=>[task.key,task]));
+      const readJob=this.store.db.prepare('SELECT * FROM amendment_jobs WHERE generation=? AND key=?');
       const completed=new Map((saved.completed || []).filter(task=>task.key.includes(':'+today)).map(task=>[task.key,task]));
       for(const task of incoming)if(!pending.has(task.key))pending.set(task.key,{...task,done:0});
       for(const [key] of pending)if(queued.get(key)?.done===0)pending.delete(key);
-      const reclaimable=task=>{
-        const marker=amendmentCompletionMarker(task,today);return task.done===1&&(!marker||completed.has(marker.key)||completed.size<CONTINUATION_LIMIT);
-      };
+      const reclaimable=task=>task.done===1&&(!needsAmendmentCompletionMarker(task,today)||completed.has(task.key)||completed.size<CONTINUATION_LIMIT);
       const forget=task=>{
-        const marker=amendmentCompletionMarker(task,today);if(marker)completed.set(marker.key,marker);
+        const marker=amendmentCompletionMarker(task,today,()=>readJob.get(generation,task.key).body);
+        if(marker)completed.set(marker.key,marker);
         this.store.db.prepare('DELETE FROM amendment_jobs WHERE generation=? AND key=?').run(generation,task.key);queued.delete(task.key);
       };
       const admit=this.store.db.prepare('INSERT OR REPLACE INTO amendment_jobs VALUES (?,?,?,?,?,?,?,?,?)');
@@ -255,7 +255,7 @@ export class ActivityWorker {
         if(queued.size>=200) {
           const reserve=[...pending.values()].filter(progressed).length-Number(progressed(task));
           const reclaim=[...queued.values()].find(reclaimable) || (task.retry_at<=this.clock() && reserve<CONTINUATION_LIMIT?[...queued.values()].find(row=>row.done===0&&row.retry_at>this.clock()):null);
-          if(reclaim){if(reclaim.done===0)pending.set(reclaim.key,reclaim);forget(reclaim);}
+          if(reclaim){if(reclaim.done===0)pending.set(reclaim.key,reclaim.body===undefined?readJob.get(generation,reclaim.key):reclaim);forget(reclaim);}
         }
         if(queued.size>=200)continue;
         admit.run(generation,task.key,task.kind,task.body,task.priority,0,task.attempts,task.retry_at,task.error);
@@ -1267,8 +1267,10 @@ export function activityIndex() {
 export function activityIndexStatus(){return activityIndex().store.status();}
 export function latestActivities(id,params) {
   const store=activityIndex().store;
-  if(!store.status().currentMeps)throw new HttpError(503,'activity_index_loading','The current MEP roster is being loaded.');
-  const result=store.page(id,params);if(!result)throw new HttpError(404,'mep_not_current','This ID is not in the current MEP roster.');return result;
+  return store.readSnapshot(()=>{
+    if(!store.hasRoster())throw new HttpError(503,'activity_index_loading','The current MEP roster is being loaded.');
+    const result=store.page(id,params);if(!result)throw new HttpError(404,'mep_not_current','This ID is not in the current MEP roster.');return result;
+  });
 }
 export function startActivityIndex() {
   if(!booleanFromEnvironment('ACTIVITY_INDEX_ENABLED'))return ()=>{};

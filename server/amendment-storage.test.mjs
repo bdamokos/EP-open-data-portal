@@ -127,6 +127,42 @@ test('the offline command fences writers, resumes both directions and preserves 
   } finally {restored.close();}
 });
 
+test('contributor pages in both layouts check wording only for the selected page or committee filter',t=>{
+  const {directory}=fixture(t),options={procedures:['2026-0001'],limit:1};
+  const read=store=>{
+    const first=amendmentContributors(store,options);
+    const second=amendmentContributors(store,{...options,offset:first.next});
+    const committee=amendmentContributors(store,{...options,committee:'IMCO'});
+    assert.equal(first.next,1);
+    assert.notEqual(first.items[0].personId,second.items[0].personId);
+    assert.equal(committee.items.length,1);
+    return {first,second,committee};
+  };
+  const legacy=open(directory);
+  let expected;
+  try {
+    legacy.transaction(()=>amendmentRowWriter(legacy.db)(2,id(1),target,date,'unavailable',JSON.stringify(record(1,{committees:[{code:'IMCO'}]}))));
+    expected=read(legacy);
+  }finally{legacy.close();}
+  migrate(directory);
+  const shared=open(directory);
+  try {
+    const prepare=shared.db.prepare.bind(shared.db),plans=[];
+    t.mock.method(shared.db,'prepare',sql=>{
+      if(sql.includes('FROM amendment_contributors contributor')){
+        const committee=sql.includes("'$.committees'");
+        plans.push(prepare('EXPLAIN QUERY PLAN '+sql).all(2,JSON.stringify(options.procedures),2,0,...(committee?['IMCO']:[])).map(row=>row.detail).join('\n'));
+      }
+      return prepare(sql);
+    });
+    assert.deepEqual(read(shared),expected);
+    assert.equal(plans.length,3);
+    assert.match(plans[0],/COVERING INDEX sqlite_autoindex_amendment_rows_1 \(generation=\? AND id=\?\)/);
+    assert.equal([...plans[0].matchAll(/SEARCH b USING INTEGER PRIMARY KEY/g)].length,1);
+    assert.equal([...plans[2].matchAll(/SEARCH b USING INTEGER PRIMARY KEY/g)].length,2);
+  }finally{shared.close();}
+});
+
 for(const batched of [false,true])test(`shared ${batched?'batched':'atomic'} rotation and later writes store only new bodies`,t=>{
   const {directory}=fixture(t);
   migrate(directory);

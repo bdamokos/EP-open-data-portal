@@ -144,14 +144,18 @@ test('real EP records verify report-to-procedure shadow and question-to-answer j
 
 test('HTTP joined endpoints read the persistent cache and validate categories, paging, methods and origin',loopback,async t=> {
   const dir=temp();process.env.ACTIVITY_INDEX_ENABLED='1';process.env.ACTIVITY_INDEX_DIR=dir;
-  const {activityIndex}=await import('./activity-index-worker.mjs');const {store}=activityIndex();
+  const {activityIndex,latestActivities}=await import('./activity-index-worker.mjs');const {store}=activityIndex();
+  assert.throws(()=>latestActivities(257043,{}),error=>error.status===503&&error.code==='activity_index_loading');
   assert(store.acquire());const cycle=store.beginCycle();store.setMembers([{id:'257043',name:'MEP'}]);store.putSource(cycle.generation,'/q','document',projectDocument(question),fetchedAt,documentRows(question,'/q',fetchedAt).rows);
   const early={...question,id:'eli/dl/doc/E-10-2024-000001',identifier:'E-10-2024-000001',document_date:'2024-07-16',inverse_answers_to:[]};store.putSource(cycle.generation,'/parliamentary-questions/'+early.identifier,'document',projectDocument(early),fetchedAt,documentRows(early,'/parliamentary-questions/'+early.identifier,fetchedAt).rows);store.publish(cycle.generation);store.release();
   const {server}=await import('./index.mjs?activity-http-test');
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const base=`http://127.0.0.1:${server.address().port}`;
   t.after(async()=>{await new Promise(resolve=>server.close(resolve));store.close();rmSync(dir,{recursive:true,force:true});delete process.env.ACTIVITY_INDEX_ENABLED;delete process.env.ACTIVITY_INDEX_DIR;});
   assert.equal((await fetch(base+'/api/activity-index/status')).status,200);
-  const r=await fetch(base+'/api/latest-activities/257043?lang=es&limit=1');assert.equal(r.status,200);assert.equal((await r.json()).items[0].recordKind,'document');
+  const fullStatus=store.status.bind(store),before=fullStatus();
+  t.mock.method(store,'status',()=>assert.fail('Activity and question reads must not run the diagnostic census'));
+  const r=await fetch(base+'/api/latest-activities/257043?lang=es&limit=1');assert.equal(r.status,200);
+  assert.deepEqual(await r.json(),store.page('257043',{language:'es',limit:1}));
   for(const suffix of ['?limit=0','?limit=51','?offset=-1','?offset=1e2','?category=unknown','?url=https://evil.example','?limit=1&limit=2'])assert.equal((await fetch(base+'/api/latest-activities/257043'+suffix)).status,400);
   assert.equal((await fetch(base+'/api/latest-activities/257043',{method:'POST'})).status,405);
   assert.equal((await fetch(base+'/api/latest-activities/257043',{headers:{Origin:'https://evil.example'}})).status,403);
@@ -162,7 +166,6 @@ test('HTTP joined endpoints read the persistent cache and validate categories, p
   for(const suffix of ['?group=NI','?lang=__proto__','?person=abc','?limit=0','?group=S_D&group=PPE','?url=https://example.com'])assert.equal((await fetch(groupRoute+suffix)).status,400);
   assert.equal((await fetch(groupRoute,{method:'POST'})).status,405);assert.equal((await fetch(groupRoute,{headers:{Origin:'https://evil.example'}})).status,403);
   const groupHead=await fetch(groupRoute,{method:'HEAD'});assert.equal(groupHead.status,200);assert.equal(await groupHead.text(),'');
-  const before=store.status();
   const insight='/insights/questions?days=365&end=2026-10-13';
   for(const prefix of ['/api']) {
     const response=await fetch(base+prefix+insight);assert.equal(response.status,200);
@@ -171,6 +174,9 @@ test('HTTP joined endpoints read the persistent cache and validate categories, p
     assert.equal(body.questions[0].authors.length,1);
     assert.equal(body.questions[0].answers[0].date,'2026-09-18');
     assert.equal(body.cache.readOnly,true);
+    assert.deepEqual(body.coverage.sourceCounts,before.sourceCounts);
+    assert.equal(body.coverage.pendingSpeechRecoveries,before.pendingSpeechRecoveries.count);
+    assert.equal(body.coverage.indexComplete,before.complete);
     const h=await fetch(base+prefix+insight,{method:'HEAD'});assert.equal(h.status,200);assert.equal(await h.text(),'');
   }
   for(const days of ['term','366']) {
@@ -183,7 +189,7 @@ test('HTTP joined endpoints read the persistent cache and validate categories, p
   assert.equal((await fetch(base+'/api/insights/unknown')).status,404);
   assert.equal((await fetch(base+ '/api'+insight,{method:'POST'})).status,405);
   assert.equal((await fetch(base+ '/api'+insight,{headers:{Origin:'https://evil.example'}})).status,403);
-  assert.deepEqual(store.status(),before);
+  assert.deepEqual(fullStatus(),before);
 });
 
 test('official 204 pagination/feed endings are empty structured responses, not format failures',async()=> {

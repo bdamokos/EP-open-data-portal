@@ -3,7 +3,8 @@ export function questionStatuses(store,page) {
   const rows=[...page.items,...page.selectedItems];
   const keys=[...new Set(rows.filter(row=>row.recordKind!=='answer'&&['written-questions','oral-questions'].includes(row.category)).map(row=>'/parliamentary-questions/'+row.sourceId))];
   if(!keys.length)return page;
-  const records=new Map(store.db.prepare(`SELECT key,body,fetched_at FROM sources WHERE generation=? AND kind='document' AND key IN (${keys.map(()=>'?').join(',')})`).all(store.status().servingGeneration,...keys).map(row=>[row.key,row]));
+  const generation=page.cache?.servingGeneration??store.servingGeneration();
+  const records=new Map(store.db.prepare(`SELECT key,body,fetched_at FROM sources WHERE generation=? AND kind='document' AND key IN (${keys.map(()=>'?').join(',')})`).all(generation,...keys).map(row=>[row.key,row]));
   function present(row) {
     const record=records.get('/parliamentary-questions/'+row.sourceId);
     if(!record)return row;
