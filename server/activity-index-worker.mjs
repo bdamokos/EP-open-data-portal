@@ -1,5 +1,5 @@
 import {speechSearchPage} from './speech-search-page.mjs';
-import {outsideWikidataDue} from './outside-wikidata-collector.mjs';
+import {outsideWikidataSelection} from './outside-wikidata-collector.mjs';
 import {VotingListCollector} from './voting-list-collector.mjs';
 import {HemicycleCollector} from './hemicycle.mjs';
 import {upcomingRefreshDue} from './upcoming-amendments-collector.mjs';
@@ -204,8 +204,10 @@ export class ActivityWorker {
   }
   coreDue() { return Boolean(this.store.get('working') || !this.store.get('active') || this.store.motionClassificationPending(this.store.get('active')) || this.startupRepairDue() || day(Date.parse(this.store.get('lastSuccess')))!==day(this.clock()) && hour(this.clock())>=3); }
   due() {
+    this.outsideWikidataTurn=null;
     if(generationBeginPending(this.store)||upcomingRefreshDue(this))return true;
-    if(outsideWikidataDue(this.store,this.clock())||storyCollectionDue(this.store,this.clock())||topicCollectionDue(this.store,this.clock())||this.topicBuildStep())return true;
+    this.outsideWikidataTurn=outsideWikidataSelection(this.store,this.clock());
+    if(this.outsideWikidataTurn?.row||storyCollectionDue(this.store,this.clock())||topicCollectionDue(this.store,this.clock())||this.topicBuildStep())return true;
     const active=this.store.get('active') || 0;
     const cycle=this.store.get('working'),generation=cycle?.generation || active;
     if(this.store.get('recoveryScheduleVersion')!==1||this.store.get('resourceIndexes')!==1||this.store.get('amendmentReadVersion')!==amendmentReadVersion)return true;

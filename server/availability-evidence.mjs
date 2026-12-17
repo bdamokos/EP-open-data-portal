@@ -72,5 +72,14 @@ export function activityAvailability(store,generation,{category=null,limited=fal
     const next=store.db.prepare(`SELECT category,date ${from} AND category>? ORDER BY category,date DESC LIMIT 1`);
     for(let row=store.db.prepare(`SELECT category,date ${from} ORDER BY category,date DESC LIMIT 1`).get(generation);row;row=next.get(generation,row.category))rows.push(row);
   }
-  return rows.map(row=>indexAvailability(store,{sourceKey:row.category,family:row.category.includes('questions')?'questions':row.category==='plenary-contributions'?'speeches':'documents',stage:'activity-role',generation,latestObservedDate:row.date,limited}));
+  // Roles of one family share a gap selection. Reuse it within this call only.
+  const end=brusselsDay(store.clock()),familyGaps=new Map();
+  const gapsFor=family=>{
+    if(!familyGaps.has(family))familyGaps.set(family,savedGaps(store,generation,family,{end}));
+    return familyGaps.get(family);
+  };
+  return rows.map(row=>{
+    const family=row.category.includes('questions')?'questions':row.category==='plenary-contributions'?'speeches':'documents';
+    return indexAvailability(store,{sourceKey:row.category,family,stage:'activity-role',generation,end,latestObservedDate:row.date,limited,gaps:gapsFor(family)});
+  });
 }

@@ -7,7 +7,8 @@ import {collectorTurnEvery} from './collector-share.mjs';
 import {collectTopicProcedure} from './topics-collector.mjs';
 import {collectStorySource} from './story-facts-collector.mjs';
 const state=worker=>worker.store.get('topicCollectorDispatch')||{ordinary:0,next:'topic'};
-export function ordinaryCollectorTurn(worker,every=collectorTurnEvery){const s=state(worker);worker.store.set('topicCollectorDispatch',{...s,ordinary:Math.min(every-1,s.ordinary+1)});}
+// A task or collector that did work may have changed what the due check selected.
+export function ordinaryCollectorTurn(worker,every=collectorTurnEvery){worker.outsideWikidataTurn=null;const s=state(worker);worker.store.set('topicCollectorDispatch',{...s,ordinary:Math.min(every-1,s.ordinary+1)});}
 export async function dispatchCollector(worker,{busy=false,every=collectorTurnEvery,topic=collectTopicProcedure,story=collectStorySource,upcoming=collectUpcomingAmendments}={}){
  const s=state(worker);if(busy&&s.ordinary<every-1||worker.requests>=worker.budget||worker.controller.signal.aborted)return false;
  // Backfill, topic and story rotate within one optional allocation. Persist
@@ -20,7 +21,7 @@ export async function dispatchCollector(worker,{busy=false,every=collectorTurnEv
  const start=Math.max(0,lanes.findIndex(([name])=>name===s.next));
  for(let offset=0;offset<lanes.length;offset++){
   const index=(start+offset)%lanes.length,[,collect]=lanes[index];
-  if(await collect(worker)){worker.store.set('topicCollectorDispatch',{ordinary:0,next:lanes[(index+1)%lanes.length][0]});return true;}
+  if(await collect(worker)){worker.outsideWikidataTurn=null;worker.store.set('topicCollectorDispatch',{ordinary:0,next:lanes[(index+1)%lanes.length][0]});return true;}
  }
  return false;
 }

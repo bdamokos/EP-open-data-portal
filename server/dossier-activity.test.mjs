@@ -198,6 +198,22 @@ test('caps keep unknown totals and expose a continuation rather than a complete 
   const r=await x.service.query(x.q('roles',MEMBER,'limit=1'));assert.equal(r.items.length,1);assert.deepEqual(r.pagination.next,{offset:1,targetOffset:0});assert.equal(r.coverage.status,'partial');assert(r.coverage.gaps.length);
   for(const section of ['dossier-activity','dossier-references'])assert.equal(apiCachePolicy({method:'GET'},new URL('https://example.test/api/insights/'+section),r).cacheControl,'no-store');
 });
+test('dossier reads take the serving generation without the full status census',async t=>{
+  const x=setup(t);x.store.putSource(x.generation,'/procedures/'+PID,'procedure',x.work,now);
+  const reads=async()=>[await x.service.query(x.q('roles')),await x.service.query(x.q('roles',null)),await x.service.query(x.q('speeches')),await x.service.query(x.q('amendments')),x.service.heldProcedure(PID,'en')];
+  // A store without the method still answers through its status.
+  x.store.servingGeneration=undefined;const expected=JSON.stringify(await reads());delete x.store.servingGeneration;
+  const status=t.mock.method(x.store,'status',()=>assert.fail('the status census is not needed')),serving=t.mock.method(x.store,'servingGeneration');
+  assert.equal(JSON.stringify(await reads()),expected);
+  assert.equal(status.mock.callCount(),0);assert(serving.mock.callCount()>0);
+});
+test('a generation published during the read is still detected',async t=>{
+  const x=setup(t),read=x.service.reader.record;
+  x.service.reader.record=async endpoint=>{if(endpoint.startsWith('/events/'))x.store.set('active',x.generation+1);return read(endpoint);};
+  const roles=await x.service.query(x.q('roles',null));
+  assert.equal(roles.generation,x.generation);assert.equal(roles.participantCoverage.retryable,true);
+  assert.match(roles.participantCoverage.gaps.join(' '),/activity index changed/);
+});
 test('root insight routing uses the existing owned store and exact procedure client',async t=>{
   const x=setup(t),calls=[];
   const service=createInsights(x.store,{request:async endpoint=>{calls.push(endpoint);if(!x.records.has(endpoint))throw Error('Not supplied');return x.records.get(endpoint);}});
