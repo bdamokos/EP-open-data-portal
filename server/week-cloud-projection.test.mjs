@@ -279,3 +279,65 @@ test('acquire restores scoped triggers after the texts table is rebuilt',async t
   f.store.db.prepare("UPDATE texts SET checked_at='2026-11-02T11:00:00.000Z' WHERE id=(SELECT MIN(id) FROM texts)").run();
   assert.equal(f.store.weekCloud(params(f)),null);
 });
+
+test('week fill selects preferred fragments and keeps alternatives for missing, blank and oversized text',async t=>{
+  const f=weekCloudFixture(4);t.after(()=>f.close());
+  const ids=f.store.speechPage({language:'en'}).records.map(r=>r.id);
+  const variant=(sourceId,sourceKey,language,translationType,body)=>f.store.putDocument({kind:'speech',sourceId},[{
+    sourceKey,language,translationType,body,sourceFormat:'xml-fragment',sourceUrl:'https://data.europarl.europa.eu/api/v2/speeches',fetchedAt:new Date(f.clock()).toISOString()
+  }]);
+  for(const id of ids)variant(id,'fr','fr','original','Eau potable.');
+  variant(ids[0],'other','en','original','Biodiversity biodiversity.');
+  variant(ids[1],'aaa','en','unspecified','Wrong choice.');
+  variant(ids[2],'en','en','original','  \n ');
+  variant(ids[3],'large','en','original',' '.repeat(2*1024*1024+1));
+  f.add(4,'hu');
+  const ordinary=f.store.speechPage({language:'en'}),fast=f.store.speechPage({language:'en',cloudOnly:true});
+  assert.deepEqual(fast.records.map(r=>r.text),ordinary.records.map(r=>r.text));
+  assert.deepEqual(fast.records.map(r=>r.text?.sourceFragmentKey),['other',undefined,'en','en',undefined]);
+  assert.deepEqual(fast.records[0].availableLanguages,[]);
+  assert.deepEqual(f.store.speechData({sourceIds:[ids[0]],language:'en'}).records[0].availableLanguages,ordinary.records[0].availableLanguages);
+  const expected=await localCloud(f).query(query());
+  assert.equal(expected.coverage.missingLanguage,2);
+  assert.equal(expected.coverage.unreadableText,1);
+  assert.deepEqual(expected.coverage.missingLanguageAlternatives,[{language:'fr',count:2},{language:'hu',count:1}]);
+  await fillAll(f);
+  assert.deepEqual(f.store.weekCloud(params(f)),expected);
+});
+
+test('cloud pages preserve the exact serialized cutoff including omitted languages',t=>{
+  const f=weekCloudFixture(4);t.after(()=>f.close());
+  const selection={language:'en',limit:2};
+  const page=f.store.speechPage(selection);
+  const remaining=4*1024*1024-page.records.reduce((n,r)=>n+Buffer.byteLength(JSON.stringify(r)),0);
+  const pad=f.store.db.prepare("UPDATE texts SET body=?,chars=? WHERE document_id=(SELECT id FROM documents WHERE source_id=?)");
+  const bodies=page.records.map((r,i)=>r.text.body+' '.repeat(i?Math.ceil(remaining/2):Math.floor(remaining/2)));
+  for(const extra of [0,1]) {
+    bodies.forEach((body,i)=>{
+      const value=body+' '.repeat(i*extra);
+      pad.run(value,value.length,page.records[i].id);
+    });
+    const ordinary=f.store.speechPage(selection);
+    assert.equal(ordinary.truncated,Boolean(extra));
+    assert.equal(ordinary.records.length,2-extra);
+    assert.equal(ordinary.nextOffset,2);
+    assert.deepEqual(f.store.speechPage({...selection,cloudOnly:true}),ordinary);
+  }
+});
+
+test('a week fill consumes preflight once and refreshes it on a revision restart',async t=>{
+  const f=weekCloudFixture(51);t.after(()=>f.close());
+  const read=f.store.speechPage.bind(f.store),calls=[];
+  f.store.speechPage=p=>{
+    const page=read(p);
+    calls.push({offset:p.offset,expected:p.expectedRevision,revision:page.revision});
+    if(calls.length===2)return {changed:true};
+    return page;
+  };
+  await fillWeekCloud(f.store,async()=>f.store.assertWriter());
+  assert.deepEqual(calls.map(c=>c.offset),[0,50,0,50]);
+  assert(calls[0].revision);
+  assert.equal(calls[1].expected,calls[0].revision);
+  assert.equal(calls[3].expected,calls[2].revision);
+  assert.equal(f.store.weekCloud(params(f)).coverage.transcripts,51);
+});

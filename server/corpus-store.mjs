@@ -582,7 +582,8 @@ export class CorpusStore {
   }
   weekCloud(params){return this.snapshot(()=>readWeekCloud(this,params));}
   speechData(params){return this.snapshot(()=>this.speechDataSnapshot(params));}
-  speechDataSnapshot({sourceIds,language=null,metadataOnly=false,websiteSitting=null}) {
+  speechDataSnapshot(params,cloudOnly=false) {
+    let {sourceIds,language=null,metadataOnly=false,websiteSitting=null}=params;
     if(!Array.isArray(sourceIds)||sourceIds.length>100||sourceIds.some(id=>!/^MTG-PL-\d{4}-\d{2}-\d{2}-[A-Z0-9-]+$/.test(id)))throw new Error('Invalid retained speech selection.');
     // An imported speech can be missing from its debate's own child list, so a sitting also names its imports.
     if(websiteSitting!==null) {
@@ -590,25 +591,50 @@ export class CorpusStore {
       const prefix='MTG-PL-'+websiteSitting+'-';
       sourceIds=[...sourceIds,...this.db.prepare("SELECT source_id FROM speech_metadata WHERE source_id>=? AND source_id<? AND source_url GLOB 'https://www.europarl.europa.eu/doceo/*'").all(prefix,prefix+'~').map(row=>row.source_id)];
     }
-    let bytes=0;const records=[],roleBudget={remaining:8};
+    const variantsSql=(preferred=false)=>`SELECT t.id,t.document_id,t.language,t.source_key,t.translation_type,t.source_url,t.fetched_at,t.checked_at,t.chars
+      FROM documents d JOIN texts t ON t.document_id=d.id WHERE d.source_id=? AND d.kind='speech' AND t.source_format='xml-fragment'
+      ${preferred?'AND t.language=?':''}
+      ORDER BY (t.translation_type='original') DESC,(t.source_key=?) DESC,t.source_key ${preferred?'LIMIT 1':''}`;
+    const preferred=cloudOnly&&language&&!metadataOnly?this.db.prepare(variantsSql(true)):null;
+    let allVariants,readBody,bytes=0;
+    const variantsOf=id=>{
+      allVariants??=this.db.prepare(variantsSql());
+      return allVariants.all(id,language);
+    };
+    const records=[],roleBudget={remaining:8},omitted=[];
+    const pageLimit=4*1024*1024;
     for(const id of new Set(sourceIds)) {
       let metadata=null,metadataUnavailable=false;
       try {metadata=this.speechMetadata(id);}catch {metadataUnavailable=true;}
       if(metadata)try{metadata=this.speechRoleTranslations(metadata,language,roleBudget);}catch { /* Optional translation evidence must not hide retained metadata. */ }
-      const variants=metadataOnly?[]:this.db.prepare(`SELECT t.id,t.language,t.source_key,t.translation_type,t.source_url,t.fetched_at,t.checked_at,t.chars
-        FROM documents d JOIN texts t ON t.document_id=d.id WHERE d.source_id=? AND d.kind='speech' AND t.source_format='xml-fragment'
-        ORDER BY (t.translation_type='original') DESC,(t.source_key=?) DESC,t.source_key`).all(id,language);
-      const selected=variants.find(row=>row.language===language);
+      // Choose the preferred fragment before the size check. An oversized
+      // original must not promote a smaller translation of the same language.
+      let variants=metadataOnly||preferred?[]:variantsOf(id);
+      const selected=preferred?preferred.get(id,language,language):variants.find(row=>row.language===language);
       let text=null;
       if(selected&&selected.chars<=2*1024*1024) {
-        const body=this.db.prepare('SELECT body FROM texts WHERE id=?').get(selected.id).body;
+        readBody??=this.db.prepare('SELECT body FROM texts WHERE id=?');
+        const body=readBody.get(selected.id).body;
         text={body,language:selected.language,sourceFragmentKey:selected.source_key,translationType:selected.translation_type,
           sourceUrl:selected.source_url,fetchedAt:selected.fetched_at,checkedAt:selected.checked_at};
       }
+      // Clouds consume alternatives only for missing or unreadable text.
+      if(preferred) {
+        if(text?.body.trim())omitted.push(selected.document_id);
+        else variants=variantsOf(id);
+      }
       const record={id,metadata,metadataUnavailable,text,availableLanguages:[...new Set(variants.filter(row=>row.chars>0&&row.chars<=2*1024*1024).map(row=>row.language))]};
       const size=Buffer.byteLength(JSON.stringify(record));
-      if(bytes+size>4*1024*1024)return {records,truncated:true};
+      if(bytes+size>pageLimit)return omitted.length?this.speechDataSnapshot(params):{records,truncated:true};
       bytes+=size;records.push(record);
+    }
+    // Bound the omitted JSON using only the covering index. Each language
+    // costs at most six escaped bytes per byte plus quotes and a comma.
+    // Near the cutoff replay the ordinary page in this same snapshot.
+    if(omitted.length) {
+      const bound=this.db.prepare(`SELECT TOTAL(6*length(CAST(language AS BLOB))+3) bytes
+        FROM texts WHERE document_id IN (SELECT value FROM json_each(?)) AND chars BETWEEN 1 AND 2097152`).get(JSON.stringify(omitted));
+      if(bytes+bound.bytes>pageLimit)return this.speechDataSnapshot(params);
     }
     return {records,truncated:false};
   }
@@ -646,7 +672,7 @@ export class CorpusStore {
       SELECT 1 FROM documents d JOIN texts t ON t.document_id=d.id WHERE d.source_id=c.source_id AND t.source_format='xml-fragment' AND t.language=?)`).get(...args,params.language,params.language).n;
     const direction=descending?'DESC':'ASC';
     const ids=this.db.prepare(`SELECT source_id FROM ${member!==null&&descending?'speech_member_catalog INDEXED BY speech_member_list':selectionTable} WHERE ${where.join(' AND ')} ORDER BY ${member!==null&&descending?'order_ms DESC,source_order ASC':`date ${direction},start ${direction},numbering ${direction},source_id ${direction}`}  LIMIT ? OFFSET ?`).all(...args,limit,offset).map(row=>row.source_id);
-    const result=this.speechDataSnapshot({...params,sourceIds:ids});
+    const result=this.speechDataSnapshot({...params,sourceIds:ids},params.cloudOnly);
     const nextOffset=offset+ids.length<total?offset+ids.length:null;
     if(!coverage)return {...result,total,offset,revision,missingRetainedLanguage,nextOffset,coverage:null};
     const today=brusselsDay(this.clock());

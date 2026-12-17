@@ -16,15 +16,26 @@ test('discovery uses exact references across nested records without matching tit
 test('durable recent-first discovery schedules default warm languages and resumes after restart',async t=>{
   const dir=mkdtempSync(path.join(os.tmpdir(),'official-warmer-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const now=Date.parse('2026-11-01T12:00Z'),store=new ActivityStore(dir,{clock:()=>now});t.after(()=>store.close());store.acquire();store.set('active',1);
-  for(let n=1;n<=55;n++)store.putSource(1,'/questions/'+n,'document',{document_date:n<=5?'2024-09-01':'2026-10-01',label:'2024/'+String(n).padStart(4,'0')+'(COD)'},new Date(now).toISOString());
+  // Split the newest day across pages, then cross into older activity dates.
+  for(let n=1;n<=56;n++)store.putSource(1,'/questions/'+String(n).padStart(2,'0'),'document',{activity_date:'2024-09-01',document_date:n<=5?null:'2026-10-01',label:'2024/'+String(n).padStart(4,'0')+'(COD)'},new Date(now).toISOString());
   const warmer=new OfficialContextWarmer(store,{clock:()=>now});warmer.initialize();warmer.discover();
+  assert.deepEqual(store.get('officialContextCursor'),{generation:1,date:'2026-10-01',key:'/questions/07'});
   assert.deepEqual(WARM_LANGUAGES,['en']);
   assert.equal(store.db.prepare('SELECT count(*) n FROM official_context_jobs').get().n,50*WARM_LANGUAGES.length*3);
   assert.equal(store.db.prepare("SELECT count(*) n FROM official_context_jobs WHERE date='2024-09-01'").get().n,0);
   const plan=store.db.prepare('EXPLAIN QUERY PLAN SELECT * FROM official_context_jobs INDEXED BY official_context_dispatch WHERE next_check<=? ORDER BY (next_check=0) DESC,date DESC,next_check,kind,value,language LIMIT 1').all(now);
   assert(!plan.some(row=>/TEMP B-TREE/.test(row.detail)));
-  const restarted=new OfficialContextWarmer(store,{clock:()=>now});restarted.initialize();restarted.discover();
-  assert.equal(store.db.prepare('SELECT count(*) n FROM official_context_jobs').get().n,55*WARM_LANGUAGES.length*3);
+  const restarted=new OfficialContextWarmer(store,{clock:()=>now});restarted.initialize();
+  const prepare=t.mock.method(store.db,'prepare');
+  restarted.discover();
+  const discovery=prepare.mock.calls.map(call=>call.arguments[0]).find(sql=>sql.includes('FROM sources')&&sql.includes('ORDER BY'));
+  const seek=store.db.prepare('EXPLAIN QUERY PLAN '+discovery).all();
+  assert(seek.some(row=>/SEARCH .*official_context_source_date .*<expr></.test(row.detail)));
+  assert.equal(store.db.prepare('SELECT count(*) n FROM official_context_jobs').get().n,56*WARM_LANGUAGES.length*3);
+  assert.deepEqual(store.get('officialContextCursor'),{generation:1,date:'2024-09-01',key:'/questions/01'});
+  const jobs=store.db.prepare("SELECT value,date FROM official_context_jobs WHERE kind='events' ORDER BY value").all();
+  assert.deepEqual(jobs.map(j=>[j.value,j.date]),Array.from({length:56},(_,i)=>['2024/'+String(i+1).padStart(4,'0')+'(COD)',i<5?'2024-09-01':'2026-10-01']));
+  restarted.discover();assert.equal(store.get('officialContextCursor').complete,now);
   assert.equal(CONTEXT_LANGUAGES.length,24);
 });
 
@@ -256,3 +267,39 @@ test('warmer decays settled historical procedures to 180d while keeping active p
   assert.equal(active-now,WARM_INTERVALS.active,'active recent procedure stays at 7d');
 });
 
+test('idle ticks skip ordered dispatch while discoveries, hints and retries run as soon as due',async t=>{
+  const dir=mkdtempSync(path.join(os.tmpdir(),'official-dispatch-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  let now=Date.parse('2026-11-01T12:00Z');
+  const store=new ActivityStore(dir,{clock:()=>now});t.after(()=>store.close());store.acquire();
+  const worker={controller:new AbortController()},calls=[];
+  const warmer=new OfficialContextWarmer(store,{clock:()=>now,catalog:{
+    known:async()=>new Map(),load:async ids=>{calls.push(...ids);return new Map();}
+  }});
+  warmer.sources.get=async url=>{calls.push(url);return {};};
+  warmer.initialize();
+  const prepare=store.db.prepare.bind(store.db);
+  let dispatches=0;
+  t.mock.method(store.db,'prepare',sql=>{
+    if(sql.includes('INDEXED BY official_context_dispatch'))dispatches++;
+    return prepare(sql);
+  });
+  assert.equal(await warmer.step(worker),false);
+  assert.equal(warmer.nextAt,now+60_000);
+  warmer.enqueue('mapping','2024-0001','en','2026-11-01');
+  store.db.prepare('UPDATE official_context_jobs SET next_check=?').run(now+1);
+  assert.equal(await warmer.step(worker),false);
+  assert.equal(dispatches,0);
+  store.set('active',1);
+  store.putSource(1,'/questions/1','document',{id:'eli/dl/proc/2024-0002'},new Date(now).toISOString());
+  assert(await warmer.step(worker));
+  assert.deepEqual(calls,['2024-0002']);
+  now++;
+  const url='https://oeil.europarl.europa.eu/oeil/en/document-summary?id=1';
+  hintOfficialContext(url);
+  assert(await warmer.step(worker));
+  assert.deepEqual(calls,['2024-0002',url],'fresh hint precedes a due retry');
+  assert(await warmer.step(worker));
+  assert.deepEqual(calls,['2024-0002',url,'2024-0001']);
+  assert.equal(await warmer.step(worker),false);
+  assert.equal(dispatches,3);
+});

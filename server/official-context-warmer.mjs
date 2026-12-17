@@ -7,6 +7,7 @@ import {integerFromEnvironment} from './config.mjs';
 import {drainOfficialHints} from './official-context-hints.mjs';
 import {procedurePageHints} from './topic-refresh.mjs';
 import {execSourceSchema} from './source-storage.mjs';
+const sourceDate="COALESCE(json_extract(body,'$.document_date'),json_extract(body,'$.activity_date'),'')";
 const DAY=86400_000;
 export const CONTEXT_LANGUAGES='bg es cs da de et el en fr ga hr it lv lt hu mt nl pl pt ro sk sl fi sv'.split(' ');
 // Background warming prepares the default UI language; other languages load on demand.
@@ -94,7 +95,7 @@ export class OfficialContextWarmer {
     execSourceSchema(this.store.db,`CREATE TABLE IF NOT EXISTS official_context_jobs(kind TEXT,value TEXT,language TEXT,date TEXT,next_check INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,PRIMARY KEY(kind,value,language));
       CREATE INDEX IF NOT EXISTS official_context_due ON official_context_jobs(next_check,date DESC);
       CREATE INDEX IF NOT EXISTS official_context_dispatch ON official_context_jobs((next_check=0) DESC,date DESC,next_check,kind,value,language);
-      CREATE INDEX IF NOT EXISTS official_context_source_date ON sources(generation,COALESCE(json_extract(body,'$.document_date'),json_extract(body,'$.activity_date'),'') DESC,key DESC)`);
+      CREATE INDEX IF NOT EXISTS official_context_source_date ON sources(generation,${sourceDate} DESC,key DESC)`);
     // Drop legacy non-default language backlog left by earlier 24-language fan-out.
     this.store.db.prepare(`DELETE FROM official_context_jobs WHERE kind IN ('context','events','documents','reference') AND language NOT IN (${WARM_LANGUAGES.map(()=>'?').join(',')})`).run(...WARM_LANGUAGES);
     this.initialized=true;
@@ -114,9 +115,11 @@ export class OfficialContextWarmer {
     if(!cursor||cursor.generation!==generation)cursor={generation,date:'9999',key:'\uffff'};
     if(cursor.complete&&this.clock()-cursor.complete<7*DAY)return;
     if(cursor.complete)cursor={generation,date:'9999',key:'\uffff'};
-    const rows=this.store.db.prepare(`SELECT key,body,COALESCE(json_extract(body,'$.document_date'),json_extract(body,'$.activity_date'),'') date FROM sources
-      WHERE generation=? AND (COALESCE(json_extract(body,'$.document_date'),json_extract(body,'$.activity_date'),''),key)<(?,?)
-      ORDER BY COALESCE(json_extract(body,'$.document_date'),json_extract(body,'$.activity_date'),'') DESC,key DESC LIMIT 50`).all(generation,cursor.date,cursor.key);
+    // The scalar bound lets SQLite seek the date index. The tuple skips
+    // already visited keys when a page ends partway through a date.
+    const rows=this.store.db.prepare(`SELECT key,body,${sourceDate} date FROM sources
+      WHERE generation=? AND ${sourceDate}<=? AND (${sourceDate},key)<(?,?)
+      ORDER BY ${sourceDate} DESC,key DESC LIMIT 50`).all(generation,cursor.date,cursor.date,cursor.key);
     for(const row of rows) {
       const {ids,keys}=contextReferences(JSON.parse(row.body));
       for(const id of ids)this.enqueue('mapping',id,'en',row.date);
@@ -137,7 +140,10 @@ export class OfficialContextWarmer {
     if(!await this.admitCapacity()){this.nextAt=this.clock()+60_000;return false;}
     this.initialize();this.store.transaction(()=>this.discover());
     for(const url of drainOfficialHints())try{officialSourceUrl(url);this.enqueue('url',url,'','9999');}catch{/* Reject unsupported hints. */}
-    const job=this.store.db.prepare('SELECT * FROM official_context_jobs INDEXED BY official_context_dispatch WHERE next_check<=? ORDER BY (next_check=0) DESC,date DESC,next_check,kind,value,language LIMIT 1').get(this.clock());
+    // The dispatch index orders jobs by priority, so it scans the entire queue when idle.
+    const at=this.clock();
+    const due=this.store.db.prepare('SELECT 1 FROM official_context_jobs INDEXED BY official_context_due WHERE next_check<=? LIMIT 1').get(at);
+    const job=due&&this.store.db.prepare('SELECT * FROM official_context_jobs INDEXED BY official_context_dispatch WHERE next_check<=? ORDER BY (next_check=0) DESC,date DESC,next_check,kind,value,language LIMIT 1').get(at);
     if(!job){this.nextAt=this.clock()+60_000;return false;}
     const {kind,value,language,date}=job,options={priority:'background'};
     if(kind==='mapping') {
