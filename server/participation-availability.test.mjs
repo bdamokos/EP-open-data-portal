@@ -59,3 +59,38 @@ test('a known missing contributor qualifies only their own country selection',as
   assert.equal(response.countries.find(row=>row.code==='HU').topics[0].availability.speakers,'observed');
   assert.equal(response.countries.find(row=>row.code==='FR').topics[0].speakers,null);
 });
+
+test('repeated votes attribute people to their group on each sitting date',async t=>{
+  const directory=mkdtempSync(path.join(os.tmpdir(),'participation-dated-groups-')),store=new ActivityStore(directory,{clock});
+  t.after(()=>{store.close();rmSync(directory,{recursive:true,force:true});});store.acquire();const {generation}=store.beginCycle();
+  store.setMembers([{id:'42',countryCode:'HU'},{id:'43',countryCode:'FR'},{id:'44',countryCode:'HU'}]);
+  const earlier='2026-10-15',mandate={start:'2024-07-16',end:null};
+  const group=(code,start,end)=>({code,org:'org/'+code,groupId:'org/group-'+code,start,end});
+  const first=group('EPP',mandate.start,earlier),second=group('Renew',day,null);
+  const snapshot={members:{
+    42:{mandates:[mandate],groups:[first,second]},
+    43:{mandates:[mandate],groups:[{...first,end:null}]},
+  }};
+  store.db.prepare('INSERT INTO group_history_snapshots VALUES (?,?)').run(generation,JSON.stringify(snapshot));
+  const sittings=[earlier,day].map(date=>({activity_id:'MTG-PL-'+date,activity_date:date}));
+  const legislation={
+    cache:new Map(),catalogue:async()=>({complete:true,sittings}),loadMetadata:async()=>new Map(),
+    query:async({sitting})=>{
+      const id=sitting+'-OJ-ITM-V-1';
+      return {topics:[{id,uri:'eli/dl/event/'+id,date:sitting.slice(-10),kind:'PLENARY_VOTE',title:'Saved vote'}],coverage:{sources:[]}};
+    },
+    record:async endpoint=>{
+      const id=endpoint.split('/')[2],resultId='eli/dl/event/'+id+'-VOT-ITM-1';
+      const data=endpoint.endsWith('vote-results')
+        ? [{id:resultId,had_activity_type:'def/ep-activities/PLENARY_VOTE_RESULTS',executed:['eli/dl/event/'+id+'-OJ-ITM-V-1']}]
+        : [1,2,3].map(number=>({id:'eli/dl/event/'+id+'-DEC-'+number,activity_date:id.slice(-10),inverse_consists_of:[resultId],had_voter_favor:['person/42','person/43','person/44']}));
+      return {url:'https://data.europarl.europa.eu/api/v2'+endpoint,fetchedAt:clock(),payload:{data}};
+    },
+  };
+  const response=await participation(legislation,store,participationQuery(new URLSearchParams({week:'2026-10-12'})),{clock,readEvent:async()=>null});
+  const groups=response.topics.map(row=>row.groupContributions.voters);
+  assert.deepEqual(groups.map(({rows,total,unavailable})=>({rows,total,unavailable})),[
+    {rows:[{label:'EPP',count:6}],total:9,unavailable:3},
+    {rows:[{label:'EPP',count:3},{label:'Renew',count:3}],total:9,unavailable:3},
+  ]);
+});

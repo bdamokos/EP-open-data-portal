@@ -187,6 +187,54 @@ export function amendmentContributors(store,options={}) {
   if(!options.procedures?.length)return {items:[],next:null,truncated:false};
   return store.readSnapshot(()=>contributorPage(store,options));
 }
+
+const contributorDetailCaches=new WeakMap();
+const contributorDetailLimit=4096,contributorDetailByteLimit=2*1024*1024;
+function contributorDetails(store,generation,ids) {
+  const {db}=store,details=new Map();
+  if(!ids.size)return details;
+  // Read the revision inside the same snapshot as the page and its details.
+  // A writer transaction could roll back and reuse an uncommitted revision.
+  const revision=store.readOnly&&db.isTransaction?store.get('amendmentMutationRevision'):null;
+  let cache;
+  if(Number.isSafeInteger(revision)) {
+    cache=contributorDetailCaches.get(db);
+    if(cache?.generation!==generation||cache?.revision!==revision) {
+      cache={generation,revision,rows:new Map(),bytes:0};
+      contributorDetailCaches.set(db,cache);
+    }
+  }
+  const missing=[];
+  for(const id of ids) {
+    const saved=cache?.rows.get(id);
+    if(saved) {
+      cache.rows.delete(id);
+      cache.rows.set(id,saved);
+      details.set(id,saved.row);
+    }else missing.push(id);
+  }
+  if(!missing.length)return details;
+  // Probe the indexed key once per miss, including the lookahead row.
+  for(const row of db.prepare(`SELECT amendment.id,json_extract(amendment.body,'$.targetDocumentId') targetDocumentId,
+      COALESCE(json_extract(amendment.body,'$.countConflict'),0) countConflict,json_extract(amendment.body,'$.procedureIds') procedureIds
+    FROM json_each(?) ids CROSS JOIN amendments amendment ON amendment.generation=? AND amendment.id=ids.value`).all(JSON.stringify(missing),generation)) {
+    details.set(row.id,row);
+    if(!cache)continue;
+    // Account for up to two bytes per code unit and bound per-entry overhead
+    // independently with the entry limit.
+    const bytes=2*(row.id.length+(row.targetDocumentId?.length||0)+(row.countConflict?.length||0)+(row.procedureIds?.length||0));
+    if(bytes>contributorDetailByteLimit)continue;
+    while(cache.rows.size>=contributorDetailLimit||cache.bytes+bytes>contributorDetailByteLimit) {
+      const [oldest,entry]=cache.rows.entries().next().value;
+      cache.rows.delete(oldest);
+      cache.bytes-=entry.bytes;
+    }
+    cache.rows.set(row.id,{row,bytes});
+    cache.bytes+=bytes;
+  }
+  return details;
+}
+
 function contributorPage(store,{procedures,asOf=null,member=null,scope='all',committee=null,limit=2000,offset=0}) {
   const generation=amendmentGeneration(store),where=['contributor.generation=?1','contributor.procedure_id IN (SELECT value FROM json_each(?2))'],args=[generation,JSON.stringify(procedures),limit+1,offset];
   if(asOf){args.push(asOf);where.push(`contributor.contribution_date<=?${args.length}`);}
@@ -203,12 +251,7 @@ function contributorPage(store,{procedures,asOf=null,member=null,scope='all',com
   const page=store.db.prepare(`SELECT DISTINCT contributor.amendment_id id,contributor.person_id personId,contributor.scope,contributor.proposer_date date,contributor.list_id listId,contributor.source source
     FROM amendment_contributors contributor WHERE ${where.join(' AND ')} AND ${eligible}
     ORDER BY +contributor.amendment_id,contributor.person_id,contributor.proposer_date LIMIT ?3 OFFSET ?4`).all(...args);
-  // Probe once per page ID, including the lookahead. Joining materialized
-  // projections back in SQLite can scan both temporary tables for every row.
-  const ids=[...new Set(page.map(row=>row.id))],details=new Map();
-  if(ids.length)for(const row of store.db.prepare(`SELECT amendment.id,json_extract(amendment.body,'$.targetDocumentId') targetDocumentId,
-      COALESCE(json_extract(amendment.body,'$.countConflict'),0) countConflict,json_extract(amendment.body,'$.procedureIds') procedureIds
-    FROM json_each(?) ids CROSS JOIN amendments amendment ON amendment.generation=? AND amendment.id=ids.value`).all(JSON.stringify(ids),generation))details.set(row.id,row);
+  const details=contributorDetails(store,generation,new Set(page.map(row=>row.id)));
   const rows=page.filter(row=>details.has(row.id)),truncated=rows.length>limit;
   const items=rows.slice(0,limit).map(({id,personId,scope,date,listId,source})=>{
     const {targetDocumentId,countConflict,procedureIds}=details.get(id);
