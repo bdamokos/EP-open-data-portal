@@ -6,6 +6,8 @@ import path from 'node:path';
 import {ActivityStore} from './activity-index-store.mjs';
 import {projectRecordTopics} from './record-topics.mjs';
 import {writeTopicProjection} from './topics-store.mjs';
+import {brotliDecompressSync} from 'node:zlib';
+import {sendJson} from './http-utils.mjs';
 import {readTopics,topicReaderSettings,topicReaderWorkers} from './topics-reader.mjs';
 test('cached overview hits read the token on the caller store without waking a worker',async t=>{
  const dir=await mkdtemp(path.join(tmpdir(),'topics-reader-')),store=new ActivityStore(dir,{initializeIndexes:true}),defaults={...topicReaderSettings};
@@ -18,4 +20,33 @@ test('cached overview hits read the token on the caller store without waking a w
  assert.equal(await read(),first,'an unchanged token returns the cached response');assert.equal(topicReaderWorkers(),0,'without starting a worker');
  store.acquire();store.set('recordTopicCoverage',{generation:1,referenced:1,read:1,unavailable:0,withSubjects:1});store.release();
  assert.notEqual(await read(),first,'a changed token still reads through a worker');
+});
+test('cached overview responses reuse their encoded HTTP representation across repeats',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'topics-reader-wire-')),store=new ActivityStore(dir,{initializeIndexes:true}),defaults={...topicReaderSettings};
+ t.after(async()=>{Object.assign(topicReaderSettings,defaults);store.close();await rm(dir,{recursive:true,force:true});});
+ store.acquire();store.set('active',1);
+ const items=Array.from({length:60},(_,i)=>({id:`E-10-2026-${String(i+1).padStart(6,'0')}`,kind:'question',date:'2026-10-07',titles:{en:`Greece energy trade policy ${i}`},members:[String(42+i%10)]}));
+ writeTopicProjection(store,projectRecordTopics(items));store.release();
+ Object.assign(topicReaderSettings,{idleMs:1});
+ const read=()=>readTopics(store.filename,'overview',new URLSearchParams({role:'place',lang:'en'}),{store});
+ const payload=await read();
+ const send=async(headers={})=>{
+  const outHeaders=new Map();let body=null;
+  const response={statusCode:0,destroyed:false,writableEnded:false,setHeader:(k,v)=>outHeaders.set(k.toLowerCase(),v),removeHeader:k=>outHeaders.delete(k.toLowerCase()),end:chunk=>{body=chunk??null;response.writableEnded=true;}};
+  await sendJson({method:'GET',headers},response,200,payload);
+  return {status:response.statusCode,headers:outHeaders,body};
+ };
+ const first=await send({'accept-encoding':'br'});
+ assert.equal(first.status,200);assert.equal(first.headers.get('content-encoding'),'br');
+ const expected=JSON.stringify(payload)+'\n';
+ assert.equal(brotliDecompressSync(first.body).toString('utf8'),expected);
+ const stringify=t.mock.method(JSON,'stringify');
+ const second=await send({'accept-encoding':'br'});
+ assert.equal(second.status,200);assert.equal(second.headers.get('content-encoding'),'br');
+ assert.equal(second.headers.get('etag'),first.headers.get('etag'));
+ assert.equal(second.body,first.body,'repeat Brotli response reuses the exact cached buffer');
+ assert.equal(stringify.mock.callCount(),0,'repeat Brotli response does not re-stringify JSON');
+ const notModified=await send({'accept-encoding':'br','if-none-match':first.headers.get('etag')});
+ assert.equal(notModified.status,304);assert.equal(notModified.body,null);
+ assert.equal(stringify.mock.callCount(),0,'conditional 304 does not re-stringify JSON');
 });
