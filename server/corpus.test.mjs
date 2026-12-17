@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { ActivityStore } from './activity-index-store.mjs';
-import { CorpusStore, corpusQuery } from './corpus-store.mjs';
+import { CorpusStore, corpusQuery, CORPUS_BROAD_MATCHES } from './corpus-store.mjs';
 import { CorpusWorker, corpus, corpusSearchOptions, fragmentText, questionFiles, speechTexts, speechRecheckCadence } from './corpus-worker.mjs';
 import { CorpusReader } from './corpus-reader.mjs';
 import { handleRequest } from './index.mjs';
@@ -590,6 +590,66 @@ test('language and kind filters traverse FTS matches before unbounded metadata r
       }
     }
     t.diagnostic('Node '+process.versions.node+' / SQLite '+prepare('SELECT sqlite_version() AS version').get().version);
+  } finally {s.cleanup();}
+});
+
+// Records the plan of each statement that reads matches, without its excerpts.
+function matchPlans(t,db) {
+  const prepare=db.prepare.bind(db),plans=[];
+  t.mock.method(db,'prepare',sql=>{
+    const statement=prepare(sql);
+    if(!sql.includes('matched AS MATERIALIZED'))return statement;
+    return new Proxy(statement,{get(target,key){
+      const value=Reflect.get(target,key);
+      if(key==='all')return (...params)=>{plans.push(prepare('EXPLAIN QUERY PLAN '+sql).all(...params).map(row=>row.detail));return value.call(target,...params);};
+      return typeof value==='function'?value.bind(target):value;
+    }});
+  });
+  return plans;
+}
+
+test('broad searches return exactly what the direct join returns',()=>{
+  const s=stores();
+  try {
+    s.index.db.exec('DELETE FROM items; DELETE FROM members;');
+    for(const id of ['43','44'])s.index.db.prepare('INSERT INTO members VALUES (?,?)').run(id,JSON.stringify({id,name:'Saved author '+id}));
+    for(let n=1;n<=40;n++) {
+      const id='E-10-2026-'+String(100+n).padStart(6,'0'),day=String(1+n%9).padStart(2,'0');
+      const documents=[[id,'question','2026-05-'+day,null],...(n%2?[[id+'-ASW','answer','2026-06-'+day,id]]:[]),['MTG-PL-2026-07-08-OTH-'+n,'speech','2026-07-08',null]];
+      for(const [sourceId,kind,date,parentId] of documents) {
+        s.index.db.prepare('INSERT INTO items VALUES (1,?,?,?,?,?,?)').run('/'+kind+'/'+sourceId,sourceId,n%3?'43':'44','written-questions',date,'{}');
+        for(const language of n%4?['en','fr']:['de'])putText(s.corpus,sourceId,kind,date,language,'Ukraine '.repeat(1+n%5)+(n%10?'policy':'cybersecurity')+' words'.repeat(n%7),{parentId,language});
+      }
+    }
+    let compared=0;
+    for(const query of ['Ukraine','cybersecurity','Ukraine policy','"Ukraine cybersecurity"','unmatched'])
+      for(const group of ['document','question'])for(const sort of ['relevance','newest'])for(const language of [null,'en','de'])
+        for(const scope of [{},{kinds:['question','answer']},{member:44},{from:'2026-05-03',to:'2026-06-05'},{sourceIds:['E-10-2026-000101','E-10-2026-000102-ASW']}])
+          for(const page of [{limit:5,offset:0},{limit:5,offset:5},{limit:50,offset:0},{limit:5,offset:1000}]) {
+            const options={query,group,sort,language,...scope,...page};
+            s.corpus.broadMatches=1e9;const direct=JSON.stringify(s.corpus.search(options));
+            s.corpus.broadMatches=0;assert.equal(JSON.stringify(s.corpus.search(options)),direct,JSON.stringify(options));
+            compared++;
+          }
+    assert.equal(compared,1200);
+  } finally {s.cleanup();}
+});
+
+test('only searches past the match threshold scan the covering index instead of wide records',t=>{
+  const s=stores();
+  try {
+    assert.equal(s.corpus.broadMatches,CORPUS_BROAD_MATCHES);
+    for(let n=1;n<=6;n++)putText(s.corpus,'SPEECH-'+n,'speech','2026-07-08','en',n>3?'Ukraine policy':'Ukraine');
+    s.corpus.broadMatches=3;
+    const plans=matchPlans(t,s.corpus.db),search=options=>{plans.length=0;s.corpus.search(options);assert.equal(plans.length,1);return plans[0];};
+    const narrow=search({query:'policy'}),broad=search({query:'Ukraine'});
+    assert(narrow.some(detail=>/SEARCH t USING INTEGER PRIMARY KEY/.test(detail)),'exactly the threshold keeps the direct join:\n'+narrow.join('\n'));
+    assert(!narrow.some(detail=>/filtered_text/.test(detail)));
+    assert(broad.some(detail=>/SCAN texts USING COVERING INDEX text_/.test(detail)),broad.join('\n'));
+    assert(!broad.some(detail=>/SEARCH (?:t|texts) USING INTEGER PRIMARY KEY/.test(detail)),'no wide record is read per match:\n'+broad.join('\n'));
+    const fts=broad.findIndex(detail=>/SCAN texts_fts\b/.test(detail)),metadata=broad.findIndex(detail=>/SEARCH t\b/.test(detail));
+    assert(fts>=0&&metadata>fts,'one MATCH traversal drives the join:\n'+broad.join('\n'));
+    assert(search({query:'policy',language:'en'}).some(detail=>/COVERING INDEX text_language/.test(detail)),'a language keeps its own index');
   } finally {s.cleanup();}
 });
 

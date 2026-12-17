@@ -29,16 +29,101 @@ export function parliamentSearchQuery(params) {
   if(!terms.length)throw new HttpError(400,'invalid_query','Enter a search term.');
   return {query,terms,type,offset,from,to,language:odpLanguage(params.get('lang')||'en')};
 }
+const snapshotPage=(snapshot,params)=>{
+  const page=snapshot?.pages.find(page=>Number(new URL(page.url).searchParams.get('offset'))===Number(params.offset||0));
+  return page&&{...page,fetchedAt:Date.parse(page.fetchedAt)};
+};
 export const cachedAgendaRequest=(endpoint,params,options)=>{
   const id=endpoint.match(/^\/meetings\/(MTG-PL-\d{4}-\d{2}-\d{2})\/foreseen-activities$/)?.[1];
-  const page=id&&sittingSnapshots.read('agenda',1,id)?.pages.find(page=>Number(new URL(page.url).searchParams.get('offset'))===Number(params.offset||0));
-  return page?Promise.resolve({...page,fetchedAt:Date.parse(page.fetchedAt)}):odp(endpoint,params,{...options,cachedOnly:true});
+  const page=id&&snapshotPage(sittingSnapshots.read('agenda',1,id),params);
+  return page?Promise.resolve(page):odp(endpoint,params,{...options,cachedOnly:true});
 };
+
+// Reads up to two pages. A failed page keeps the pages read before it.
+async function agendaPages(sitting,request) {
+  const pages=[];let missingPage=null,failed=false,limited=false;
+  for(let page=0;page<2;page++) {
+    try {
+      const record=await request('/meetings/'+sitting.activity_id+'/foreseen-activities',{limit:50,offset:page*50});pages.push(record);
+      if(!Array.isArray(record.payload.data))throw new TypeError('Parliament returned an unreadable agenda.');
+      if(record.payload.data.length<50)break;
+      if(page===1)limited=true;
+    }catch(error){requestSignal()?.throwIfAborted();if(page>0)missingPage=page*50;if(error.code!=='odp_cache_miss')failed=true;break;}
+  }
+  return {pages,missingPage,failed,limited};
+}
+// Everything a search needs from one sitting's pages. Pages are named by index,
+// so a later read of the same content keeps its own URL, date and freshness.
+function prepareTopics(sitting,pages) {
+  const observations=new Map(),conflicted=new Set(),conflicts=[];let invalid=false;
+  for(const [page,record] of pages.entries())for(const node of Array.isArray(record.payload?.data)?record.payload.data:[]) {
+    const uri=exactReference(node);if(!uri){invalid=true;continue;}
+    const key=canonical(uri),previous=observations.get(key);
+    if(!previous)observations.set(key,{node,page});
+    else if(JSON.stringify(comparable(previous.node))!==JSON.stringify(comparable(node))) {
+      conflicted.add(key);conflicts.push({id:key,sources:[previous.page,page]});
+    }
+  }
+  const nodes=[...observations].filter(([key])=>!conflicted.has(key)).map(([,observation])=>observation.node);
+  // A debate and its vote share their titles; hold each text once.
+  const texts=new Map();let bytes=0;
+  const keep=text=>{if(typeof text!=='string')return text;if(!texts.has(text)){texts.set(text,text);bytes+=textBytes(text);}return texts.get(text);};
+  const topics=agendaTopics({payload:{data:[sitting]}},{...pages[0],payload:{data:nodes}}).map(({id,uri,titles,date})=>Object.freeze({
+    id,date,titles:Object.freeze(Object.fromEntries(Object.entries(titles).map(([language,text])=>[language,keep(text)]))),page:observations.get(uri).page,
+    folded:Object.freeze([...new Set([id,...Object.values(titles)].map(value=>keep(fold(value))))]),
+  }));
+  return Object.freeze({invalid,bytes,topics:Object.freeze(topics),conflicts:Object.freeze(conflicts)});
+}
+// The term holds a few hundred sittings. Once this much text is held, further
+// sittings are prepared per search instead of evicting ones the next search needs.
+const TOPIC_INDEX_BYTES=32*1024*1024;
+const textBytes=text=>/[^\u0000-\u00ff]/.test(text)?2*text.length:text.length;
 
 // Search existing public observations. This reader neither starts collection nor
 // writes another index; missing retained calendars/agendas remain coverage gaps.
 export class ParliamentSearch {
-  constructor(store,{request=cachedAgendaRequest,clock=Date.now}={}){this.store=store;this.request=request;this.clock=clock;this.meetings=new MeetingsReader({request,clock,snapshots:request===cachedAgendaRequest?sittingSnapshots:null});}
+  constructor(store,{request=cachedAgendaRequest,clock=Date.now}={}){this.agendas=new Map();this.agendaBytes=0;this.store=store;this.request=request;this.clock=clock;this.meetings=new MeetingsReader({request,clock,snapshots:request===cachedAgendaRequest?sittingSnapshots:null});}
+  // Content stamps of the agendas a snapshot read would serve now. The body ends
+  // with its uncompressed checksum and length, so any rewrite changes the stamp.
+  agendaStamps() {
+    if(this.request!==cachedAgendaRequest)return null;
+    try {
+      return new Map(sittingSnapshots.connection()?.prepare("SELECT id,checked_at||':'||length(body)||':'||hex(substr(body,-8)) AS stamp FROM sitting_snapshots WHERE kind='agenda' AND version=1 AND complete=1 AND error IS NULL AND next_check>? AND body IS NOT NULL").all(sittingSnapshots.clock()).map(row=>[row.id,row.stamp]));
+    }catch{return null;}
+  }
+  forgetAgenda(id) {
+    const held=this.agendas.get(id);
+    if(held){this.agendaBytes-=held.prepared.bytes;this.agendas.delete(id);}
+  }
+  holdAgenda(id,entry) {
+    this.forgetAgenda(id);
+    const {bytes}=entry.prepared;
+    if(this.agendaBytes+bytes<=TOPIC_INDEX_BYTES){this.agendaBytes+=bytes;this.agendas.set(id,entry);}
+  }
+  // Preparing an agenda decodes, compares and folds every title, so it is kept
+  // until its own content changes. Snapshot agendas are recognised by stamp;
+  // other records are read again and recognised by their retained payload.
+  async agenda(sitting,stamp) {
+    const id=sitting.activity_id,scheduled=JSON.stringify(sitting.was_scheduled_in??null),held=this.agendas.get(id),same=held?.scheduled===scheduled;
+    if(stamp&&same&&held.stamp===stamp)return {...held.read,prepared:held.prepared};
+    if(stamp) {
+      const snapshot=sittingSnapshots.read('agenda',1,id);
+      const read=await agendaPages(sitting,async(endpoint,params)=>{const page=snapshotPage(snapshot,params);if(!page)throw Object.assign(new Error('Not in the snapshot.'),{code:'odp_cache_miss'});return page;});
+      if(read.pages.length&&read.missingPage===null&&!read.failed) {
+        const prepared=prepareTopics(sitting,read.pages),pages=Object.freeze(read.pages.map(({url,fetchedAt,stale})=>Object.freeze({url,fetchedAt,stale})));
+        this.holdAgenda(id,{scheduled,stamp,read:Object.freeze({...read,pages}),prepared});
+        await yieldTurn();
+        return {...read,pages,prepared};
+      }
+    }
+    const read=await agendaPages(sitting,this.request);
+    if(!read.pages.length)return {...read,prepared:null};
+    if(same&&!read.failed&&held.payloads?.length===read.pages.length&&held.payloads.every((payload,index)=>payload.deref()===read.pages[index].payload))return {...read,prepared:held.prepared};
+    const prepared=prepareTopics(sitting,read.pages);
+    if(!read.failed)this.holdAgenda(id,{scheduled,payloads:read.pages.map(page=>new WeakRef(page.payload)),prepared});
+    await yieldTurn();
+    return {...read,prepared};
+  }
   // A pasted reference is looked up by its exact keys; nothing is scanned.
   reference(query,generation) {
     const parsed=searchReference(query.query);
@@ -138,36 +223,22 @@ export class ParliamentSearch {
       coverage.topic.pageLimitedAgendas=0;
       coverage.topic.missingAgendaPages=[];
       coverage.topic.conflicts=[];
-      const seen=new Set();
+      const seen=new Set(),stamps=this.agendaStamps(),current=new Set(sittings.map(sitting=>sitting.activity_id));
+      for(const id of this.agendas.keys())if(!current.has(id))this.forgetAgenda(id);
       for(const sitting of sittings) {
         requestSignal()?.throwIfAborted();
         if(!inPeriod(sitting.activity_date))continue;
-        const sources=[],observations=new Map(),conflicts=new Set();
-        for(let page=0;page<2;page++) {
-          try {
-            const record=await this.request('/meetings/'+sitting.activity_id+'/foreseen-activities',{limit:50,offset:page*50});sources.push(record);
-            for(const node of record.payload.data) {
-              const uri=exactReference(node);if(!uri){coverage.topic.error=true;continue;}
-              const key=canonical(uri),previous=observations.get(key);
-              if(!previous)observations.set(key,{node,source:record});
-              else if(JSON.stringify(comparable(previous.node))!==JSON.stringify(comparable(node))) {
-                conflicts.add(key);
-                coverage.topic.conflicts.push({id:key,sittingId:sitting.activity_id,sources:[previous.source,record].map(source=>({url:source.url,fetchedAt:new Date(source.fetchedAt).toISOString()}))});
-              }
-            }
-            if(record.payload.data.length<50)break;
-            if(page===1){coverage.topic.pageLimitedAgendas++;coverage.topic.limited=true;}
-          }
-          catch(error){requestSignal()?.throwIfAborted();if(page>0)coverage.topic.missingAgendaPages.push({sittingId:sitting.activity_id,offset:page*50});if(error.code!=='odp_cache_miss')coverage.topic.error=true;break;}
-        }
-        if(!sources.length){coverage.topic.missingAgendas++;continue;}
+        const {pages,missingPage,failed,limited,prepared}=await this.agenda(sitting,stamps?.get(sitting.activity_id));
+        if(missingPage!==null)coverage.topic.missingAgendaPages.push({sittingId:sitting.activity_id,offset:missingPage});
+        if(failed||prepared?.invalid)coverage.topic.error=true;
+        if(limited){coverage.topic.pageLimitedAgendas++;coverage.topic.limited=true;}
+        if(!pages.length){coverage.topic.missingAgendas++;continue;}
         coverage.topic.agendasRead++;
-        const nodes=[...observations].filter(([key])=>!conflicts.has(key)).map(([,observation])=>observation.node);
-        const first=sources[0],topics=agendaTopics({payload:{data:[sitting]}},{...first,payload:{data:nodes}});
-        for(const item of topics) {
+        for(const {id,sources} of prepared.conflicts)coverage.topic.conflicts.push({id,sittingId:sitting.activity_id,sources:sources.map(index=>({url:pages[index].url,fetchedAt:new Date(pages[index].fetchedAt).toISOString()}))});
+        for(const item of prepared.topics) {
           if(seen.has(item.id))continue;seen.add(item.id);
-          const source=observations.get(item.uri).source;
-          if(match([item.id,...Object.values(item.titles)]))add({id:item.id,type:'topic',...title(item.titles,item.id),date:item.date||sitting.activity_date,sittingId:sitting.activity_id,source:{url:source.url,fetchedAt:new Date(source.fetchedAt).toISOString(),stale:source.stale===true}});
+          const source=pages[item.page];
+          if(item.folded.some(text=>query.terms.every(term=>text.includes(term))))add({id:item.id,type:'topic',...title(item.titles,item.id),date:item.date||sitting.activity_date,sittingId:sitting.activity_id,source:{url:source.url,fetchedAt:new Date(source.fetchedAt).toISOString(),stale:source.stale===true}});
         }
       }
       if(coverage.topic.missingAgendas&&!coverage.topic.agendasRead)coverage.topic.available=false;

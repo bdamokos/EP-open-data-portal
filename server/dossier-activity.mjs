@@ -263,7 +263,9 @@ export class DossierActivity {
       const speechTypes=new Set(['PLENARY_DEBATE_SPEECH','PLENARY_DEBATE_WRITTEN_STATEMENT']);
       const classified=new Set(classifications.filter(event=>!speechTypes.has(event.kind)&&!declarations.has(event.id)&&!declarationConflicts.has(event.id)).map(event=>event.id));
       const unresolved=ids.filter(id=>!indexed.has(id)&&!sources.has('/speeches/'+id)&&!classified.has(id));
-      const rows=this.store.db.prepare('SELECT body,source_key FROM items WHERE generation=?'+(member?' AND mep=?':'')+' AND source_id IN ('+slots+') ORDER BY date,source_id,mep LIMIT ?').all(result.generation,...(member?[member]:[]),...ids,DOSSIER_ACTIVITY_LIMITS.speechRows+1).map(row=>({...row,saved:this.store.source(result.generation,row.source_key)}));
+      // Unary + keeps the date order from selecting the generation-wide
+      // discovery index, so the exact source IDs drive the primary key.
+      const rows=this.store.db.prepare('SELECT body,source_key FROM items WHERE generation=?'+(member?' AND mep=?':'')+' AND source_id IN ('+slots+') ORDER BY +date,source_id,mep LIMIT ?').all(result.generation,...(member?[member]:[]),...ids,DOSSIER_ACTIVITY_LIMITS.speechRows+1).map(row=>({...row,saved:this.store.source(result.generation,row.source_key)}));
       return {rows,unclassified:unresolved,classifications,attributed,retainedKinds};
     });
     if(retained===null){coverage.status='unavailable';coverage.retryable=true;coverage.gaps.push('The activity index changed. Retry speeches.');return;}

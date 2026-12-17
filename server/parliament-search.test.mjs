@@ -6,6 +6,7 @@ import path from 'node:path';
 import {ActivityStore} from './activity-index-store.mjs';
 import {projectDocument} from './activity-index-model.mjs';
 import {ParliamentSearch,parliamentSearchQuery} from './parliament-search.mjs';
+import {sittingSnapshots,SittingSnapshotWriter} from './sitting-snapshot-store.mjs';
 import {yearCatalogue} from './test-support/catalogue-fixture.mjs';
 
 const fixture=JSON.parse(readFileSync(new URL('./fixtures/insights-live-20261014.json',import.meta.url)));
@@ -218,4 +219,81 @@ test('an exact full-name match sorts first among MEPs', async t=>{
   assert.deepEqual(await ids('Example'),['7','43'],'alphabetical without an exact match');
   assert.deepEqual(await ids('eva example'),['43','7'],'the exact full name leads, folded for case and accents');
   assert.deepEqual(await ids('Éva Example'),['43','7']);
+});
+
+const sittingOf=date=>({id:'eli/dl/event/MTG-PL-'+date,activity_id:'MTG-PL-'+date,activity_date:date,was_scheduled_in:['eli/dl/event/MTG-PL-'+date+'-PART']});
+const agendaOf=(date,titles)=>{
+  const id='eli/dl/event/MTG-PL-'+date,items=titles.map((activity_label,i)=>({id:id+'-OJ-ITM-D-'+i,activity_id:'MTG-PL-'+date+'-OJ-ITM-D-'+i,activity_date:date,activity_order:i,had_activity_type:'def/ep-activities/PLENARY_DEBATE',activity_label}));
+  return [{id:id+'-PART',activity_id:'MTG-PL-'+date+'-PART',had_activity_type:'def/ep-activities/MEETING_PART',consists_of:items.map(item=>item.id)},...items];
+};
+const agendaUrl=(date,offset=0)=>'https://data.europarl.europa.eu/api/v2/meetings/MTG-PL-'+date+'/foreseen-activities?limit=50&offset='+offset;
+function retained(t,dates) {
+  const {store}=setup(t),sittings=dates.map(sittingOf),writer=new SittingSnapshotWriter(store);
+  store.acquire();
+  t.mock.property(sittingSnapshots,'db',store.db);
+  const save=(date,nodes,{fetchedAt='2026-10-14T00:00:00.000Z',checked=1,next=Number.MAX_SAFE_INTEGER}={})=>{
+    const job={kind:'agenda',version:1,id:'MTG-PL-'+date,attempts:0};writer.enqueue(job.kind,job.version,job.id);
+    const pages=[];for(let offset=0;offset===0||offset<nodes.length||nodes.length===offset;offset+=50)pages.push({url:agendaUrl(date,offset),fetchedAt,payload:{data:nodes.slice(offset,offset+50)}});
+    writer.retain(job,{pages},{complete:true,now:checked,next});return job;
+  };
+  const create=()=>{const service=new ParliamentSearch(store,{clock});service.meetings.catalogue=async()=>({nodes:sittings,coverage:{status:'complete'}});return service;};
+  const read=async(service,text)=>JSON.stringify(await service.query(query(text+'&type=topic')));
+  return {store,writer,sittings,save,create,read};
+}
+test('a held topic index answers exactly like a fresh one for every language, page and period',async t=>{
+  const dates=['2026-10-07','2026-10-06','2026-09-16'],x=retained(t,dates);
+  for(const [i,date] of dates.entries())x.save(date,agendaOf(date,Array.from({length:i?12:60},(_,n)=>n%7===6?{}:{en:'Energy item '+n,fr:'Énergie '+n,...(n%2?{el:'Ενέργεια '+n}:{})})));
+  // A repeated but different record is a conflict; a foreign identifier is an error.
+  const nodes=agendaOf('2026-09-16',[{en:'Energy one'},{en:'Energy two'}]);
+  x.save('2026-09-16',[...nodes,{...nodes[1],activity_label:{en:'Energy changed'}},{id:'https://example.test/x'}]);
+  const held=x.create();await x.read(held,'q=warm');assert.equal(held.agendas.size,3);
+  const reads=t.mock.method(sittingSnapshots,'read');
+  for(const q of ['energy','énergie','ενεργεια','"item 1"','MTG-PL-2026-10-07','nothing'])for(const lang of ['en','fr','el','bg'])for(const rest of ['','&offset=10','&from=2026-10-01','&to=2026-10-06']) {
+    const text='q='+encodeURIComponent(q)+'&lang='+lang+rest,before=reads.mock.callCount(),actual=await x.read(held,text);
+    assert.equal(reads.mock.callCount(),before,'a held index decodes no agenda');
+    assert.equal(actual,await x.read(x.create(),text),text);
+  }
+  const section=JSON.parse(await x.read(held,'q=energy')).sections[0];
+  assert.equal(section.coverage.conflicts.length,1);assert.equal(section.coverage.error,true);assert(section.total>60);
+});
+test('any agenda or calendar change reaches the next search and leaves other sittings held',async t=>{
+  const x=retained(t,['2026-10-07','2026-10-06']),service=x.create(),total=async text=>JSON.parse(await x.read(service,text)).sections[0];
+  x.save('2026-10-06',agendaOf('2026-10-06',[{en:'Fisheries'}]));
+  const job=x.save('2026-10-07',agendaOf('2026-10-07',[{en:'Energy'}]));
+  assert.equal((await total('q=energy')).total,1);
+  const reads=t.mock.method(sittingSnapshots,'read');
+  x.save('2026-10-07',agendaOf('2026-10-07',[{en:'Budget'}]));
+  assert.equal((await total('q=energy')).total,0,'a rewrite at the same check time and text length is seen');
+  assert.equal((await total('q=budget')).total,1);assert.equal(reads.mock.callCount(),1,'only the changed sitting is decoded');
+  x.save('2026-10-07',agendaOf('2026-10-07',[{en:'Budget'}]),{fetchedAt:'2026-10-15T00:00:00.000Z'});
+  assert.equal((await total('q=budget')).results[0].source.fetchedAt,'2026-10-15T00:00:00.000Z');
+  x.store.db.exec('BEGIN');x.writer.store.db.prepare("UPDATE sitting_snapshots SET error='changed' WHERE id=?").run(job.id);
+  assert.equal((await total('q=budget')).total,0,'a withdrawn agenda is missing at once');
+  x.store.db.exec('ROLLBACK');
+  assert.equal((await total('q=budget')).total,1,'a rolled back change leaves no trace');
+  x.sittings[0].was_scheduled_in=[];
+  assert.equal((await total('q=budget')).total,0,'the calendar decides which items are scheduled');
+  x.sittings.shift();await total('q=budget');assert.deepEqual([...service.agendas.keys()],['MTG-PL-2026-10-06']);
+  x.save('2026-10-06',agendaOf('2026-10-06',[{en:'Fisheries'}]),{next:1});
+  assert.equal((await total('q=fisheries')).coverage.missingAgendas,1,'an agenda due for a recheck is not served from the index');
+});
+test('agendas outside snapshots are recognised by payload while their own date and freshness stay live',async t=>{
+  const date='2026-10-07';let record={url:agendaUrl(date),fetchedAt:clock(),payload:{data:agendaOf(date,[{en:'Energy'}])}};
+  const {service}=setup(t,{agenda:()=>{if(record instanceof Error)throw record;return record;}});
+  service.meetings.catalogue=async()=>({nodes:[sittingOf(date)],coverage:{status:'complete'}});
+  const read=async()=>(await service.query(query('q=energy&type=topic'))).sections[0];
+  assert.equal((await read()).results[0].source.stale,false);const held=service.agendas.get('MTG-PL-'+date);
+  record={...record,fetchedAt:clock()+1000,stale:true};
+  const {source}=(await read()).results[0];
+  assert.deepEqual([source.stale,source.fetchedAt],[true,new Date(clock()+1000).toISOString()]);
+  assert.equal(service.agendas.get('MTG-PL-'+date),held,'the same payload is not prepared again');
+  assert.throws(()=>{held.prepared.topics[0].titles.en='x';},TypeError);assert.throws(()=>held.prepared.topics.push({}),TypeError);
+  record={...record,payload:{data:agendaOf(date,[{en:'Budget'}])}};assert.equal((await read()).total,0);
+  record=Object.assign(new Error('Not retained'),{code:'odp_cache_miss'});assert.equal((await read()).coverage.missingAgendas,1);
+});
+test('a full topic index still answers completely and holds nothing more',async t=>{
+  const x=retained(t,['2026-10-07']);x.save('2026-10-07',agendaOf('2026-10-07',[{en:'Energy'}]));
+  const full=x.create(),bytes=full.agendaBytes=32*1024*1024;
+  assert.equal(await x.read(full,'q=energy'),await x.read(x.create(),'q=energy'));
+  assert.equal(full.agendas.size,0);assert.equal(full.agendaBytes,bytes);
 });

@@ -26,11 +26,26 @@ import {ParliamentSearch,parliamentSearchQuery} from './parliament-search.mjs';
 import {odp,agendaCacheRevision,agendaCacheRevisionIsDurable} from './odp.mjs';
 import {MeetingsReader} from './meetings-reader.mjs';
 import {recentPlenaryWeeks} from './plenary-warmup.mjs';
-import {requestSignal,waitForRequest} from './request-budget.mjs';
+import {requestSignal,waitForRequest,isLocalRequestFailure} from './request-budget.mjs';
 import {WEEK_STORY_VERSION,weekStoryQuery,weekStory} from './week-story.mjs';
 import {projectStoryLanguage,TRANSIENT_STORY_READ} from './week-story-model.mjs';
 import {WEEK_RESULTS_VERSION,weekResultsQuery,weekResults} from './week-results.mjs';
 import {agendaViewFreshMs,nextPlenaryWarmup,PLENARY_REFRESH_MS} from './plenary-cache-policy.mjs';
+
+// A paused, limited or failing source answers later items the same way. Missing
+// or unreadable records are findings about one item and never match here.
+export function sourcePaused(error) {
+  const upstream=error?.upstreamStatus??error?.sourceStatus;
+  return isLocalRequestFailure(error)||[429,503,504].includes(error?.status)||upstream===429||upstream>=500||error?.code==='official_source_unavailable'
+    ||Number.isFinite(error?.retryAfter)||Number.isFinite(error?.retryAt)||['AbortError','TimeoutError'].includes(error?.name)||error?.name==='TypeError'&&Boolean(error.cause);
+}
+// A procedure timeline keeps its verified part when a source pauses, and names
+// the pause beside it instead of rejecting.
+function pausedSection(value) {
+  const gap=[value?.fallback,...(value?.sources||[])].find(source=>Number.isFinite(source?.retryAt));
+  return gap?Object.assign(new Error(gap.error||gap.refreshError||'The source is paused.'),{retryAt:gap.retryAt}):null;
+}
+const WARMUP_PAUSE_MS=60_000,WARMUP_PAUSES_PER_ITEM=3;
 
 // Root integration supplies its already-owned store; this module never starts a worker.
 export function createInsights(store,options={}) {
@@ -82,7 +97,7 @@ export function createInsights(store,options={}) {
     const pending=cache.pending.get(cache.key(key));
     return pending?(await waitForRequest(pending)).value:value;
   };
-  let warmReader,warmSelection,cursor=0;
+  let warmReader,warmSelection,cursor=0,pauses=0;
   const warmedProcedures=new Set(),warmedSpeechDates=new Set();
   return {async warmPlenary() {
     if(!store.readSnapshot(()=>store.hasRoster()&&store.servingGeneration()))return 60_000;
@@ -103,12 +118,12 @@ export function createInsights(store,options={}) {
     if(!latest)return PLENARY_REFRESH_MS;
     // Index refreshes change view keys, but must not keep restarting at item 1.
     const selection=JSON.stringify([latest.week,latest.topics.map(topic=>[topic.sittingId,topic.id])]);
-    if(selection!==warmSelection){warmSelection=selection;cursor=0;warmedProcedures.clear();warmedSpeechDates.clear();}
+    if(selection!==warmSelection){warmSelection=selection;cursor=0;pauses=0;warmedProcedures.clear();warmedSpeechDates.clear();}
     const warn=error=>(options.log||console.warn)('[plenary-warmup]',error.message);
     // Small serial batches yield to visitors and keep one slow item from
     // preventing later items from being prepared. Existing source bounds apply.
     const end=Math.min(cursor+8,latest.topics.length);
-    for(;cursor<end;cursor++) {
+    for(;cursor<end;cursor++,pauses=0) {
       const topic=latest.topics[cursor];
       try {
         const query=insightQuery(new URLSearchParams({sitting:topic.sittingId,topic:topic.id,lang:'en'}),{kind:'legislation',now:clock()});
@@ -118,7 +133,9 @@ export function createInsights(store,options={}) {
           const query={reference:procedure.reference,language:'en'};
           // Independent sections can recover independently after a source error.
           const results=await Promise.allSettled([procedureContext.query(query,{priority:'background'}),procedureProgress.query({...query,detail:'events'},{priority:'background'})]);
-          for(const result of results)if(result.status==='rejected')warn(result.reason);
+          const failures=results.map(result=>result.status==='rejected'?result.reason:pausedSection(result.value)).filter(Boolean),paused=failures.find(sourcePaused);
+          for(const error of failures)if(error!==paused)warn(error);
+          if(paused)throw paused;
           warmedProcedures.add(procedure.reference);
         }
         for(const source of value.detail?.coverage.speechAssociations.sources||[]) {
@@ -133,7 +150,16 @@ export function createInsights(store,options={}) {
           }while(page!==null);
           warmedSpeechDates.add(source.eventDate);
         }
-      }catch(error){warn(error);}
+      }catch(error){
+        warn(error);
+        if(sourcePaused(error)) {
+          // Resume at this item once the pause ends. An item whose own source
+          // keeps failing gives way after a few attempts until the next pass.
+          if(++pauses>=WARMUP_PAUSES_PER_ITEM){cursor++;pauses=0;}
+          const wait=Number.isFinite(error.retryAfter)?error.retryAfter*1000:Number.isFinite(error.retryAt)?error.retryAt-clock():0;
+          return Math.min(PLENARY_REFRESH_MS,Math.max(WARMUP_PAUSE_MS,wait));
+        }
+      }
     }
     if(cursor<latest.topics.length)return 1000;
     cursor=0;warmedProcedures.clear();warmedSpeechDates.clear();
