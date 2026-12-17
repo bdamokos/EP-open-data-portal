@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {projectMemberDecision,projectMemberSitting,memberVoteAlignment} from './member-votes-model.mjs';
+import {holdMemberSitting,projectMemberDecision,projectMemberSitting,memberVoteAlignment} from './member-votes-model.mjs';
 
 const fixture=JSON.parse(readFileSync(new URL('./fixtures/member-votes.json',import.meta.url),'utf8'));
 const full=JSON.parse(readFileSync(new URL('./fixtures/insights-live-20261014.json',import.meta.url),'utf8'));
@@ -253,6 +253,37 @@ test('whole-text summaries retain authoritative non-named status without classif
   assert.equal(projected.items[0].alignment,'unclassified');
   const summaries=projected.subjects.flatMap(subject=>subject.wholeTextDecisions);
   assert.equal(summaries.length,1);assert.deepEqual(summaries[0].actualPosition,{status:'not-individually-recorded',position:null});
+});
+
+test('held projections reuse voter lookups across members and languages, isolated by snapshot identity',()=>{
+  let reads=0;
+  const person={get id(){reads++;return 'person/7';}};
+  const raw={...fullDecision,had_voter_favor:[person],had_voter_against:['person/8'],had_voter_abstention:[],
+    had_voter_intended_favor:['person/8'],activity_label:{en:'Vote',hu:'Szavazás'}};
+  const day={...snapshot,decisions:[raw]};
+  holdMemberSitting(day);
+  const first=projectMemberSitting(day,'7').items[0],initial=reads;
+  assert(initial>0);
+  assert.equal(first.actualPosition.position,'for');
+  const second=projectMemberSitting(day,'8','hu').items[0];
+  assert.equal(reads,initial);
+  assert.equal(second.title,'Szavazás');
+  assert.equal(second.actualPosition.position,'against');
+  assert.deepEqual(second.intention.positions,['for']);
+  const refreshed={...day,decisions:[{...raw,had_voter_favor:['person/8'],had_voter_against:[],inverse_consists_of:[]}],results:[]};
+  holdMemberSitting(refreshed);
+  const changed=projectMemberSitting(refreshed,'8').items[0];
+  assert.equal(changed.actualPosition.position,'for');
+  assert.equal(changed.subjectId,null);
+  assert(first.subjectId);
+  // Even live snapshots must eventually lose their indexes under pressure.
+  for(let i=0;i<8;i++){
+    const other=structuredClone(refreshed);
+    holdMemberSitting(other);
+    projectMemberSitting(other,'7');
+  }
+  assert.deepEqual(projectMemberSitting(day,'8','hu').items[0],second);
+  assert(reads>initial);
 });
 
 test('verified voting-section chairs omit missing and non-named votes, including whole-text summaries',()=>{

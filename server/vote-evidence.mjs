@@ -8,7 +8,16 @@ export const unique=values=>[...new Set(values)];
 export const identifier=uri=>uri.slice(uri.lastIndexOf('/')+1);
 export const labels=value=>value&&typeof value==='object'&&!Array.isArray(value)?Object.fromEntries(Object.entries(value).filter(([,text])=>typeof text==='string')):{};
 export const term=value=>typeof value==='string'?value.split('/').at(-1):null;
-export const comparable=value=>Array.isArray(value)?value.map(comparable).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b))):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,comparable(value[key])])):value;
+export function comparable(value) {
+  // Compute each key once. Keep the stable locale ordering (including ties)
+  // and let sort move undefined values to the end as before.
+  if(Array.isArray(value))return value.map(item=>{
+    if(item===undefined)return undefined;
+    const normalized=comparable(item);
+    return {normalized,key:JSON.stringify(normalized)};
+  }).sort((a,b)=>a.key.localeCompare(b.key)).map(item=>item?.normalized);
+  return value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,comparable(value[key])])):value;
+}
 export const sourceNodeKey=node=>createHash('sha256').update(JSON.stringify(node)).digest('hex');
 const equal=(a,b)=>JSON.stringify(comparable(a))===JSON.stringify(comparable(b));
 
@@ -86,9 +95,11 @@ const deduplicatePaths=paths=>[...new Map(paths.map(path=>[JSON.stringify(path),
 function indexAdd(index,uri,node,paths) {
   if(!uri)return;
   const entry=index.get(uri)||{node,conflicting:false,paths:[],variants:[],occurrences:[]};
-  const merged=mergeSourceNodes(entry.node,node);
-  if(merged.fields.length)entry.conflicting=true;
-  else entry.node=merged.node;
+  if(entry.node!==node) {
+    const merged=mergeSourceNodes(entry.node,node);
+    if(merged.fields.length)entry.conflicting=true;
+    else entry.node=merged.node;
+  }
   entry.variants.push(node);entry.occurrences.push({node,paths});entry.paths.push(...paths);index.set(uri,entry);
 }
 

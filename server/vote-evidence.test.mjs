@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {deriveVoteEvidence,eventUri,exactReference,preferred,references} from './vote-evidence.mjs';
+import {mergeSourceNodes,deriveVoteEvidence,eventUri,exactReference,preferred,references} from './vote-evidence.mjs';
 import {projectMemberDecision,projectMemberSitting} from './member-votes-model.mjs';
 const fixture=JSON.parse(readFileSync(new URL('./fixtures/member-votes-evidence.json',import.meta.url),'utf8'));
 const clone=structuredClone;
@@ -132,6 +132,15 @@ test('malformed XML and missing split wording remain gaps rather than invented r
   const out=deriveVoteEvidence({results:[null,{},'invalid'],decisions:[null,{}]});
   assert(out.gaps.some(gap=>gap.code==='invalid-source-node'));
   assert(out.gaps.some(gap=>gap.code==='invalid-decision-identity'));
+});
+
+test('source comparisons preserve the order of locale ties inside reordered arrays',()=>{
+  const text='é',decomposed='e\u0301';
+  const original={labels:[{fr:[text,decomposed],en:['B','A']},{hu:'Á'}]};
+  const reordered={labels:[{hu:'Á'},{en:['A','B'],fr:[text,decomposed]}]};
+  assert.deepEqual(mergeSourceNodes(original,reordered).fields,[]);
+  reordered.labels[1].fr.reverse();
+  assert.deepEqual(mergeSourceNodes(original,reordered).fields,['labels']);
 });
 
 test('display titles prefer French to Bulgarian and preserve unknown-language text',()=>{

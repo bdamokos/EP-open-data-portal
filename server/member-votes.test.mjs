@@ -1,7 +1,8 @@
 import {test} from 'node:test';
+import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {MemberVotes, MEMBER_VOTES_LIMITS, memberVotesQuery} from './member-votes.mjs';
+import {MemberVotes, MEMBER_VOTES_LIMITS, VOTE_SNAPSHOT_VERSION, memberVotesQuery} from './member-votes.mjs';
 import {cancelledRequest,requestSignal,runWithRequestSignal} from './request-budget.mjs';
 
 const fixture=JSON.parse(readFileSync(new URL('./fixtures/insights-live-20261014.json',import.meta.url)));
@@ -225,6 +226,45 @@ test('failed selected-sitting metadata is unavailable rather than a complete emp
   assert.equal(result.coverage.status,'unavailable');
   assert.equal(result.coverage.collectionComplete,false);
   assert.deepEqual(result.coverage.failedSittingIds,[SITTING]);
+});
+
+test('a New Year week stays partial when the second calendar exceeds the shared decode budget',async()=>{
+  const sittingId='MTG-PL-2025-12-30';
+  const node={id:'eli/dl/event/'+sittingId,activity_id:sittingId,activity_date:'2025-12-30',had_activity_type:'PLENARY_SITTING'};
+  const calendar={nodes:[node],coverage:{state:'complete',pages:1,rows:1,sources:[]}};
+  const saved={node,day:{sittingId,decisions:[],coverage:{state:'complete'}}};
+  const bytes=value=>Buffer.byteLength(JSON.stringify(value));
+  const reads=[];
+  const snapshots={read(kind,version,id){
+    reads.push(id);
+    return kind==='votes'?saved:id==='2025'?calendar:{...calendar,padding:'x'.repeat(bytes(saved))};
+  }};
+  const service=new MemberVotes({snapshots,clock:()=>NOW,limits:{retainedBytes:bytes(calendar)+bytes(saved)}});
+  const {coverage}=await service.query(MEMBER,query('week=2025-12-29'));
+  assert.deepEqual(reads,['2025','2026',sittingId]);
+  assert.deepEqual(coverage.scannedSittingIds,[sittingId]);
+  assert.equal(coverage.catalogue.error.code,'vote_snapshot_size');
+  assert.equal(coverage.catalogue.state,'partial');
+  assert.equal(coverage.status,'partial');
+  assert.equal(coverage.collectionComplete,false);
+});
+
+test('period retention counts every UTF-8 byte while snapshot links ignore freshness metadata',async()=>{
+  const selection=query('sitting='+SITTING);
+  const value=await setup().service.collect(selection);
+  value.days[0].extra=[{stale:false,refreshError:{message:'Échec 🗳️',fetchedAt:123}},{missing:undefined,catalogue:null},{refreshInProgress:true,kept:'ő'}];
+  value.days.push({stale:true,decisions:[{label:'"stale":true',nested:{catalogue:null,kept:'é'}}],missing:undefined,refreshError:null});
+  const bytes=Buffer.byteLength(JSON.stringify(value));
+  const linked=JSON.stringify({version:VOTE_SNAPSHOT_VERSION,...value},(key,field)=>['fetchedAt','catalogue','stale','refreshInProgress','refreshError'].includes(key)?undefined:field);
+  const bounded=cacheBytes=>{
+    const {service}=setup({limits:{cacheBytes}});
+    service.collect=async()=>value;
+    return service;
+  };
+  const exact=bounded(bytes);
+  assert.equal((await exact.snapshot(selection)).id,createHash('sha256').update(linked).digest('hex'));
+  assert.equal(exact.cacheBytes,bytes);
+  await assert.rejects(bounded(bytes-1).snapshot(selection),error=>error.code==='vote_snapshot_size');
 });
 
 test('the 24 MiB upstream budget rejects a live response after accepting smaller source reads',async()=>{
