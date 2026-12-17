@@ -1,3 +1,5 @@
+import {Worker,isMainThread,parentPort,workerData} from 'node:worker_threads';
+import {dirname} from 'node:path';
 import {displayableAmendmentVersion,MINIMUM_AMENDMENT_DISPLAY_VERSION} from './amendment-display-version.mjs';
 import {pruneAmendmentGenerations} from './generation-prune.mjs';
 import {upcomingScopeContext,upcomingAgenda,upcomingSource,scheduledVotes,withScheduledVotes} from './upcoming-amendments.mjs';
@@ -27,6 +29,7 @@ export function invalidateAmendmentLinks(store,generation) {
   // by a source refresh, rather than reparsing every retained source body.
   return updateGenerationRows(store.db,{table:'sources',key:'key',indexedBy:'amendment_link_invalidation',from:sourcesIndexedBy(store.db,'amendment_link_invalidation'),where:amendmentLinkInvalidationWhere,set:"body=json_remove(body,'$.amendmentLinksVersion')"},generation);
 }
+const retainedComponentsGap='Previously accepted amendment components are retained after an incomplete refresh.';
 const wordingUpgradeGap='Amendment wording is unverified until the current document parser refreshes its source.';
 const proposerDateGap='The amendment proposer date is unavailable; author identities cannot be checked against a mandate.';
 const sourceFreshnessGap='Some amendment wording source distributions are pending, unverified or failed; retained wording is labelled.';
@@ -460,7 +463,7 @@ export function saveAmendmentRows(store,generation,target,rows,coverage,{observe
     const dependency=store.db.prepare('INSERT OR IGNORE INTO amendment_member_dependencies VALUES (?,?,?)');
     for(const person of memberDependencies)dependency.run(generation,person,target.id);
     const sittingIds=[...new Set([...(target.sittingIds || []),...[...merged.values()].flatMap(row=>(row.decisions || []).map(decision=>decision.sittingId).filter(Boolean))])];
-    store.db.prepare('INSERT OR REPLACE INTO amendment_targets VALUES (?,?,?)').run(generation,target.id,JSON.stringify({...target,...coverage,proposerComplete:coverage.proposerComplete??Boolean(merged.size&&[...merged.values()].every(row=>[row,...(row.variants||[])].some(variant=>variant.authors?.length&&variant.authors.every(author=>resolvedAmendmentAuthorId(author))))),sittingIds,...(retained||extraGaps.size?{complete:false,gaps:[...new Set([...(coverage.gaps || []),...extraGaps,...(retained?['Previously accepted amendment components are retained after an incomplete refresh.']:[])])]}: {})}));
+    store.db.prepare('INSERT OR REPLACE INTO amendment_targets VALUES (?,?,?)').run(generation,target.id,JSON.stringify({...target,...coverage,proposerComplete:coverage.proposerComplete??Boolean(merged.size&&[...merged.values()].every(row=>[row,...(row.variants||[])].some(variant=>variant.authors?.length&&variant.authors.every(author=>resolvedAmendmentAuthorId(author))))),sittingIds,...(retained||extraGaps.size?{complete:false,gaps:[...new Set([...(coverage.gaps || []),...extraGaps,...(retained?[retainedComponentsGap]:[])])]}: {})}));
   });
 }
 export function amendmentFailureSummary(store) {
@@ -545,22 +548,170 @@ function pageBodies(store,sql,args,cacheable) {
   if(rows.length&&rows.reduce((n,row)=>n+row.body.length,0)<=10*1024*1024)documentPages.set(db,{key,rows});
   return rows;
 }
+// Fresh worker rows inherit these fields from their target. A partial rebuild
+// can retain entire older rows, including their original links. Check those
+// targets and legacy rows against the body, even if the current links differ.
+function pageTargets(db,generation,targets,{committee,procedure,document,scope}) {
+  const links=procedure&&new Set(db.prepare('SELECT target FROM amendment_procedure_targets WHERE generation=? AND procedure_id=?').all(generation,procedure).map(row=>row.target));
+  const known=new Map(targets.map(record=>[record.id,record])),ids=[],verify=new Set();
+  for(const {target} of db.prepare('SELECT DISTINCT target FROM amendment_page_reads INDEXED BY amendment_page_target WHERE generation=?').iterate(generation)) {
+    const isCommittee=target?.startsWith('committee:');
+    if(scope!=='all'&&isCommittee!==(scope==='committee'))continue;
+    const record=known.get(target);
+    if(!committee&&!procedure&&!document){ids.push(target);continue;}
+    if(!record||!Object.hasOwn(record,'proposerComplete')||record.gaps?.includes(retainedComponentsGap)||
+        (isCommittee?record.committeeProjectionVersion!==1:!Object.hasOwn(record,'listProjectionVersion')))verify.add(target);
+    else if((links&&!links.has(target))||(committee&&!record.committees?.some(c=>c.code===committee))||
+      (document&&record.targetDocumentId!==document))continue;
+    ids.push(target);
+  }
+  return {ids,verify};
+}
+
+function pageSelection(store,generation,targets,{document,procedure,member,outcome,limit,offset,scope,list,committee}) {
+  const {db}=store,projected=fastReadsReady(store,generation,'amendments');
+  const clauses=['generation=?'],args=[generation];
+  const draft=scope==='committee'&&document,single=list||document&&!draft;
+  if(scope!=='all')clauses.push(scope==='committee'?"target GLOB 'committee:*'":"target NOT GLOB 'committee:*'");
+  if(document&&!draft){clauses.push('target=?');args.push(document);}
+  if(list){clauses.push('target=?');args.push(committeeScopeKey(list));}
+
+  let indexed=Boolean(single),checkLinks=Boolean(draft||committee||procedure),verify;
+  // NOT GLOB does not give SQLite a range. Seek the plenary targets by
+  // key before reading outcomes from the much larger mixed-scope table.
+  if(projected&&!single&&(checkLinks||outcome&&!member&&scope==='plenary')) {
+    const candidates=pageTargets(db,generation,targets,{committee,procedure,document,scope});
+    if(!candidates.ids.length)return {total:0,rows:[]};
+    clauses.push('target IN (SELECT value FROM json_each(?))');args.push(JSON.stringify(candidates.ids));indexed=true;
+    verify=candidates.verify;checkLinks=verify.size>0;
+  }
+  if(member&&!single&&/^[1-9]\d*$/.test(member)&&amendmentDependenciesReady(store,generation)) {
+    // Includes variants, unresolved evidence and rows without dossier links.
+    // Only the original author/date checks establish a match.
+    clauses.push('target IN (SELECT target FROM amendment_member_dependencies WHERE generation=? AND person_id=?)');
+    args.push(generation,String(member));indexed=true;
+  }
+  if(outcome) {
+    // The version gate covers the exact split predicate, per amendment ID.
+    const split=indexed?'EXISTS(SELECT 1 FROM amendment_read_flags f WHERE f.generation=page.generation AND f.id=page.id AND f.splits=1)'
+      :'id IN (SELECT id FROM amendment_read_flags INDEXED BY amendment_read_scope WHERE generation=? AND splits=1 AND id IS NOT NULL)';
+    clauses.push(outcome==='unavailable'?`(outcome=? OR ${split})`:`outcome=? AND NOT (${split})`);
+    args.push(outcome);if(!indexed)args.push(generation);
+  }
+  const from=projected?'amendment_page_reads page'+(indexed?' INDEXED BY amendment_page_target':''):'amendments page';
+  const columns="generation,id,date,target,"+(projected?'number':"CAST(json_extract(body,'$.number') AS INTEGER) AS number");
+  const order=' ORDER BY date DESC,target,number,id';
+  const where=clauses.join(' AND ');
+  if(checkLinks||member) {
+    // Check candidate IDs once, in page order. Separate primary-key probes
+    // let the worker stop between bodies even during dependency backfill.
+    const probes=[];
+    if(checkLinks) {
+      const checks=[],values=[];
+      if(draft){checks.push("json_extract(body,'$.targetDocumentId')=?");values.push(document);}
+      if(committee){checks.push("EXISTS(SELECT 1 FROM json_each(body,'$.committees') c WHERE json_extract(c.value,'$.code')=?)");values.push(committee);}
+      if(procedure){checks.push("EXISTS(SELECT 1 FROM json_each(body,'$.procedureIds') p WHERE p.value=?)");values.push(procedure);}
+      const links=db.prepare('SELECT 1 FROM amendments WHERE generation=? AND id=? AND '+checks.join(' AND '));
+      probes.push(({target,id})=>verify&&!verify.has(target)||links.get(generation,id,...values));
+    }
+    if(member) {
+      const author=db.prepare(`SELECT 1 FROM amendments WHERE generation=? AND id=? AND
+        (${memberMatchesSql('amendments.body')} OR EXISTS(SELECT 1 FROM json_each(amendments.body,'$.variants') AS variant WHERE ${memberMatchesSql('variant.value')}))`);
+      const person=String(member),reference='person/'+member;
+      probes.push(({id})=>author.get(generation,id,person,reference,person,reference));
+    }
+    const matches=db.prepare(`SELECT ${columns} FROM ${from} WHERE ${where}${order}`);
+    const rows=[],read=db.prepare('SELECT body FROM amendments WHERE generation=? AND id=?');
+    let total=0;
+    for(const candidate of matches.iterate(...args)) {
+      if(!probes.every(test=>test(candidate)))continue;
+      if(total>=offset&&(limit<0||rows.length<limit))rows.push(read.get(generation,candidate.id));
+      total++;
+    }
+    return {total,rows};
+  }
+  const total=db.prepare(`SELECT COUNT(*) AS n FROM ${from} WHERE ${where}`).get(...args).n;
+  if(offset>=total)return {total,rows:[]};
+  const sql=`SELECT source.body FROM (SELECT ${columns} FROM ${from} WHERE ${where}${order} LIMIT ? OFFSET ?) page
+    CROSS JOIN amendments source ON source.generation=page.generation AND source.id=page.id ORDER BY page.date DESC,page.target,page.number,page.id`;
+  return {total,rows:pageBodies(store,sql,[...args,limit,offset],projected&&document&&limit>0&&limit<=1000)};
+}
+
+// Some members have dependencies on many lists. Serialize broad filtered
+// reads on one idle-expiring worker. Each job opens its own read-only snapshot.
+let pageReader,idleTimer,readerTail=Promise.resolve(),pendingReads=0;
+function runPageReader(directory,query,signal) {
+  signal?.throwIfAborted();
+  clearTimeout(idleTimer);
+  if(!pageReader) {
+    const reader=new Worker(new URL(import.meta.url),{workerData:{amendmentPageReader:true},execArgv:[],resourceLimits:{maxOldGenerationSizeMb:256}});
+    const discard=()=>{if(pageReader===reader)pageReader=null;};
+    reader.on('error',discard).once('exit',discard);
+    pageReader=reader;
+  }
+  const worker=pageReader;
+  worker.ref();
+  return new Promise((resolve,reject)=>{
+    const abort=()=>{void worker.terminate();};
+    const lost=error=>{
+      signal?.removeEventListener('abort',abort);
+      reject(signal?.reason??error);
+    };
+    const exit=()=>lost(new Error('Amendment reader exited without a result.'));
+    const done=({page,error})=>{
+      if(signal?.aborted)return; // Wait for exit before starting the next read.
+      signal?.removeEventListener('abort',abort);
+      worker.off('error',lost).off('exit',exit).unref();
+      idleTimer=setTimeout(()=>{pageReader=null;void worker.terminate();},30_000);
+      idleTimer.unref();
+      if(error)reject(new HttpError(error.status,error.code,error.message));
+      else resolve(page);
+    };
+    signal?.addEventListener('abort',abort,{once:true});
+    worker.once('error',lost).once('exit',exit).once('message',done);
+    worker.postMessage({directory,query});
+  });
+}
+export function readAmendmentsPage(store,query,signal) {
+  const {document,procedure,member,outcome,list,committee,scope}=query;
+  signal?.throwIfAborted();
+  if(list||(document&&scope!=='committee')||!(document||committee||procedure||member||outcome))
+    return store.readSnapshot(()=>amendmentsPage(store,query));
+  if(pendingReads>=8)throw Object.assign(new HttpError(503,'busy','Amendments are temporarily unavailable.'),{retryAfter:1});
+  pendingReads++;
+  const result=readerTail.then(()=>runPageReader(dirname(store.filename),query,signal));
+  readerTail=result.catch(()=>{}).finally(()=>{pendingReads--;});
+  return result;
+}
+
+if(!isMainThread&&workerData?.amendmentPageReader) {
+  parentPort.on('message',async({directory,query})=>{
+    try {
+      const {ActivityStore}=await import('./activity-index-store.mjs');
+      const store=new ActivityStore(directory,{readOnly:true});
+      let page;
+      try {page=store.readSnapshot(()=>amendmentsPage(store,query));}
+      finally {store.close();}
+      parentPort.postMessage({page});
+    } catch(error) {
+      if(!(error instanceof HttpError))throw error;
+      parentPort.postMessage({error:{status:error.status,code:error.code,message:error.message}});
+    }
+  });
+}
+
 export function amendmentsPage(store,{document=null,procedure=null,member=null,outcome=null,language='en',limit=20,offset=0,scope='plenary',list=null,committee=null}={}) {
   if(store.get('amendmentReadVersion')!==amendmentReadVersion)throw new HttpError(503,'activity_index_initializing','The activity index is preparing its local query indexes. Retry shortly.');
-  const generation=amendmentGeneration(store),clauses=['generation=?'],args=[generation];
-  if(scope!=='all')clauses.push(scope==='committee'?"target GLOB 'committee:*'":"target NOT GLOB 'committee:*'");
-  if(document){clauses.push(scope==='committee'?"json_extract(body,'$.targetDocumentId')=?":'target=?');args.push(document);}
-  if(list){clauses.push('target=?');args.push(committeeScopeKey(list));}
-  if(committee){clauses.push("EXISTS(SELECT 1 FROM json_each(amendments.body,'$.committees') c WHERE json_extract(c.value,'$.code')=?)");args.push(committee);}
-  if(outcome){clauses.push(`(CASE WHEN ${splitUnverifiedSql('amendments.body')} THEN 'unavailable' ELSE outcome END)=?`);args.push(outcome);}
-  if(procedure){clauses.push("EXISTS(SELECT 1 FROM json_each(amendments.body,'$.procedureIds') AS p WHERE p.value=?)");args.push(procedure);}
-  if(member){clauses.push(`(${memberMatchesSql('amendments.body')} OR EXISTS(SELECT 1 FROM json_each(amendments.body,'$.variants') AS variant WHERE ${memberMatchesSql('variant.value')}))`);args.push(String(member),'person/'+member,String(member),'person/'+member);}
-  const projected=fastReadsReady(store,generation,'amendments');
-  const scalar=projected&&!committee&&!outcome&&!procedure&&!member&&!(document&&scope==='committee');
-  const table=projected?'(SELECT page.*,source.body FROM amendment_page_reads page JOIN amendments source ON source.generation=page.generation AND source.id=page.id) amendments':'amendments',where=clauses.join(' AND '),total=store.db.prepare('SELECT COUNT(*) AS n FROM '+(scalar?'amendment_page_reads':table)+' WHERE '+where).get(...args).n;
-  const pageSql=scalar?'SELECT source.body FROM (SELECT generation,id,date,target,number FROM amendment_page_reads WHERE '+where+' ORDER BY date DESC,target,number,id LIMIT ? OFFSET ?) page JOIN amendments source ON source.generation=page.generation AND source.id=page.id ORDER BY page.date DESC,page.target,page.number,page.id':'SELECT body FROM '+table+' WHERE '+where+" ORDER BY date DESC,target,"+(projected?'number':"CAST(json_extract(body,'$.number') AS INTEGER)")+",id LIMIT ? OFFSET ?";
+  const generation=amendmentGeneration(store);
+  const targetTable=fastReadsReady(store,generation,'targets')?'amendment_target_reads':'amendment_targets';
+  const key=scope==='committee'?list&&committeeScopeKey(list):document;
+  // Coverage retains its original cap. Page membership must consider links
+  // beyond that cap, so use the body predicate if the target set is truncated.
+  const targets=store.db.prepare('SELECT body FROM '+targetTable+' WHERE generation=?'+(key?' AND id=?':'')+' LIMIT 10001')
+    .all(generation,...(key?[key]:[])).map(record=>parse(record.body));
+  const {total,rows}=pageSelection(store,generation,targets,{document,procedure,member,outcome,limit,offset,scope,list,committee});
   const upcomingContext=scope!=='committee'?upcomingScopeContext(store,generation):null;
-  const items=pageBodies(store,pageSql,[...args,limit,offset],scalar&&document&&limit>0&&limit<=1000).map(record=>{
+  const items=rows.map(record=>{
     const row=withScheduledVotes(store,generation,checkedAmendmentRead(parse(record.body)),upcomingContext);
 
     if(member) {
@@ -569,8 +720,7 @@ export function amendmentsPage(store,{document=null,procedure=null,member=null,o
     }
     return {...row,title:row.titles?.[languagePreference(Object.keys(row.titles||{}).filter(code=>row.titles[code]?.trim()),language)[0]] || row.targetDocumentId,requestedLanguage:language};
   });
-  const records=store.db.prepare('SELECT body FROM '+(fastReadsReady(store,generation,'targets')?'amendment_target_reads':'amendment_targets')+' WHERE generation=?'+(scope==='committee'&&list?' AND id=?':scope!=='committee'&&document?' AND id=?':'')+' LIMIT 10001').all(generation,...(scope==='committee'&&list?[committeeScopeKey(list)]:scope!=='committee'&&document?[document]:[])).map(record=>parse(record.body))
-    .filter(record=>(scope==='all'||(record.scope||'plenary')===scope)&&(!document||scope!=='committee'||record.targetDocumentId===document)&&(!procedure||record.procedureIds?.includes(procedure))&&(!committee||record.committees?.some(value=>value.code===committee)));
+  const records=targets.filter(record=>(scope==='all'||(record.scope||'plenary')===scope)&&(!document||scope!=='committee'||record.targetDocumentId===document)&&(!procedure||record.procedureIds?.includes(procedure))&&(!committee||record.committees?.some(value=>value.code===committee)));
   const gaps=[...new Set(records.flatMap(record=>record.gaps || []))];
   const listProjectionUnverified=records.some(record=>record.scope==='committee'?record.committeeProjectionVersion!==1:record.listProjectionVersion!==AMENDMENT_LINKS_VERSION);
   if(listProjectionUnverified)gaps.push('Amendment-list observation coverage is unverified until the current document projection refreshes its source.');

@@ -57,7 +57,7 @@ import {forwardDocumentBodyHints} from './document-body-hints-rpc.mjs';
 import {forwardSittingSnapshotHints} from './sitting-snapshot-hints-rpc.mjs';
 import {startPlenaryWarmup} from './plenary-warmup.mjs';
 import { amendmentQuery } from './amendments.mjs';
-import { amendmentsPage, amendmentFailures } from './amendments-store.mjs';
+import { readAmendmentsPage, amendmentFailures } from './amendments-store.mjs';
 import {CATEGORIES} from './activity-index-model.mjs';
 import {speechMedia} from './mmc.mjs';
 import {outsideDirectory,outsideSpeaker,outsideQuery} from './outside-store.mjs';
@@ -292,7 +292,7 @@ async function handleApi(request,response,url,apiPrefix){
     }
     else if (segments[0] === 'amendments' && (segments.length===1 || segments.length===2&&segments[1]==='failures')) {
       const failures=segments.length===2,query=amendmentQuery(url.searchParams,{failures});
-      result=indexedRead(store=>failures?amendmentFailures(store,query):amendmentsPage(store,query));
+      result=failures?indexedRead(store=>amendmentFailures(store,query)):await readAmendmentsPage(activityIndex().store,query,requestSignal());
     }
     else if (segments[0] === 'outside' && segments.length === 2) {
       const query=outsideQuery(url.searchParams);
