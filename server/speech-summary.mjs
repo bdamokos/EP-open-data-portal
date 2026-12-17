@@ -15,11 +15,12 @@ const tail = (value) =>
   String(value || "")
     .split("/")
     .at(-1);
-export function speechSummary(activity) {
+// Pass the intervention when this activity's XML is already parsed. It is a named
+// option because callers map this function over rows, which supplies an index.
+export function speechSummary(activity,{intervention=interventionMetadata(activity)}={}) {
   const doc =
     activity.recorded_in_a_realization_of?.find((x) => typeof x === "object") ||
     {};
-  const intervention=interventionMetadata(activity);
   return {
     ...(intervention.type==='procedure'?{websiteUrl:null,websiteLanguage:null}:speechWebsite(doc)),
     id: activity.activity_id,

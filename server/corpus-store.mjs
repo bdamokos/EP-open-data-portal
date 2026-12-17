@@ -71,6 +71,26 @@ function interventionHeaders(fragments) {
 export const CORPUS_BROAD_MATCHES=2000;
 export const CORPUS_LIMITS=Object.freeze({searchLimit:50,searchOffset:1000,queryLength:200,queryTerms:12,sourceIds:1000,requestBytes:128*1024,highlightBytes:512*1024,highlightRanges:10000});
 
+const mondayOf=date=>{
+  const day=new Date(date+'T12:00:00Z');
+  if(!Number.isFinite(day.getTime())||day.toISOString().slice(0,10)!==date)return null;
+  day.setUTCDate(day.getUTCDate()-(day.getUTCDay()+6)%7);return day.toISOString().slice(0,10);
+};
+// What a metadata read of these speeches or sittings depends on, in one small
+// statement. Triggers advance a week's revision for each metadata change that
+// can reach it, including the earlier speeches role reuse reads, and the input
+// revision for catalogue readiness. Null when those triggers are not in place.
+// The corpus-wide speech revision is only quoted in answers, so it stays apart.
+export function speechReadState(db,{dates=[],sourceIds=[],websiteSitting=null}) {
+  const weeks=[...new Set([...dates,...sourceIds.map(id=>id.slice(7,17)),...(websiteSitting===null?[]:[websiteSitting])].map(mondayOf))].sort();
+  if(!weeks.length||weeks.includes(null))return null;
+  const row=db.prepare(`SELECT (SELECT value FROM meta WHERE key='weekCloudSchema') schema,(SELECT value FROM meta WHERE key='speechReadRevision') evidence,
+    (SELECT revision FROM week_cloud_inputs WHERE id=1) inputs,EXISTS(SELECT 1 FROM speech_catalog_dirty) pending,
+    (SELECT json_group_object(value,(SELECT revision FROM week_cloud_revisions WHERE week=w.value)) FROM json_each(?) w) weeks`).get(JSON.stringify(weeks));
+  if(parse(row.schema)!==WEEK_CLOUD_SCHEMA)return null;
+  return {state:JSON.stringify([row.inputs,row.pending,row.weeks]),evidenceRevision:parse(row.evidence)};
+}
+
 function matchRanges(marked,limit) {
   const ranges=[];let cursor=0,position=0,truncated=false;
   for(;;) {
@@ -574,8 +594,9 @@ export class CorpusStore {
       url:metadata.sourceUrl,fetchedAt:metadata.fetchedAt,historyComplete,...(Number.isSafeInteger(evidenceRevision)?{evidenceRevision}:{})}}))};
   }
   // Bounded primary-key ranges; decompress each retained body once, off-thread.
-  weekSpeechFacts({dates}) {
-    return this.snapshot(()=>{
+  weekSpeechFacts(params) {
+    const {dates}=params;
+    return this.revisioned(params,()=>{
       const records=[];let compressedBytes=0,rows=0;
       const read=this.db.prepare('SELECT source_id,body FROM speech_metadata WHERE source_id>=? AND source_id<? ORDER BY source_id');
       for(const date of [...new Set(dates)]) {
@@ -592,7 +613,16 @@ export class CorpusStore {
     });
   }
   weekCloud(params){return this.snapshot(()=>readWeekCloud(this,params));}
-  speechData(params){return this.snapshot(()=>this.speechDataSnapshot(params));}
+  speechData(params){return this.revisioned(params,()=>this.speechDataSnapshot(params));}
+  // With `revisioned`, the answer comes as JSON beside the state it was read in,
+  // for a caller that keeps it. Damaged rows are never offered for keeping.
+  revisioned(params,read) {
+    return this.snapshot(()=>{
+      const result=read();if(!params.revisioned)return result;
+      const keep=!result.records.some(record=>record.metadataUnavailable);
+      return {state:keep?speechReadState(this.db,params)?.state??null:null,json:JSON.stringify(result)};
+    });
+  }
   speechDataSnapshot(params,cloudOnly=false) {
     let {sourceIds,language=null,metadataOnly=false,websiteSitting=null,walk=null}=params;
     if(!Array.isArray(sourceIds)||sourceIds.length>100||sourceIds.some(id=>!/^MTG-PL-\d{4}-\d{2}-\d{2}-[A-Z0-9-]+$/.test(id)))throw new Error('Invalid retained speech selection.');
