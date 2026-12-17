@@ -10,7 +10,7 @@ import {requestSignal,runWithRequestSignal,sharedRequest,waitForRequest,isLocalR
 import {projectMemberSitting,memberVoteAlignment,memberVotePeriodRow,memberVotePeriodSubject,memberVotePageRow,memberVotePageSubject} from './member-votes-model.mjs';
 import {mergeSourceNodes,sourceNodeKey,decisionSourceConflicts} from './vote-evidence.mjs';
 import {collectVoteChairs} from './vote-chairs.mjs';
-import {sittingSnapshots,SITTING_CALENDAR_VERSION} from './sitting-snapshot-store.mjs';
+import {sittingSnapshots,SITTING_CALENDAR_VERSION,SnapshotDecodeBudgetError} from './sitting-snapshot-store.mjs';
 import {sittingConfirmationDay} from './refresh-policy.mjs';
 
 export const MEMBER_VOTES_VERSION=16;
@@ -19,7 +19,8 @@ export {MEMBER_VOTE_SNAPSHOT_VERSION};
 export const VOTE_SNAPSHOT_VERSION=1;
 // Period reads include every observed decision; keep a separate finite transport budget.
 export const MEMBER_VOTES_PERIOD_RESPONSE_BYTES=8*1024*1024;
-export const MEMBER_VOTES_LIMITS=Object.freeze({pageSize:50,decisionPageSize:250,cataloguePages:10,decisionPages:4,resultsPages:4,agendaPages:4,maxRows:4000,maxSittings:5,sourceBytes:8*1024*1024,periodBytes:24*1024*1024,cacheBytes:32*1024*1024,cacheEntries:8,cacheMs:60_000,snapshotMs:10*60_000,sourceMs:15*60_000,timeoutMs:50_000});
+// Bound retained JSON across the whole period at the same scale as the period cache.
+export const MEMBER_VOTES_LIMITS=Object.freeze({pageSize:50,decisionPageSize:250,cataloguePages:10,decisionPages:4,resultsPages:4,agendaPages:4,maxRows:4000,maxSittings:5,sourceBytes:8*1024*1024,periodBytes:24*1024*1024,retainedBytes:32*1024*1024,cacheBytes:32*1024*1024,cacheEntries:8,cacheMs:60_000,snapshotMs:10*60_000,sourceMs:15*60_000,timeoutMs:50_000});
 const validDate=value=>/^\d{4}-\d{2}-\d{2}$/.test(value||'')&&Number.isFinite(Date.parse(value))&&new Date(value+'T12:00:00Z').toISOString().slice(0,10)===value;
 const dayOffset=(value,days)=>new Date(Date.parse(value+'T12:00:00Z')+days*86400_000).toISOString().slice(0,10);
 const monday=value=>dayOffset(value,-((new Date(value+'T12:00:00Z').getUTCDay()+6)%7));
@@ -55,29 +56,59 @@ export function memberVotesQuery(search,{now=Date.now()}={}) {
 export class MemberVotes extends VoteSourceReader {
   constructor({request=odp,clock=Date.now,limits={},meetings,readChairs=collectVoteChairs,snapshots=request===odp?sittingSnapshots:null}={}){super();this.diskSnapshots=snapshots;this.readChairs=readChairs;this.meetings=meetings||(request===odp&&clock===Date.now&&!Object.keys(limits).length?meetingsReader:new MeetingsReader({request,clock,limits}));this.request=request;this.clock=clock;this.limits={...MEMBER_VOTES_LIMITS,...limits};this.periods=new Map();this.snapshots=new Map();this.pending=new Map();this.cacheBytes=0;this.views=new InsightViewCache({directory:null,writable:false,clock,freshMs:Infinity,maxEntries:16,maxBytes:16*1024*1024,maxRecordBytes:MEMBER_VOTES_PERIOD_RESPONSE_BYTES});}
 
+  readRetained(kind,version,id,budget){
+    if(!this.diskSnapshots)return null;
+    const decodedBudget=budget.decodedBudget??={remainingBytes:this.limits.retainedBytes};
+    const remaining=decodedBudget.remainingBytes;
+    const saved=this.diskSnapshots.read(kind,version,id,{decodedBudget});
+    // Alternate readers can supply already-decoded records.
+    if(saved&&decodedBudget.remainingBytes===remaining){
+      const bytes=Buffer.byteLength(JSON.stringify(saved));
+      if(bytes>remaining)throw new SnapshotDecodeBudgetError();
+      decodedBudget.remainingBytes-=bytes;
+    }
+    return saved;
+  }
+
   async catalogue(query,budget) {
     if(query.sitting){
-      const saved=this.diskSnapshots?.read('votes',MEMBER_VOTE_SNAPSHOT_VERSION,query.sitting);
-      if(saved){budget.savedSitting=saved;budget.bytes+=saved.catalogueBytes;return saved.catalogue;}
-      this.diskSnapshots?.enqueue('votes',MEMBER_VOTE_SNAPSHOT_VERSION,query.sitting);
       const coverage=pageCoverage();
       try {
+        const saved=this.readRetained('votes',MEMBER_VOTE_SNAPSHOT_VERSION,query.sitting,budget);
+        if(saved){budget.savedSitting=saved;return saved.catalogue;}
+        this.diskSnapshots?.enqueue('votes',MEMBER_VOTE_SNAPSHOT_VERSION,query.sitting);
+        if(budget.bytes>=this.limits.periodBytes)throw new HttpError(502,'vote_period_budget','The selected period exceeds the bounded source budget.');
         const record=await this.request('/meetings/'+query.sitting,{}, {priority:'interactive',staleWhileRevalidate:true,ttl:this.limits.sourceMs});requestSignal()?.throwIfAborted();
         if(!Array.isArray(record.payload?.data))throw new HttpError(502,'vote_source_shape','Parliament returned an unreadable sitting.');
         const nodes=record.payload.data.filter(n=>relative(n.id)==='eli/dl/event/'+query.sitting&&n.activity_id===query.sitting&&n.activity_date===query.sitting.slice(7)&&tail(n.had_activity_type)==='PLENARY_SITTING');
         if(nodes.length!==1)throw new HttpError(502,'vote_sitting_identity','Parliament did not return the exact requested sitting.');
-        const bytes=Buffer.byteLength(JSON.stringify(record.payload));if(bytes>this.limits.sourceBytes)throw new HttpError(502,'vote_source_size','Parliament sitting exceeds the bounded source size.');budget.bytes+=bytes;
+        const bytes=Buffer.byteLength(JSON.stringify(record.payload));if(bytes>this.limits.sourceBytes||budget.bytes+bytes>this.limits.periodBytes)throw new HttpError(502,'vote_source_size','Parliament sitting exceeds the bounded source size.');budget.bytes+=bytes;
         Object.assign(coverage,{state:'complete',pages:1,rows:1,stopReason:'end',sources:[sourceEvidence(record,record.payload)]});return {nodes,coverage};
-      }catch(error){if(isLocalRequestFailure(error))throw error;coverage.error=errorInfo(error);coverage.stopReason='error';return {nodes:[],coverage};}
+      }catch(error){
+        if(isLocalRequestFailure(error))throw error;
+        coverage.error=error instanceof SnapshotDecodeBudgetError?{code:'vote_snapshot_size',message:error.message}:errorInfo(error);
+        coverage.stopReason='error';
+        return {nodes:[],coverage};
+      }
     }
     const today=brusselsDay(this.clock()),year=Number((query.week==='latest'?today:query.week).slice(0,4));
     const years=(query.week==='latest'?calendarYears(today).reverse():[...new Set([year,Number(dayOffset(query.week,6).slice(0,4))])]).filter(value=>value<=Number(today.slice(0,4)));
     let nodes=[],coverage=pageCoverage();
     for(const selectedYear of years){
-      let result=this.diskSnapshots?.read('calendar',SITTING_CALENDAR_VERSION,String(selectedYear));
-      if(!result){this.diskSnapshots?.enqueue('calendar',SITTING_CALENDAR_VERSION,String(selectedYear));result=await this.meetings.year(selectedYear);}
-      if(budget.bytes+result.bytes>this.limits.periodBytes)throw new HttpError(502,'vote_period_budget','The selected period exceeds the bounded source budget.');
-      budget.bytes+=result.bytes;
+      let result;
+      try{
+        result=this.readRetained('calendar',SITTING_CALENDAR_VERSION,String(selectedYear),budget);
+      }catch(error){
+        if(!(error instanceof SnapshotDecodeBudgetError))throw error;
+        coverage={...coverage,state:coverage.pages?'partial':'unavailable',stopReason:'error',error:{code:'vote_snapshot_size',message:error.message}};
+        break;
+      }
+      if(!result){
+        this.diskSnapshots?.enqueue('calendar',SITTING_CALENDAR_VERSION,String(selectedYear));
+        result=await this.meetings.year(selectedYear);
+        if(budget.bytes+result.bytes>this.limits.periodBytes)throw new HttpError(502,'vote_period_budget','The selected period exceeds the bounded source budget.');
+        budget.bytes+=result.bytes;
+      }
       nodes.push(...result.nodes);coverage={...result.coverage,pages:coverage.pages+result.coverage.pages,rows:nodes.length,sources:[...coverage.sources,...result.coverage.sources]};
       if(coverage.state!=='complete')break;
       if(query.week==='latest'&&nodes.some(n=>tail(n.had_activity_type)==='PLENARY_SITTING'&&validDate(n.activity_date)&&n.activity_date>=CURRENT_TERM_START&&n.activity_date<=today))break;
@@ -89,12 +120,9 @@ export class MemberVotes extends VoteSourceReader {
 
   async sitting(node,budget){
     const sittingId=node.activity_id,date=node.activity_date;
-    const saved=budget.savedSitting?.node.activity_id===sittingId?budget.savedSitting:this.diskSnapshots?.read('votes',MEMBER_VOTE_SNAPSHOT_VERSION,sittingId);
+    const saved=budget.savedSitting?.node.activity_id===sittingId?budget.savedSitting:this.readRetained('votes',MEMBER_VOTE_SNAPSHOT_VERSION,sittingId,budget);
     const changedDeclarations=saved&&sittingDeclarations(node)!==sittingDeclarations(saved.node);
-    if(saved&&!changedDeclarations){
-      if(budget.bytes+saved.bytes>this.limits.periodBytes)throw new HttpError(502,'vote_period_budget','The selected period exceeds the bounded source budget.');
-      budget.bytes+=saved.bytes;return saved.day;
-    }
+    if(saved&&!changedDeclarations)return saved.day;
     this.diskSnapshots?.enqueue('votes',MEMBER_VOTE_SNAPSHOT_VERSION,sittingId,{changedDeclarations:Boolean(changedDeclarations)});
     const failure=new AbortController(),signal=AbortSignal.any([requestSignal(),failure.signal].filter(Boolean));
     // A local failure ends this collection, so sibling reads must lose their
@@ -194,7 +222,13 @@ export class MemberVotes extends VoteSourceReader {
     const days=[];
     // At most four cold source reads enter the shared admission queue at once.
     // Eight simultaneous reads would exceed its ten-second interactive wait.
-    for(const node of nodes)days.push(await this.sitting(node,budget));
+    for(const node of nodes){
+      try{days.push(await this.sitting(node,budget));}
+      catch(error){
+        if(!(error instanceof SnapshotDecodeBudgetError))throw error;
+        // Leave this sitting unscanned. A smaller later sitting can still fit.
+      }
+    }
     requestSignal()?.throwIfAborted();
     const expectedSittingIds=query.sitting?[query.sitting]:nodes.map(n=>n.activity_id),scannedSittingIds=days.map(d=>d.sittingId);
     const failedSittingIds=[...expectedSittingIds.filter(id=>!scannedSittingIds.includes(id)),...days.filter(d=>d.coverage.state==='unavailable').map(d=>d.sittingId)];
@@ -229,7 +263,10 @@ export class MemberVotes extends VoteSourceReader {
       for(const selection of selections){
         const value=await this.snapshot(selection);
         if(value.id===query.snapshot&&matches(value))return value;
-        unavailable||=value.coverage.status==='unavailable'||value.days.some(day=>Object.values(day.coverage).some(part=>part&&typeof part==='object'&&part.error));
+        unavailable||=value.coverage.status==='unavailable'||
+          value.coverage.catalogue.error?.code==='vote_snapshot_size'||
+          value.coverage.expectedSittingIds.length>value.coverage.scannedSittingIds.length||
+          value.days.some(day=>Object.values(day.coverage).some(part=>part&&typeof part==='object'&&part.error));
       }
       if(unavailable)throw new HttpError(503,'vote_snapshot_verification_unavailable','Voting records are temporarily unavailable.');
       throw new HttpError(409,'vote_snapshot_unavailable','That period snapshot changed. Start the period again.');

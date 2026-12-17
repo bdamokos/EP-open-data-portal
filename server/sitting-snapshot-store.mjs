@@ -16,6 +16,9 @@ const encode=value=>{
   return gzipSync(json);
 };
 const decode=body=>JSON.parse(gunzipSync(body,{maxOutputLength:SNAPSHOT_MAX_BYTES}).toString('utf8'));
+export class SnapshotDecodeBudgetError extends Error {
+  constructor(){super('The retained snapshot exceeds the bounded period size.');}
+}
 
 // Additive, generation-independent observations, prepared before HTTP startup.
 export function prepareSittingSnapshots(store) {
@@ -54,12 +57,24 @@ export class SittingSnapshotReader {
   // retained: ignore the re-check time. lastGood: also keep a complete body whose
   // latest refresh failed, for readers of final records such as past votes.
   // partial: with lastGood, also a body that never became complete (its voting records may be).
-  read(kind,version,id,{retained=false,lastGood=false,partial=false}={}){
+  // decodedBudget: share the remaining uncompressed JSON bytes across reads.
+  read(kind,version,id,{retained=false,lastGood=false,partial=false,decodedBudget}={}){
+    const maxOutputLength=Math.min(SNAPSHOT_MAX_BYTES,decodedBudget?.remainingBytes??SNAPSHOT_MAX_BYTES);
     try {
       // Filter on metadata before reading or decompressing any payload.
       const row=this.connection()?.prepare(`SELECT body FROM sitting_snapshots WHERE kind=? AND version=? AND id=?${lastGood&&partial?'':' AND complete=1'}${lastGood?'':' AND error IS NULL AND next_check>?'}`).get(...[kind,version,id,...lastGood?[]:[retained?0:this.clock()]]);
-      if(row?.body)return decode(row.body);
-    }catch{/* Unavailable/corrupt local evidence falls back to the public reader. */}
+      if(!row?.body)return null;
+      if(!decodedBudget)return decode(row.body);
+      if(maxOutputLength===0)throw new SnapshotDecodeBudgetError();
+      const json=gunzipSync(row.body,{maxOutputLength});
+      const value=JSON.parse(json.toString('utf8'));
+      decodedBudget.remainingBytes-=json.length;
+      return value;
+    }catch(error){
+      if(error instanceof SnapshotDecodeBudgetError)throw error;
+      if(decodedBudget&&error.code==='ERR_BUFFER_TOO_LARGE')throw new SnapshotDecodeBudgetError();
+      // Unavailable/corrupt local evidence falls back to the public reader.
+    }
     return null;
   }
   enqueue(kind,version,id,options){this.hints.enqueue(kind,version,id,options);}

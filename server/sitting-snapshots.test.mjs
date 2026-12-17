@@ -8,7 +8,7 @@ import path from 'node:path';
 import {ActivityStore} from './activity-index-store.mjs';
 import {ActivityWorker} from './activity-index-worker.mjs';
 import {SittingSnapshotCollector,sittingSnapshotNextCheck,sittingSourcesConfirmed,pastSittingRecheckDelay} from './sitting-snapshot-collector.mjs';
-import {SittingSnapshotReader,SittingSnapshotHints} from './sitting-snapshot-store.mjs';
+import {SittingSnapshotReader,SittingSnapshotHints,SnapshotDecodeBudgetError} from './sitting-snapshot-store.mjs';
 import {decisionVotes} from './decision-votes.mjs';
 import {MemberVotes,memberVotesQuery,MEMBER_VOTE_SNAPSHOT_VERSION} from './member-votes.mjs';
 import {sittingConfirmationDay,DAY} from './refresh-policy.mjs';
@@ -63,9 +63,31 @@ test('lastGood reads keep a complete body after a failed or overdue refresh; ord
   assert(h.reader.read(...args));
   h.store.db.prepare("UPDATE sitting_snapshots SET error='Exact sitting metadata unavailable.',next_check=0 WHERE kind='votes' AND id=?").run(SNAPSHOT_SITTING);
   assert.equal(h.reader.read(...args),null);assert.equal(h.reader.read(...args,{retained:true}),null);
+  assert.equal(h.reader.read(...args,{decodedBudget:{remainingBytes:0}}),null);
   assert(h.reader.read(...args,{lastGood:true}));
   h.store.db.prepare("UPDATE sitting_snapshots SET complete=0 WHERE kind='votes' AND id=?").run(SNAPSHOT_SITTING);
   assert.equal(h.reader.read(...args,{lastGood:true}),null);
+});
+
+test('the decoded allowance limits inflation before parsing and is only spent on successful reads',async t=>{
+  const h=setup(t);
+  await drain(h);
+  const args=['votes',MEMBER_VOTE_SNAPSHOT_VERSION,SNAPSHOT_SITTING];
+  const row=h.store.db.prepare('SELECT body FROM sitting_snapshots WHERE kind=? AND version=? AND id=?').get(...args);
+  const bytes=gunzipSync(row.body).length;
+  const exact={remainingBytes:bytes},tooSmall={remainingBytes:bytes-1};
+  assert.throws(()=>h.reader.read(...args,{decodedBudget:tooSmall}),SnapshotDecodeBudgetError);
+  assert.equal(tooSmall.remainingBytes,bytes-1);
+  assert(h.reader.read(...args,{decodedBudget:exact}));
+  assert.equal(exact.remainingBytes,0);
+  assert.throws(()=>h.reader.read(...args,{decodedBudget:exact}),SnapshotDecodeBudgetError);
+  const replace=h.store.db.prepare('UPDATE sitting_snapshots SET body=? WHERE kind=? AND version=? AND id=?');
+  replace.run(gzipSync('x'.repeat(bytes+1)),...args);
+  const unparseable={remainingBytes:bytes};
+  assert.throws(()=>h.reader.read(...args,{decodedBudget:unparseable}),SnapshotDecodeBudgetError);
+  replace.run(gzipSync('broken JSON'),...args);
+  assert.equal(h.reader.read(...args,{decodedBudget:unparseable}),null);
+  assert.equal(unparseable.remainingBytes,bytes);
 });
 
 test('correction-window refresh, post-window confirmation and monthly old-sitting checks reuse the outcome rule',async t=>{
