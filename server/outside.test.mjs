@@ -513,6 +513,9 @@ test('a held header gap reopens once another read supplies the name, and transie
   assert.deepEqual(pending(next.generation),[]);assert.deepEqual(gap(next.generation),held);store.publish(next.generation);advance(1);
   const last=store.beginCycle();worker.saveSpeech(last.generation,namelessHeader('Emily O’Reilly'),saved.fetchedAt,true);
   worker.initializeOutside(last);assert.deepEqual(pending(last.generation),[key]);
+  state.name='Emily O’Reilly';const recovered=store.nextTask(last.generation);
+  await worker.task(recovered);worker.finishOutsideGap(recovered);
+  assert.equal(gap(last.generation),undefined,'a successful recovery removes the held gap');
 });
 test('header checks follow the age of the sitting',()=>{
   const now=Date.parse('2026-12-17T10:00:00Z'),days=date=>(nextHeaderCheck(date,now)-now)/86400_000;

@@ -484,6 +484,7 @@ test('a first-page 204 stays unavailable unless a whole calendar rules out every
     ['empty calendar','2026-12-10','2026-12-13',()=>[]],
     ['possibly cut calendar','2026-12-10','2026-12-13',()=>full],
     ['unidentified sitting','2026-12-10','2026-12-13',()=>[...december,{...sittingDay('2026-12-11'),activity_date:'2026-12-18'}]],
+    ['untyped sitting record','2026-12-10','2026-12-13',()=>[...december,{id:'eli/dl/event/MTG-PL-2026-12-11',activity_id:'MTG-PL-2026-12-11',activity_date:'2026-12-11'}]],
     ['another year returned','2026-12-10','2026-12-13',()=>[sittingDay('2025-11-26')]],
     ['next year not listed yet','2026-12-18','2027-01-08',year=>year===2026?december:[]],
   ]) {
@@ -496,6 +497,21 @@ test('a first-page 204 stays unavailable unless a whole calendar rules out every
   const failing=speechWindow(t,'2026-12-10','2026-12-13',()=>{throw Object.assign(new Error('EP API returned 503'),{status:503,retryAfter:60});});
   failing.store.enqueue(failing.generation,failing.key,'speeches',failing.body,100);
   await assert.rejects(failing.worker.task(failing.store.nextTask(failing.generation)),error=>error.retryAfter===60);
+});
+
+test('cross-year empty speech window verifies both years while respecting a single-request budget',async t=>{
+  const {store,generation,worker,key,calls,body}=speechWindow(t,'2025-12-30','2026-01-02',year=>year===2025?[sittingDay('2025-12-18')]:[sittingDay('2026-01-19')]);
+  worker.budget=1;
+  store.enqueue(generation,key,'speeches',body,100);
+  const runOne=async()=>{worker.requests=0;const task=store.nextTask(generation);assert(task);await worker.task(task);assert.equal(worker.requests,1);};
+  await runOne();assert.deepEqual(calls,['/speeches']);assert.equal(store.db.prepare('SELECT done FROM tasks WHERE key=?').get(key).done,0);
+  await runOne();assert.deepEqual(calls,['/speeches','/meetings:2025']);assert.equal(store.db.prepare('SELECT done FROM tasks WHERE key=?').get(key).done,0);
+  await runOne();assert.deepEqual(calls,['/speeches','/meetings:2025','/meetings:2026']);assert.equal(store.db.prepare('SELECT done FROM tasks WHERE key=?').get(key).done,1);
+  const check=store.db.prepare('SELECT * FROM source_checks').get();
+  assert.deepEqual(JSON.parse(check.scope).calendar.map(c=>c.url),[
+    'https://data.europarl.europa.eu/api/v2/meetings?year=2025&limit=100&offset=0&format=application%2Fld%2Bjson',
+    'https://data.europarl.europa.eu/api/v2/meetings?year=2026&limit=100&offset=0&format=application%2Fld%2Bjson',
+  ]);
 });
 
 test('questionCoverage matches status across working, published, gap, recovery and snapshot states',t=>{

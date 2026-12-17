@@ -111,6 +111,8 @@ test('only an exact annex record is skipped; conflicting or malformed records st
     [annexEndpoint,[annex({work_type:undefined})]],
     [annexEndpoint,[annex({work_type:'https://example.org/AMENDMENT_BUDGET_EU_DRAFT'})]],
     [annexEndpoint,[annex({work_type:'def/ep-document-types/TEXT_ADOPTED'})]],
+    [annexEndpoint,[annex({work_type:'def/ep-document-types/QUESTION_WRITTEN'})]],
+    [annexEndpoint,[annex({work_type:'def/ep-document-types/NOT_A_REAL_TYPE'})]],
     [annexEndpoint,[annex(),annex()]],
     [annexEndpoint,[]],
     // A numbered adopted text never becomes skippable by declaring another type.
