@@ -213,4 +213,12 @@ test('one dispatch turn evaluates the due selection once and re-reads it after a
  settle(store,'1',{nextRead:0});assert.equal(await evaluations(undefined,{collected:true}),1,'a due person');
  assert(store.source(1,'wikidata:person:1').work.nextRead>at);
  assert.equal(await evaluations(()=>{at=now+DAY;}),2,'a new day admits further appearances');
+ // A positive selection still expires before a lexically earlier speaker becomes due.
+ add(store,'4');store.db.exec("UPDATE outside_contributions SET body=json_set(body,'$.header.role','President of Ukraine') WHERE person='4'");
+ settle(store,'1',{nextRead:at+500});settle(store,'2',{nextRead:at+DAY});settle(store,'4',{nextRead:0});
+ assert.equal(outsideWikidataSelection(store,at).row.person,'4');
+ assert.equal(outsideWikidataSelection(store,at).until,at+500);
+ assert.equal(await evaluations(()=>{at+=500;},{collected:true}),2,'earlier retry becoming due invalidates positive selection');
+ assert.equal(store.source(1,'wikidata:person:1').work.status,'not-needed','lexically earlier speaker dispatched first');
+ assert.equal(store.source(1,'wikidata:person:4').work.nextRead,0,'later speaker remains pending');
 });
