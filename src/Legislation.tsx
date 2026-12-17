@@ -27,7 +27,6 @@ import {PlenaryPeriodSelect,latestHeldSitting,weekPeriod,SittingCalendarNotice} 
 import {SpeechCloud} from './SpeechCloud';
 import {TextSearch} from './TextSearch';
 import {ProcedureContext} from './ProcedureContext';
-import {DossierPage} from './DossierPage';
 import {AgendaOutcome} from './AgendaOutcome';
 import {agendaVoteRedirect} from './votePagePresentation.mjs';
 import {ItemVotes,VotePage} from './VotePage';
@@ -41,6 +40,7 @@ import type {DirectoryMember} from './explorerTypes';
 import {brusselsDate,speechAvailability} from './plenaryAvailability.mjs';
 import {useData} from './data';
 import {defaultAgendaWeek,validateVotePeriods,type VotePeriodsResponse} from './plenaryPeriods.mjs';
+const DossierPage=lazy(()=>import('./DossierPage').then(module=>({default:module.DossierPage})));
 const Topics=lazy(()=>import('./Topics').then(module=>({default:module.Topics})));
 function usePlenaryDate() {
   const [today,setToday]=useState(brusselsDate);
@@ -218,7 +218,7 @@ export function Legislation(props:InsightProps&{members?:DirectoryMember[]}) {
     {agendaWeekPage&&<WeekPage key={agendaPeriod||defaultWeek||'latest'} week={calendarPending?null:agendaPeriod.slice(5)||defaultWeek||'latest'} language={language}/>}
     {mode==='vote'&&<VotePage key={voteId} decisionId={voteId} language={language} onMember={props.onMember} country={country} onCountry={chooseCountry} member={voteMember}/>}
     {mode==='topics'&&<Suspense fallback={<p data-view-loading role="status"><UiMessage id="insightshared.loading"/></p>}><Topics {...props} contentOnly/></Suspense>}
-    {mode==='dossier'&&reference&&<DossierPage key={reference} reference={reference} language={language} onTopic={topic=>{navigateDossier(topicsHref('eurovoc:'+topic.id.replace(/^.*\//,'')));}}/>}
+    {mode==='dossier'&&reference&&<Suspense fallback={<p data-view-loading role="status"><UiMessage id="insightshared.loading"/></p>}><DossierPage key={reference} reference={reference} language={language} onTopic={topic=>{navigateDossier(topicsHref('eurovoc:'+topic.id.replace(/^.*\//,'')));}}/></Suspense>}
     {data&&mode==='agenda'&&data.coverage.agendaError&&<p role="alert" lang={ui.language}>{data.week ? <><UiMessage id="legislation.agenda_unavailable_for_dates.3383b8" values={{dates: <span lang={language}>{data.agendaSittings?.filter(day=>day.agendaError).map(day=>humanDate(day.date,language)).join(', ')}</span>}}/></> : ui.t("legislation.agenda_unavailable_for_this_sitting.aac90b")} </p>}
     {navigation&&mode==='cloud'&&<SittingCloud latestAvailable={navigation.coverage.latestAvailable} sitting={sitting} agendaPeriod={agendaPeriod} sittings={navigation.sittings} language={language} onSearchScopeChange={resetSearchPosition}/>}
     {navigation&&mode==='participation'&&<Participation latestAvailable={navigation.coverage.latestAvailable} language={language} sittings={navigation.sittings} onTopic={(sitting,topic)=>{resetSearchPosition();setAgendaPeriod('');setSitting(sitting);setTopic(topic);setVote('');setCountry(null);setMode('agenda');}}/>}

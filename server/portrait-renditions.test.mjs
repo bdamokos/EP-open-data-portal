@@ -55,6 +55,54 @@ test('conversion admission is bounded and sequential; one cancelled reader does 
   await assert.rejects(bytes.get(image(Buffer.from('big'))), {code: 'upstream_busy'});
 });
 
+test('a disk hit bypasses a blocked conversion while cold conversions stay serial', async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'portrait-renditions-'));
+  t.after(() => rm(directory, {recursive: true, force: true}));
+  const warm = image(Buffer.from('warm'));
+  await new PortraitRenditions({directory, transform: async () => Buffer.from('cached')}).get(warm);
+
+  const started = deferred(), gate = deferred(), events = [];
+  const cache = new PortraitRenditions({directory, transform: async body => {
+    events.push('start ' + body);
+    if (body.toString() === 'one') {started.resolve(); await gate.promise;}
+    events.push('end ' + body);
+    return body;
+  }});
+  const first = cache.get(image(Buffer.from('one')));
+  await started.promise;
+  const second = cache.get(image(Buffer.from('two')));
+  // Release even on regression so a queued disk hit fails the ordering assertion.
+  const timer = setTimeout(gate.resolve, 5000);
+  try {
+    const hit = await cache.get(warm);
+    assert.equal(hit.body.toString(), 'cached');
+    assert.deepEqual(events, ['start one']);
+    assert.equal(cache.pending.size, 2);
+    assert.equal(cache.pendingBytes, 6);
+  } finally {
+    clearTimeout(timer);
+    gate.resolve();
+    await Promise.all([first, second]);
+  }
+  assert.deepEqual(events, ['start one', 'end one', 'start two', 'end two']);
+  assert.equal(cache.pendingBytes, 0);
+});
+
+test('invalid conversion sizes release admission without publishing or caching the result', async () => {
+  const outputs = [Buffer.alloc(0), Buffer.alloc(512 * 1024 + 1), Buffer.from('ok')];
+  const cache = new PortraitRenditions({maxPending: 1, transform: async () => outputs.shift()});
+  const saved = [];
+  cache.toDisk = async (name, body) => {saved.push(body);};
+  for (let i = 0; i < 2; i++) {
+    await assert.rejects(cache.get(image()), {status: 502, code: 'portrait_size'});
+    assert.equal(cache.pendingBytes, 0);
+    assert.equal(cache.bytes, 0);
+    assert.equal(saved.length, 0);
+  }
+  const retry = await cache.get(image());
+  assert.deepEqual(saved, [retry.body]);
+});
+
 test('LRU bounds retained bytes and failures release the queue for a later request', async () => {
   let calls = 0;
   const cache = new PortraitRenditions({maxBytes: 5, maxEntries: 2, transform: async body => {calls++; return body;}});

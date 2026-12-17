@@ -28,6 +28,12 @@ export async function portraitCard(body, {size = 'card', format = 'webp'} = {}) 
 const DISK_NAME = /^[a-f0-9]{64}-(?:card|thumb)-(?:webp|avif)\.bin$/;
 export const PORTRAIT_RENDITION_DIRECTORY = 'portrait-renditions-v3';
 
+function checkedRendition(body) {
+  if (!body.length || body.length > 512 * 1024)
+    throw new HttpError(502, 'portrait_size', 'Portrait too large.');
+  return body;
+}
+
 export class PortraitRenditions {
   constructor({transform = portraitCard, maxBytes = 16 * 1024 * 1024, maxEntries = 1024,
     maxPending = 32, maxPendingBytes = 32 * 1024 * 1024, directory = null,
@@ -56,6 +62,24 @@ export class PortraitRenditions {
     try {if (await writeCacheFile(path.join(this.folder, name), body, {signal: null})) await this.budget.saved(name, body.length);} catch {/* memory still serves */}
   }
 
+  async load(diskName, original, options) {
+    const stored = await this.fromDisk(diskName);
+    if (stored) return checkedRendition(stored);
+
+    // Only misses join the queue. A reader abort must never release the next
+    // native operation before this conversion and its publication settle.
+    const conversion = this.tail.then(async () => {
+      let converted;
+      try {converted = await this.transform(original, options);}
+      catch {throw new HttpError(502, 'portrait_unavailable', 'Portrait unavailable.');}
+      checkedRendition(converted);
+      await this.toDisk(diskName, converted);
+      return converted;
+    });
+    this.tail = conversion.catch(() => {});
+    return conversion;
+  }
+
   async get(image, {size = 'card', format = 'webp'} = {}) {
     requestSignal()?.throwIfAborted();
     const originalSha256 = createHash('sha256').update(image.body).digest('hex');
@@ -69,17 +93,8 @@ export class PortraitRenditions {
         if (this.pending.size >= this.maxPending || this.pendingBytes + image.body.length > this.maxPendingBytes)
           throw Object.assign(new HttpError(503, 'upstream_busy', 'Portrait unavailable.'), {retryAfter: 1});
         this.pendingBytes += image.body.length;
-        // The queue owns its work independently of any single HTTP reader.
-        // Never release the next native operation before this one has settled.
-        job = this.tail.then(async () => {
-          let converted = await this.fromDisk(diskName), stored = Boolean(converted);
-          if (!converted) {
-            try {converted = await this.transform(image.body, {size, format});}
-            catch {throw new HttpError(502, 'portrait_unavailable', 'Portrait unavailable.');}
-          }
-          if (!converted.length || converted.length > 512 * 1024)
-            throw new HttpError(502, 'portrait_size', 'Portrait too large.');
-          if (!stored) await this.toDisk(diskName, converted);
+        // Admission and coalescing cover both the disk lookup and any conversion.
+        job = this.load(diskName, image.body, {size, format}).then(converted => {
           if (converted.length <= this.maxBytes && this.maxEntries > 0) {
             this.cache.set(key, converted); this.bytes += converted.length;
             while (this.bytes > this.maxBytes || this.cache.size > this.maxEntries) {
@@ -89,7 +104,7 @@ export class PortraitRenditions {
           }
           return converted;
         }).finally(() => {this.pending.delete(key); this.pendingBytes -= image.body.length;});
-        this.pending.set(key, job); this.tail = job.catch(() => {});
+        this.pending.set(key, job);
       }
       body = await waitForRequest(job);
     }

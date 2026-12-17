@@ -1,4 +1,4 @@
-import {memberVotesRoute} from './memberVotesPresentation.mjs';
+import {memberVotesRoute} from './memberVotesRoute.mjs';
 
 // Browser fields belong to the selected member and are separate from API keys.
 const fields={week:'week',sitting:'sittingId',positions:'positions',alignment:'alignment',offset:'offset',decision:'decisionId',snapshot:'snapshotId',expanded:'expandedSubjectIds',document:'documentId',amendment:'amendmentId',list:'listId','wording-lang':'wordingLanguage',view:'view',adopted:'adoptedId','record-tag':'recordTag','record-scope':'recordScope','record-offset':'recordOffset',invalid:'invalid'};
