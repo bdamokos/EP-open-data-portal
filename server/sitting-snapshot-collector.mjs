@@ -309,6 +309,8 @@ export class SittingSnapshotCollector {
           const budget={bytes:0},catalogue=await reader.catalogue({sitting:job.id},budget),catalogueBytes=budget.bytes;
           if(catalogue.nodes.length!==1)throw new Error('Exact sitting metadata unavailable.');
           const node=catalogue.nodes[0],day=await reader.sitting(node,budget);
+          // Acquisition telemetry includes repeated source pages. The reader
+          // budgets retained records by their uncompressed JSON size.
           value={node,catalogue,catalogueBytes,day,bytes:budget.bytes-catalogueBytes};complete=completeVoteSnapshot(value);
           next=sittingSnapshotNextCheck(job.id,now,{complete,attempts:job.attempts,confirmed:sittingSourcesConfirmed(job.id,voteSources(value))});
         }else if(job.kind==='attendance'){

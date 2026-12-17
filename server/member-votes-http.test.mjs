@@ -3,7 +3,10 @@ import {test} from 'node:test';
 import {API_VERSION} from './api-version.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {MemberVotes,memberVotes} from './member-votes.mjs';
+import {DatabaseSync} from 'node:sqlite';
+import {gzipSync} from 'node:zlib';
+import {MemberVotes,memberVotes,MEMBER_VOTE_SNAPSHOT_VERSION,MEMBER_VOTES_LIMITS} from './member-votes.mjs';
+import {prepareSittingSnapshots,SittingSnapshotReader,SittingSnapshotHints,SITTING_CALENDAR_VERSION} from './sitting-snapshot-store.mjs';
 
 const API='https://data.europarl.europa.eu/api/v2';
 const sittingId='MTG-PL-2026-10-07';
@@ -127,4 +130,78 @@ test('member-votes HTTP contract retains actual positions, bounded snapshot pagi
   assert.equal(latest.coverage.collectionComplete,false);
   assert.equal(latest.coverage.catalogue.state,'unavailable');
   assert.deepEqual(latest.items,[]);
+
+  await t.test('a four-sitting week uses decoded snapshot bytes and reports skipped sitting IDs',async t=>{
+    const db=new DatabaseSync(':memory:');
+    t.after(()=>db.close());
+    prepareSittingSnapshots({db,assertWriter(){},set(){}});
+    const now=()=>Date.parse('2026-12-17T19:00:00Z');
+    const hints=new SittingSnapshotHints(),snapshots=new SittingSnapshotReader({db,clock:now,hints});
+    const retain=(kind,version,id,json)=>db.prepare('INSERT INTO sitting_snapshots (kind,version,id,complete,next_check,body) VALUES (?,?,?,1,?,?)').run(kind,version,id,Number.MAX_SAFE_INTEGER,gzipSync(json));
+    const catalogue=await fixture.service.catalogue({sitting:sittingId},{bytes:0});
+    const day=await fixture.service.sitting(catalogue.nodes[0],{bytes:0});
+    const dates=['2026-12-14','2026-12-15','2026-12-16','2026-12-17'];
+    const ids=dates.map(date=>'MTG-PL-'+date);
+    const records=dates.map((date,index)=>{
+      const saved=JSON.parse(JSON.stringify({node:catalogue.nodes[0],catalogue,day}).replaceAll(sittingId.slice(7),date));
+      // Reconciled repeated decision pages can account for most source bytes.
+      saved.bytes=(index===1?19:2)*1024*1024;
+      saved.catalogueBytes=1024;
+      if(index===1)saved.day.decisions[0].fixturePadding='é'.repeat(6*1024*1024);
+      return saved;
+    });
+    const bodies=records.map(record=>JSON.stringify(record));
+    records.forEach((record,index)=>retain('votes',MEMBER_VOTE_SNAPSHOT_VERSION,ids[index],bodies[index]));
+    const calendar={nodes:records.map(record=>record.node),coverage:{...catalogue.coverage,rows:ids.length},bytes:128*1024};
+    const calendarBody=JSON.stringify(calendar);
+    retain('calendar',SITTING_CALENDAR_VERSION,'2026',calendarBody);
+    assert(records.reduce((bytes,record)=>bytes+record.bytes,calendar.bytes)>MEMBER_VOTES_LIMITS.periodBytes);
+    const calls=[];
+    const bind=limits=>{
+      const service=new MemberVotes({clock:now,snapshots,limits,request:async endpoint=>{
+        calls.push(endpoint);throw new Error('Unexpected public source request: '+endpoint);
+      }});
+      memberVotes.query=service.query.bind(service);
+    };
+    const weekRoute=route+'?v='+API_VERSION+'&week=2026-12-14';
+    bind({});
+    const response=await fetch(weekRoute);
+    assert.equal(response.status,200);
+    const complete=await response.json();
+    assert.equal(complete.coverage.status,'complete');
+    assert.equal(complete.coverage.collectionComplete,true);
+    assert.deepEqual(complete.coverage.scannedSittingIds,ids);
+    assert.equal(complete.pagination.observedTotal,8);
+
+    // Exactly enough decoded bytes for the calendar and the three smaller sittings.
+    const retainedBytes=[calendarBody,bodies[0],bodies[2],bodies[3]].reduce((bytes,body)=>bytes+Buffer.byteLength(body),0);
+    bind({retainedBytes});
+    const bounded=await fetch(weekRoute);
+    assert.equal(bounded.status,200);
+    const partial=await bounded.json();
+    assert.equal(partial.coverage.status,'partial');
+    assert.equal(partial.coverage.collectionComplete,false);
+    assert.deepEqual(partial.coverage.expectedSittingIds,ids);
+    assert.deepEqual(partial.coverage.scannedSittingIds,[ids[0],ids[2],ids[3]]);
+    assert.deepEqual(partial.coverage.failedSittingIds,[ids[1]]);
+    assert.equal(partial.pagination.observedTotal,6);
+    const pinned=await fetch(weekRoute+'&snapshot='+complete.snapshotId);
+    assert.equal(pinned.status,503);
+    assert.equal((await pinned.json()).error.code,'vote_snapshot_verification_unavailable');
+
+    bind({retainedBytes:Buffer.byteLength(bodies[0])});
+    const single=await fetch(route+'?v='+API_VERSION+'&sitting='+ids[0]);
+    assert.equal(single.status,200);
+    assert.deepEqual((await single.json()).coverage.scannedSittingIds,[ids[0]]);
+
+    bind({retainedBytes:Buffer.byteLength(calendarBody)-1});
+    const catalogueLimited=await fetch(weekRoute);
+    assert.equal(catalogueLimited.status,200);
+    const unavailable=await catalogueLimited.json();
+    assert.equal(unavailable.coverage.status,'unavailable');
+    assert.equal(unavailable.coverage.catalogue.error.code,'vote_snapshot_size');
+    assert.deepEqual(unavailable.coverage.scannedSittingIds,[]);
+    assert.deepEqual(calls,[]);
+    assert.equal(hints.size,0);
+  });
 });

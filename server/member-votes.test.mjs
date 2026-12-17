@@ -227,6 +227,25 @@ test('failed selected-sitting metadata is unavailable rather than a complete emp
   assert.deepEqual(result.coverage.failedSittingIds,[SITTING]);
 });
 
+test('the 24 MiB upstream budget rejects a live response after accepting smaller source reads',async()=>{
+  const padding='x'.repeat(7*1024*1024);
+  const {service,calls}=setup({override:({kind,supplied})=>{
+    if(kind!=='agenda')supplied.payload.padding=padding;
+    return supplied;
+  }});
+  const result=await service.query(MEMBER,query('sitting='+SITTING));
+  assert.equal(result.coverage.status,'partial');
+  assert.equal(result.coverage.collectionComplete,false);
+  assert.deepEqual(result.coverage.incompleteSittingIds,[SITTING]);
+  const [coverage]=result.coverage.sittings;
+  assert.equal(coverage.decisions.state,'complete');
+  assert.equal(coverage.namedDecisions.state,'complete');
+  assert.equal(coverage.results.error.code,'vote_source_size');
+  assert.equal(coverage.results.pages,0);
+  assert.equal(result.pagination.observedTotal,1);
+  assert.equal(calls.length,5);
+});
+
 test('a valid empty source period is distinct from unavailable decision content',async()=>{
   const complete=setup({decisions:[],results:[],agenda:[],meetings:[{...meeting,consists_of:[]}]});
   const empty=await complete.service.query(MEMBER,query('sitting='+SITTING));
