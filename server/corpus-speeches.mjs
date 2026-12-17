@@ -74,7 +74,8 @@ function parseAnswer(json,evidenceRevision) {
   return result;
 }
 async function keptRead(answers,current,params,load) {
-  const found=currentState(current,params);if(!found)return load(params,null);
+  const found=currentState(current,params);
+  if(!found)return load(params,fileIdentity(current));
   const key=JSON.stringify([found.identity,params]),kept=answers.get(key,found.state);
   if(kept)return parseAnswer(kept,found.evidenceRevision);
   const answer=await load({...params,revisioned:true},found.identity);if(!answer)return null;

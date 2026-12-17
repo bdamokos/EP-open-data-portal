@@ -90,17 +90,18 @@ test('state is unknown without the revision triggers or for an impossible date',
   assert.equal(speechReadState(f.store.db,{dates:['2026-10-20']}),null,'missing required trigger disables caching');
   f.store.set('weekCloudSchema',1);assert.equal(speechReadState(f.store.db,{dates:['2026-10-20']}),null);
 });
-test('in-flight corpus replacement cannot cache stale rows under the replacement identity',async t=>{
+test('in-flight corpus replacement cannot cache or coalesce stale rows under the replacement identity',async t=>{
   const f=fixture(t),params={dates:['2026-10-20']};f.add(activity(1));
   const copy=path.join(f.directory,'copy');f.store.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');cpSync(f.corpus,copy,{recursive:true});
   const other=new CorpusStore(copy);other.db.prepare('DELETE FROM lease').run();other.acquire();
   other.putSpeechMetadata(activity(2),api,at);other.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');other.close();
-  const origQuery=CorpusReader.prototype.query;let release,entered,swapped=false;
+  const origQuery=CorpusReader.prototype.query;let release,entered,gated=false;
   const started=new Promise(resolve=>{entered=resolve;});
   const gate=new Promise(resolve=>{release=resolve;});
   t.mock.method(CorpusReader.prototype,'query',async function(...args){
-    if(!swapped){swapped=true;entered();await gate;}
-    return origQuery.apply(this,args);
+    const result=await origQuery.apply(this,args);
+    if(!gated){gated=true;entered();await gate;}
+    return result;
   });
   const first=retainedWeekSpeechFacts(params);
   await started;
@@ -108,9 +109,32 @@ test('in-flight corpus replacement cannot cache stale rows under the replacement
   renameSync(f.corpus,f.corpus+'-old');renameSync(copy,f.corpus);
   const second=retainedWeekSpeechFacts(params);
   release();
-  await first;
+  assert.equal((await first).rows,1,'in-flight read keeps the 1-row result it read from the original corpus');
   assert.equal((await second).rows,2,'replacement file read does not coalesce with or receive stale pre-replacement rows');
   assert.equal((await retainedWeekSpeechFacts(params)).rows,2,'subsequent read stays on the replacement rows');
+});
+test('in-flight corpus replacement does not coalesce uncacheable corpora either',async t=>{
+  const f=fixture(t),params={dates:['2026-10-20']};f.add(activity(1));
+  f.store.db.exec('DROP TRIGGER week_cloud_scope_speech_metadata_DELETE');
+  const copy=path.join(f.directory,'copy');f.store.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');cpSync(f.corpus,copy,{recursive:true});
+  const other=new CorpusStore(copy);other.db.prepare('DELETE FROM lease').run();other.acquire();
+  other.putSpeechMetadata(activity(2),api,at);other.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');other.close();
+  const origQuery=CorpusReader.prototype.query;let release,entered,gated=false;
+  const started=new Promise(resolve=>{entered=resolve;});
+  const gate=new Promise(resolve=>{release=resolve;});
+  t.mock.method(CorpusReader.prototype,'query',async function(...args){
+    const result=await origQuery.apply(this,args);
+    if(!gated){gated=true;entered();await gate;}
+    return result;
+  });
+  const first=retainedWeekSpeechFacts(params);
+  await started;
+  f.close();
+  renameSync(f.corpus,f.corpus+'-old');renameSync(copy,f.corpus);
+  const second=retainedWeekSpeechFacts(params);
+  release();
+  assert.equal((await first).rows,1);
+  assert.equal((await second).rows,2,'uncacheable replacement file still gets a distinct in-flight key');
 });
 test('crossing an evidence revision digit width invalidates kept speech data',async t=>{
   const f=fixture(t),role='<role>Vice-President of the Commission</role>',a=f.add(activity(1,{role}));
