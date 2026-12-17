@@ -129,3 +129,18 @@ test('calendarYearWithFallback preserves live partial dates when retained fallba
  const result=await calendarYearWithFallback(2026,async()=>live,{readLastGood:()=>{throw new SnapshotDecodeBudgetError('over budget');}});
  assert.deepEqual(result,live);
 });
+
+test('calendar fallback rejects stale retained year when page 1 changed before page 2 hit upstream_busy',async()=>{
+ const {calendarYearWithFallback}=await import('./vote-periods.mjs');
+ const {MeetingsReader}=await import('./meetings-reader.mjs');
+ const {HttpError}=await import('./http-utils.mjs');
+ const busy=Object.assign(new HttpError(503,'upstream_busy','Rate limited'),{retryAfter:30});
+ const original=meeting('2026-10-06',{consists_of:['eli/dl/event/MTG-PL-2026-10-06-VOT-ITM-1']});
+ const changed=meeting('2026-10-06',{consists_of:['eli/dl/event/MTG-PL-2026-10-06-VOT-ITM-2']});
+ const saved={nodes:[original],coverage:{year:2026,state:'complete',pages:1,rows:1,stopReason:'end',error:null,sources:[{url:'https://data.europarl.europa.eu/api/v2/meetings?year=2026',fetchedAt:'2026-10-06T12:00:00Z',contentHash:'a'.repeat(64),stale:false,refreshInProgress:false,refreshError:null}]}};
+ const reader=new MeetingsReader({clock:()=>Date.parse('2026-10-07T12:00:00Z'),snapshots:null,limits:{pageSize:1,cacheMs:0},request:async(_endpoint,params)=>{
+  if(params.offset>0)throw busy;
+  return {url:'https://data.europarl.europa.eu/api/v2/meetings?year=2026&limit=1&offset=0',fetchedAt:'2026-10-07T12:00:00Z',payload:{data:[changed]}};
+ }});
+ await assert.rejects(()=>calendarYearWithFallback(2026,onPartial=>reader.year(2026,{onPartial}),{readLastGood:()=>saved}),err=>err.code==='upstream_busy');
+});

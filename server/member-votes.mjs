@@ -197,7 +197,7 @@ export class MemberVotes extends VoteSourceReader {
         if(!result){
           const id=String(selectedYear);
           this.diskSnapshots?.enqueue('calendar',SITTING_CALENDAR_VERSION,id);
-          result=await calendarYearWithFallback(selectedYear,()=>this.meetings.year(selectedYear),{
+          result=await calendarYearWithFallback(selectedYear,onPartial=>this.meetings.year(selectedYear,{onPartial}),{
             readLastGood:()=>this.readRetained('calendar',SITTING_CALENDAR_VERSION,id,budget,{lastGood:true}),
             account:live=>{
               if(budget.bytes+live.bytes>this.limits.periodBytes)throw new HttpError(502,'vote_period_budget','The selected period exceeds the bounded source budget.');
@@ -250,13 +250,14 @@ export class MemberVotes extends VoteSourceReader {
     const sittingId=node.activity_id,date=node.activity_date;
     const failure=new AbortController(),signal=AbortSignal.any([requestSignal(),failure.signal].filter(Boolean));
     const track=(key,work)=>work.then(value=>(observed[key]=value));
+    const onPartial=key=>partial=>{observed[key]=partial;};
     // A local failure ends this collection, so sibling reads must lose their
     // ownership too, before sharedRequest disposes the collection deadline.
     const [all,named,results,agenda]=await runWithRequestSignal(signal,()=>Promise.all([
-      track('all',this.pages('/meetings/'+sittingId+'/decisions',{'filter-output':'voters'},'decisions',budget,{heldSitting:date})),
-      track('named',this.pages('/meetings/'+sittingId+'/decisions',{'vote-method':'ROLL_CALL_EV'},'decisions',budget,{heldSitting:date})),
-      track('results',this.pages('/meetings/'+sittingId+'/vote-results',{},'results',budget,{heldSitting:date})),
-      track('agenda',this.pages('/meetings/'+sittingId+'/foreseen-activities',{},'agenda',budget,{heldSitting:date}))
+      track('all',this.pages('/meetings/'+sittingId+'/decisions',{'filter-output':'voters'},'decisions',budget,{heldSitting:date,onPartial:onPartial('all')})),
+      track('named',this.pages('/meetings/'+sittingId+'/decisions',{'vote-method':'ROLL_CALL_EV'},'decisions',budget,{heldSitting:date,onPartial:onPartial('named')})),
+      track('results',this.pages('/meetings/'+sittingId+'/vote-results',{},'results',budget,{heldSitting:date,onPartial:onPartial('results')})),
+      track('agenda',this.pages('/meetings/'+sittingId+'/foreseen-activities',{},'agenda',budget,{heldSitting:date,onPartial:onPartial('agenda')}))
     ]).catch(error=>{failure.abort(error);throw error;}));
     const day=this.assembleSitting(node,{all,named,results,agenda});
     const chairing=day.decisions.length?await this.readChairs(this.request,sittingId,{clock:this.clock,maxBytes:Math.max(0,this.limits.periodBytes-budget.bytes)}):null;

@@ -407,5 +407,26 @@ test('member-votes HTTP contract retains actual positions, bounded snapshot pagi
     memberVotes.query=busyAfterChangedResults.query.bind(busyAfterChangedResults);
     const rejectedFallback=await fetch(week);
     assert.equal(rejectedFallback.status,503,'changed results observed before sibling upstream_busy prevent stale fallback');
+
+    // Changed page 1 followed by page 2 upstream_busy on the same stream must also prevent stale fallback.
+    for(const target of ['results','decisions']){
+      const paged=new MemberVotes({clock,snapshots,limits:{cacheMs:0,pageSize:1,decisionPageSize:1},readChairs:async()=>null,request:async(endpoint,params)=>{
+        const record=structuredClone(await fixture.service.request(endpoint,{...params,limit:50,offset:0}));
+        if(target==='results'&&endpoint.endsWith('/vote-results')){
+          if(params.offset>0)throw busy;
+          record.payload.data=[{...record.payload.data[0],consists_of:[]}];
+          return record;
+        }
+        if(target==='decisions'&&endpoint.endsWith('/decisions')&&params['vote-method']){
+          if(params.offset>0)throw busy;
+          record.payload.data=[{...record.payload.data[0],number_of_votes_favor:999}];
+          return record;
+        }
+        return record;
+      }});
+      memberVotes.query=paged.query.bind(paged);
+      const res=await fetch(week);
+      assert.equal(res.status,503,'changed page 1 before page 2 upstream_busy prevents stale fallback: '+target);
+    }
   });
 });

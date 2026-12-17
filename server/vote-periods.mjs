@@ -25,15 +25,15 @@ export function matchesRetainedCalendar(saved,year,live){
 }
 
 export async function calendarYearWithFallback(year,load,{readLastGood,account}){
-  let live,error;
+  let live,partial,error;
   let failed=false;
-  try{live=await load();account?.(live);error=live.coverage.error;}
+  try{live=await load(rows=>{partial=rows;});account?.(live);error=live.coverage.error;}
   catch(failure){error=failure;failed=true;}
   requestSignal()?.throwIfAborted();
   if(retryableSnapshotRefresh(error)){
     try{
       const saved=readLastGood();
-      if(matchesRetainedCalendar(saved,year,live))return {...saved,retained:true,coverage:staleCalendarCoverage(saved.coverage,error)};
+      if(matchesRetainedCalendar(saved,year,live||partial))return {...saved,retained:true,coverage:staleCalendarCoverage(saved.coverage,error)};
     }catch(budgetError){
       if(failed||!(budgetError instanceof SnapshotDecodeBudgetError))throw budgetError;
     }
@@ -49,7 +49,7 @@ export class VotePeriods {
     if(!snapshots)return this.reader.catalogue();
     const nodes=[],years=[];
     for(const year of calendarYears(brusselsDay(this.clock()))){
-      const {nodes:rows,coverage}=await calendarYearWithFallback(year,()=>this.reader.year(year),{readLastGood:()=>{
+      const {nodes:rows,coverage}=await calendarYearWithFallback(year,onPartial=>this.reader.year(year,{onPartial}),{readLastGood:()=>{
         snapshots.enqueue('calendar',SITTING_CALENDAR_VERSION,String(year));
         return snapshots.read('calendar',SITTING_CALENDAR_VERSION,String(year),{lastGood:true});
       }});

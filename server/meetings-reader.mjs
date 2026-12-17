@@ -15,8 +15,15 @@ export const missingSitting=catalogue=>{if(catalogue.complete===false)throw new 
 // One metadata observation per year. Exact meeting details and their participants
 // remain separate ODP records; this reader never replaces those payloads.
 export class MeetingsReader extends VoteSourceReader {
-  constructor({request=odp,clock=Date.now,limits={},snapshots=request===odp?sittingSnapshots:null}={}){super();this.snapshots=snapshots;this.request=request;this.clock=clock;this.limits={...LIMITS,...limits};this.saved=new Map();this.pending=new Map();this.cacheBytes=0;}
-  year(year) {
+  constructor({request=odp,clock=Date.now,limits={},snapshots=request===odp?sittingSnapshots:null}={}){super();this.snapshots=snapshots;this.request=request;this.clock=clock;this.limits={...LIMITS,...limits};this.saved=new Map();this.pending=new Map();this.partials=new WeakMap();this.cacheBytes=0;}
+  #yearResult(year,result,bytes){
+    const coverage={year,...result.coverage};
+    if(result.nodes.some(n=>isPlenarySitting(n)&&(!identifiedPlenarySitting(n)||Number(n.activity_date.slice(0,4))!==year))){coverage.state='partial';coverage.stopReason='identity';coverage.error={code:'vote_sitting_identity',message:'Some sitting identifiers or dates are inconsistent.'};}
+    const disputed=new Set(result.conflicts.map(n=>n.id?.replace(/^https?:\/\/data\.europarl\.europa\.eu\//,'')));
+    const nodes=currentTermSittings(result.nodes.filter(n=>!disputed.has(n.id?.replace(/^https?:\/\/data\.europarl\.europa\.eu\//,''))),brusselsDay(this.clock()),{heldOnly:false}).filter(n=>Number(n.activity_date.slice(0,4))===year);
+    return {nodes,coverage,bytes};
+  }
+  year(year,{onPartial=null}={}) {
     requestSignal()?.throwIfAborted();
     if(!Number.isInteger(year)||year<Number(CURRENT_TERM_START.slice(0,4))||year>Number(brusselsDay(this.clock()).slice(0,4)))throw new HttpError(400,'invalid_year','Choose a current-term year.');
     const retained=this.snapshots?.read('calendar',SITTING_CALENDAR_VERSION,String(year));
@@ -24,19 +31,19 @@ export class MeetingsReader extends VoteSourceReader {
     const old=this.saved.get(year);
     if(old&&this.clock()-old.at<this.limits.cacheMs)return waitForRequest(Promise.resolve(old.value));
     if(old){this.saved.delete(year);this.cacheBytes-=old.size;}
-    if(this.pending.has(year))return waitForRequest(this.pending.get(year));
-    const job=sharedRequest(async()=>{
-      const budget={bytes:0},result=await this.pages('/meetings',{year},'catalogue',budget);
-      requestSignal()?.throwIfAborted();
-      const coverage={year,...result.coverage};
-      if(result.nodes.some(n=>isPlenarySitting(n)&&(!identifiedPlenarySitting(n)||Number(n.activity_date.slice(0,4))!==year))){coverage.state='partial';coverage.stopReason='identity';coverage.error={code:'vote_sitting_identity',message:'Some sitting identifiers or dates are inconsistent.'};}
-      const disputed=new Set(result.conflicts.map(n=>n.id?.replace(/^https?:\/\/data\.europarl\.europa\.eu\//,'')));
-      const nodes=currentTermSittings(result.nodes.filter(n=>!disputed.has(n.id?.replace(/^https?:\/\/data\.europarl\.europa\.eu\//,''))),brusselsDay(this.clock()),{heldOnly:false}).filter(n=>Number(n.activity_date.slice(0,4))===year);
-      const value={nodes,coverage,bytes:budget.bytes},size=Buffer.byteLength(JSON.stringify(value));
-      if(coverage.state==='complete'&&coverage.sources.every(s=>!s.stale&&!s.refreshInProgress&&!s.refreshError)&&size<=this.limits.cacheBytes){this.saved.set(year,{at:this.clock(),value,size});this.cacheBytes+=size;while(this.saved.size>this.limits.cacheEntries||this.cacheBytes>this.limits.cacheBytes){const key=this.saved.keys().next().value;this.cacheBytes-=this.saved.get(key).size;this.saved.delete(key);}}
-      return value;
-    },this.limits.timeoutMs).finally(()=>{if(this.pending.get(year)===job)this.pending.delete(year);});
-    this.pending.set(year,job);return waitForRequest(job);
+    let job=this.pending.get(year);
+    if(!job){
+      let partial=null;
+      job=sharedRequest(async()=>{
+        const budget={bytes:0},result=await this.pages('/meetings',{year},'catalogue',budget,{onPartial:rows=>{partial=this.#yearResult(year,rows,budget.bytes);}});
+        requestSignal()?.throwIfAborted();
+        const value=this.#yearResult(year,result,budget.bytes),{coverage}=value,size=Buffer.byteLength(JSON.stringify(value));
+        if(coverage.state==='complete'&&coverage.sources.every(s=>!s.stale&&!s.refreshInProgress&&!s.refreshError)&&size<=this.limits.cacheBytes){this.saved.set(year,{at:this.clock(),value,size});this.cacheBytes+=size;while(this.saved.size>this.limits.cacheEntries||this.cacheBytes>this.limits.cacheBytes){const key=this.saved.keys().next().value;this.cacheBytes-=this.saved.get(key).size;this.saved.delete(key);}}
+        return value;
+      },this.limits.timeoutMs).catch(error=>{if(partial)this.partials.set(job,partial);throw error;}).finally(()=>{if(this.pending.get(year)===job)this.pending.delete(year);});
+      this.pending.set(year,job);
+    }
+    return waitForRequest(job).catch(error=>{if(onPartial&&this.partials.has(job))onPartial(this.partials.get(job));throw error;});
   }
   async catalogue() {
     const today=brusselsDay(this.clock()),years=[],nodes=[];
