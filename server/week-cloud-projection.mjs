@@ -79,15 +79,16 @@ export function readWeekCloud(store,{week,language,dates,generation,demographicR
   const row=store.db.prepare('SELECT body FROM week_clouds WHERE week=? AND language=?').get(week,language);
   if(!row?.body)return null;
   const result=JSON.parse(zstdDecompressSync(row.body));
-  // Coverage may change without a text revision (failed checks, recovery or a
-  // newer language frontier). Refresh it in this same read snapshot.
-  const current=store.speechPageSnapshot({dates,from:dates[0],to:dates.at(-1),language,limit:1});
-  if(!current||current.missingRetainedLanguage)return null;
+  // A stored body is proof that no listed speech lacked this language: the
+  // revision and inputs matched above cover everything that check reads.
+  // Coverage may still change without a text revision (failed checks, recovery
+  // or a newer language frontier). Refresh it in this same read snapshot.
+  const {availability}=store.speechCoverage({from:dates[0],to:dates.at(-1),language});
   // Role evidence carries the corpus-wide speech revision, which every speech
   // write advances. Week revisions fence the evidence itself; stamp the current
   // value as a fresh read would (roles from retained metadata carry historyComplete).
   const evidenceRevision=store.get('speechReadRevision');
   const stamp=source=>{if(!source||!('historyComplete' in source))return source;const {evidenceRevision:_stored,...rest}=source;return Number.isSafeInteger(evidenceRevision)?{...rest,evidenceRevision}:rest;};
   const speeches=result.speeches?.map(speech=>Array.isArray(speech.people)?{...speech,people:speech.people.map(person=>({...person,roleSource:stamp(person.roleSource)}))}:speech);
-  return {...result,speeches,availability:current.coverage.availability.text};
+  return {...result,speeches,availability:availability.text};
 }

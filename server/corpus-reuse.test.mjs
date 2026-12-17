@@ -52,6 +52,24 @@ test('retained batches preserve exact language and provenance without XML decomp
   assert.deepEqual(store.db.prepare('SELECT checked_at,sha256 FROM texts').all(),before);
 });
 
+test('batched speech reads equal single reads in request order, with damaged and absent rows kept apart',t=>{
+  const {store,add}=fixture(t,{realReaders:false}),de=xml.replace('de-t-en-mtec','de');
+  const ids=Array.from({length:6},(_,n)=>add(activity(n+1,{fragments:n===1?{de}:n===2?{en:xml,de}:{en:xml}}),{text:n!==3}));
+  store.db.prepare("UPDATE speech_metadata SET body=? WHERE source_id=?").run(Buffer.from('damaged'),ids[4]);
+  // Another speech's metadata under this ID decodes, but fails its identity check.
+  store.db.prepare('UPDATE speech_metadata SET body=(SELECT body FROM speech_metadata WHERE source_id=?) WHERE source_id=?').run(ids[0],ids[5]);
+  const unknown='MTG-PL-2026-10-07-OTH-99',sourceIds=[ids[5],ids[2],unknown,ids[0],ids[4],ids[2],ids[3],ids[1]];
+  for(const selection of [{language:'en'},{language:'de'},{},{metadataOnly:true,language:'en'}]) {
+    const {records,truncated}=store.speechData({sourceIds,...selection});
+    assert.equal(truncated,false);
+    assert.deepEqual(records,[...new Set(sourceIds)].flatMap(id=>store.speechData({sourceIds:[id],...selection}).records));
+  }
+  const {records}=store.speechData({sourceIds,language:'en'}),byId=new Map(records.map(record=>[record.id,record]));
+  assert.deepEqual(records.filter(record=>record.metadataUnavailable).map(record=>record.id),[ids[5],ids[4]]);
+  assert.equal(byId.get(unknown).metadata,null);assert.equal(byId.get(ids[3]).text,null);
+  assert.deepEqual(byId.get(ids[2]).availableLanguages,['de','en']);assert.equal(byId.get(ids[1]).text,null);
+});
+
 test('speech availability ignores the member filter and separates metadata from retained language text',t=>{
   const {store,add}=fixture(t,{realReaders:false});
   add(activity(1,{date:'2026-10-07',member:'42'}));

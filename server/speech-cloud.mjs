@@ -105,7 +105,7 @@ export function* analyzeSpeechCloudSteps(records,language) {
 
 // Selected-view retrieval only: normal ODP cache/queue, no index or worker writes.
 export class SpeechCloudInsights {
-  constructor(store,{request=odp,legislation,clock=Date.now,loadMetadata=async()=>new Map(),readCorpusPage=request===odp?retainedSpeechPage:null,walkMs=CLOUD_WALK_MS,readWeekCloud=request===odp?retainedWeekCloud:null,textResolver=null,deferAnalysis=false}={}) {Object.assign(this,{store,request,legislation,clock,loadMetadata,readCorpusPage,walkMs,readWeekCloud,textResolver,deferAnalysis});this.states=new Map();}
+  constructor(store,{request=odp,legislation,clock=Date.now,loadMetadata=async()=>new Map(),readCorpusPage=request===odp?retainedSpeechPage:null,walkMs=CLOUD_WALK_MS,readWeekCloud=request===odp?retainedWeekCloud:null,deferAnalysis=false}={}) {Object.assign(this,{store,request,legislation,clock,loadMetadata,readCorpusPage,walkMs,readWeekCloud,deferAnalysis});this.states=new Map();}
   async scope(query) {
     if(query.member) {
       if(!this.store.db.prepare('SELECT id FROM members WHERE id=?').get(query.member))throw new HttpError(404,'member_not_found','This MEP is not in the current roster.');
@@ -288,7 +288,6 @@ export class SpeechCloudInsights {
             return {id,name:known?.name||[known?.firstName,known?.lastName].filter(Boolean).join(' ')||(meaningfulSpeakerName(header?.name)?header.name:null),currentMep:members.has(id),role:header?.role||null,roleLanguage:header?.roleLanguage||null,roleLabels:header?.roleLabels||{},roleSource:header?.roleSource||{speechId:record.id,date:saved.summary.date,url:saved.sourceUrl,fetchedAt:saved.fetchedAt}};
           })});
       }
-      if(this.textResolver)for(const record of state.records.values())if(!Object.getOwnPropertyDescriptor(record,'text')?.get)Object.defineProperty(record,'text',{enumerable:false,configurable:true,get:()=>this.textResolver(record.id),set:()=>{}});
       state.page++;read++;state.dirty=true;
       if(result.truncated){state.sourceIssues.add('text-byte-limit');state.cursor=null;}
       if(state.cursor)state.cursor=result.nextOffset===null?null:{date:0,offset:result.nextOffset};
