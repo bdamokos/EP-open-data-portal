@@ -7,6 +7,7 @@ import { HttpError } from './http-utils.mjs';
 import {languagePreference} from './language-order.mjs';
 import {copyProjectedGenerationRows} from './generation-copy.mjs';
 import {execSourceSchema,sourceStorage} from './source-storage.mjs';
+import {speechRecheckCadence} from './speech-recheck.mjs';
 
 export const OUTSIDE_COVERAGE_VERSION=3;
 // First sitting days of the terms Outside voices covers. The dated roster omits
@@ -22,6 +23,20 @@ export function rebuildFirstDayRoster(store,generation,date) {
   return true;
 }
 const parse = value => JSON.parse(value);
+// Parliament can publish a speech whose header names nobody. One exact reading
+// settles that, so the gap waits for the next check instead of retrying daily.
+export const OUTSIDE_HEADER_UNNAMED='outside_header_unnamed';
+const DAY=86_400_000;
+export function nextHeaderCheck(date,now) {
+  if(now-Date.parse(date)<=7*DAY)return now+DAY;
+  return now+(speechRecheckCadence(date,brusselsDay(now))?.metadata||7*DAY);
+}
+export const unnamedOutside=(store,generation,speech)=>store.db.prepare("SELECT person FROM outside_contributions WHERE generation=? AND speech=? AND json_extract(body,'$.header.name') IS NULL").all(generation,speech).map(row=>row.person);
+export const outsideGapHeld=(store,gap)=>Date.parse(gap?.nextCheck)>store.clock();
+const headerHeld=(store,generation,speech)=>outsideGapHeld(store,store.source(generation,'outside:gap:outside:english:'+speech)?.work);
+export function enqueueEnglishHeader(store,generation,speech) {
+  if(!headerHeld(store,generation,speech))store.enqueue(generation,'outside:english:'+speech,'outside-detail',{id:speech,language:'en'},102);
+}
 const boundedIntervals = rows => rows.length>500?[{reason:'source-gap'}]:rows.map(({body,sourceId})=>{
   const gap=availabilityGap(body,sourceId);
   return gap.start&&gap.end&&gap.start>gap.end?{...gap,start:null,end:null}:gap;
@@ -81,7 +96,7 @@ export function recordOutside(store, generation, speech) {
   const put = store.db.prepare('INSERT OR REPLACE INTO outside_contributions VALUES (?,?,?,?,?)');
   const candidates = speech.participants.filter(id => !members.has(id));
   for (const personId of candidates) put.run(generation,speech.id,personId,speech.date,JSON.stringify({...speech,personId,header:speech.headers.find(header => header.personId === personId) || null,rosterSource:{date:speech.date,sources:roster.work.sources}}));
-  if (candidates.some(id=>!speech.headers.find(header=>header.personId===id)?.name)) store.enqueue(generation,'outside:detail:' + speech.id,'outside-detail',{id:speech.id},102);
+  if (candidates.some(id=>!speech.headers.find(header=>header.personId===id)?.name) && !headerHeld(store,generation,speech.id)) store.enqueue(generation,'outside:detail:' + speech.id,'outside-detail',{id:speech.id},102);
   if (candidates.length && needsAgendaUpgrade(speech)) enqueueAgendaUpgrade(store,generation,speech.id);
   if (candidates.length) for (const id of speech.parentIds) if (!store.source(generation,'outside:agenda:' + id)) store.enqueue(generation,'outside:agenda:' + id,'outside-agenda',{id},101);
   return true;

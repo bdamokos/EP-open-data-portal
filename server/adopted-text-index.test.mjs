@@ -6,7 +6,7 @@ import path from 'node:path';
 import {ActivityStore} from './activity-index-store.mjs';
 import {ActivityWorker} from './activity-index-worker.mjs';
 import {projectDocument} from './activity-index-model.mjs';
-import {adoptedTextDiscoveryDue,scheduleAdoptedTexts,validateAdoptedText,adoptedTextRecord,adoptedTextRepairDue,scheduleAdoptedTextRepairs} from './adopted-text-index.mjs';
+import {adoptedTextDiscoveryDue,scheduleAdoptedTexts,validateAdoptedText,adoptedTextRecord,adoptedTextAnnex,adoptedTextRepairDue,scheduleAdoptedTextRepairs} from './adopted-text-index.mjs';
 import {recordTaskGap,scheduleMutable,scheduleGapRecovery,gapRecoveryDue} from './refresh-policy.mjs';
 import {motionAmendmentsPage,motionAmendmentsQuery} from './motion-amendments.mjs';
 
@@ -70,6 +70,59 @@ test('detail ingestion retains exact adoption links for the existing indexed mot
   const unknown=adopted();delete unknown.adopts;assert.equal(Object.hasOwn(projectDocument(unknown),'adopts'),false);
   for(const change of [{identifier:'TA-9-2023-0001'},{id:'https://example.org/'+id},{work_type:'def/ep-document-types/REPORT_PLENARY'},{parliamentary_term:'org/ep-9'}])assert.throws(()=>validateAdoptedText(endpoint,adopted(change)),/Invalid/);
   assert.throws(()=>adoptedTextRecord(endpoint,[adopted(),adopted({adopts:[]})]),/conflicting/);
+});
+
+// Public fields of the API's budget annexes; their files are omitted.
+const annexId='TA-10-2024-10-23-ANN01',annexEndpoint='/adopted-texts/'+annexId;
+const annex=(extra={})=>({id:'eli/dl/doc/'+annexId,type:'Work',parliamentary_term:'org/ep-10',document_date:'2024-10-23',number:'01',work_type:'def/ep-document-types/AMENDMENT_BUDGET_EU_DRAFT',
+  creator:['org/EU_PARLIAMENT'],identifier:annexId,title_dcterms:{en:'Amendments to the draft general budget of the European Union for the financial year 2025'},identifierYear:'2024',numbering:1,...extra});
+
+test('a budget annex listed by the adopted-text feed is skipped and its saved gap closes',async t=>{
+  const {store,worker,cycle}=setup(t),{generation}=cycle;
+  const gap=()=>store.db.prepare('SELECT * FROM refresh_gaps WHERE generation=? AND key=?').get(generation,annexEndpoint);
+  const row=()=>store.db.prepare('SELECT * FROM tasks WHERE generation=? AND key=?').get(generation,annexEndpoint);
+  let detail=annex();
+  worker.fetchRecord=async ep=>ep==='/adopted-texts/feed'
+    ?{fetchedAt:stamp,xml:'<feed><entry><id>https://data.europarl.europa.eu/eli/dl/doc/'+annexId+'</id><updated>2026-10-27T12:00:00Z</updated></entry></feed>'}
+    :{fetchedAt:stamp,payload:{data:[detail]}};
+  const feed=key=>{const task={generation,key,kind:'feed',body:{endpoint:'/adopted-texts',start:'2026-10-01'}};store.enqueue(generation,key,'feed',task.body,105);return worker.task(task);};
+  await feed('feed:first');
+  for(const type of ['AMENDMENT_BUDGET_EU_DRAFT','BUDGET_EP_DRAFT']) {
+    detail=annex({work_type:'def/ep-document-types/'+type});
+    // The gap an older worker left behind, due for another attempt.
+    store.db.prepare('INSERT OR REPLACE INTO refresh_gaps VALUES (?,?,?,?,?,?,?,?,?,?)').run(generation,annexEndpoint,'document',JSON.stringify({endpoint:annexEndpoint,feedDiscovery:true}),85,'Invalid exact adopted-text identity or type.',45,stamp,at-1,null);
+    store.db.prepare('DELETE FROM tasks WHERE generation=? AND key=?').run(generation,annexEndpoint);
+    assert.equal(scheduleGapRecovery(worker,generation),1);
+    await worker.task({...row(),body:JSON.parse(row().body)});
+    assert.equal(gap(),undefined,type);assert.equal(row().done,1);
+    assert.equal(store.source(generation,annexEndpoint),undefined,'an annex is not stored as an adopted text');
+  }
+});
+
+test('only an exact annex record is skipped; conflicting or malformed records still fail',async t=>{
+  const {store,worker,cycle}=setup(t);
+  assert.equal(adoptedTextAnnex(annexEndpoint,[annex()]),true);
+  const rejected=[
+    [annexEndpoint,[annex({identifier:'TA-10-2025-10-22-ANN01'})]],
+    [annexEndpoint,[annex({id:'eli/dl/doc/TA-10-2025-10-22-ANN01'})]],
+    [annexEndpoint,[annex({id:'https://example.org/'+annexId})]],
+    [annexEndpoint,[annex({parliamentary_term:'org/ep-9'})]],
+    [annexEndpoint,[annex({parliamentary_term:undefined})]],
+    [annexEndpoint,[annex({work_type:undefined})]],
+    [annexEndpoint,[annex({work_type:'https://example.org/AMENDMENT_BUDGET_EU_DRAFT'})]],
+    [annexEndpoint,[annex({work_type:'def/ep-document-types/TEXT_ADOPTED'})]],
+    [annexEndpoint,[annex(),annex()]],
+    [annexEndpoint,[]],
+    // A numbered adopted text never becomes skippable by declaring another type.
+    [endpoint,[adopted({work_type:'def/ep-document-types/AMENDMENT_BUDGET_EU_DRAFT'})]],
+  ];
+  for(const [key,data] of rejected) {
+    assert.equal(adoptedTextAnnex(key,data),false);
+    worker.fetchRecord=async()=>({fetchedAt:stamp,payload:{data}});
+    store.enqueue(cycle.generation,key,'document',{endpoint:key},85,true);
+    await assert.rejects(worker.task({generation:cycle.generation,key,kind:'document',body:{endpoint:key}}),/Invalid/);
+    assert.notEqual(store.db.prepare('SELECT done FROM tasks WHERE generation=? AND key=?').get(cycle.generation,key).done,1);
+  }
 });
 
 test('adopted-text update feeds retain their custom interval and refresh final-language metadata',async t=>{
