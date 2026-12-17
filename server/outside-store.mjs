@@ -6,7 +6,7 @@ import {speechAgendaMembership} from './speech-agenda.mjs';
 import { HttpError } from './http-utils.mjs';
 import {languagePreference} from './language-order.mjs';
 import {copyProjectedGenerationRows} from './generation-copy.mjs';
-import {execSourceSchema,sourceStorage} from './source-storage.mjs';
+import {execSourceSchema,sourcesInKeyOrder,sourceStorage} from './source-storage.mjs';
 import {speechRecheckCadence} from './speech-recheck.mjs';
 
 export const OUTSIDE_COVERAGE_VERSION=3;
@@ -118,14 +118,28 @@ function rowsFor(store, generation, {term='all',person=null}={}) {
   const rows = store.db.prepare("SELECT body FROM "+table+" WHERE generation=?" + (person?' AND person=?':'') + (term!=='all'?' AND '+termColumn+'=?':'') + ' ORDER BY date DESC,speech LIMIT 50001').all(generation,...(person?[person]:[]),...(term!=='all'?[Number(term)]:[]));
   return {rows:rows.slice(0,50000).map(row => classified(parse(row.body))),truncated:rows.length>50000};
 }
+// One statement seeks every key through the (generation,key) primary key.
+// Absent keys stay absent, so callers keep gaps distinct from empty records.
+function sourceWorks(store,generation,prefix,ids) {
+  const keys=[...new Set(ids)].map(id=>prefix+id),works=new Map();
+  if(!keys.length)return works;
+  const rows=store.db.prepare(`SELECT wanted.value AS key,saved.body AS body FROM json_each(?) wanted
+    CROSS JOIN ${sourcesInKeyOrder(store.db,'saved')} WHERE saved.generation=? AND saved.key=wanted.value`);
+  for(const row of rows.iterate(JSON.stringify(keys),generation))works.set(row.key.slice(prefix.length),parse(row.body));
+  return works;
+}
 function agendasFor(store, generation, ids) {
+  const agendas=sourceWorks(store,generation,'outside:agenda:',ids);
+  const procedures=sourceWorks(store,generation,'outside:procedure:',[...agendas.values()].flatMap(work=>work.procedureIds));
   return new Map([...ids].map(id => {
-    const saved = store.source(generation,'outside:agenda:' + id);
-    if (!saved) return [id,null];
-    const work = saved.work;
-    return [id,{...work,procedures:work.procedureIds.map(id => {
-      const p = store.source(generation,'outside:procedure:' + id);
-      return {id,type:p?.work.type || null,source:p?.work.source || null};
+    const key = String(id);
+    if (!agendas.has(key)) return [id,null];
+    const work = agendas.get(key);
+    return [id,{...work,procedures:work.procedureIds.map(pid => {
+      const pkey = String(pid);
+      if (!procedures.has(pkey)) return {id:pid,type:null,source:null};
+      const procedure = procedures.get(pkey);
+      return {id:pid,type:procedure.type || null,source:procedure.source || null};
     })}];
   }));
 }
