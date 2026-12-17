@@ -1,7 +1,18 @@
 import {brusselsDay} from './analysis-period.mjs';
 
 export const SOURCE_AVAILABILITY_VERSION=6;
-export const validDay=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&Number.isFinite(Date.parse(value+'T12:00Z'))&&new Date(value+'T12:00Z').toISOString().slice(0,10)===value;
+const daysInMonth=[31,28,31,30,31,30,31,31,30,31,30,31];
+export function validDay(value) {
+  if(typeof value!=='string'||value.length!==10||!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;
+  const month=Number(value.slice(5,7));
+  const day=Number(value.slice(8,10));
+  if(month<1||month>12||day<1)return false;
+  if(month===2&&day===29) {
+    const year=Number(value.slice(0,4));
+    return year%4===0&&(year%100!==0||year%400===0);
+  }
+  return day<=daysInMonth[month-1];
+}
 export function sourceTime(value) {
   const time=typeof value==='number'?value:typeof value==='string'&&/^\d+$/.test(value)?Number(value):Date.parse(value);
   return Number.isFinite(time)?new Date(time).toISOString():null;
