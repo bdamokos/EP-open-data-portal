@@ -1,7 +1,7 @@
 import {SPEECH_CLOUD_VERSION} from './speech-cloud-version.mjs';
 import {createHash} from 'node:crypto';
 import {zstdDecompressSync} from 'node:zlib';
-export const WEEK_CLOUD_VERSION=3;
+export const WEEK_CLOUD_VERSION=4;
 // Storage and trigger layout; WEEK_CLOUD_VERSION covers stored results.
 export const WEEK_CLOUD_SCHEMA=4;
 
@@ -61,20 +61,30 @@ export function prepareWeekClouds(db) {
   for(const [event,ref] of [['INSERT','NEW'],['DELETE','OLD'],['UPDATE','OLD'],['UPDATE','NEW']])db.exec(`CREATE TRIGGER IF NOT EXISTS week_cloud_${event}_${ref} AFTER ${event} ON speech_catalog WHEN ${ref}.date IS NOT NULL BEGIN
     INSERT INTO week_cloud_revisions VALUES (${weekSql(ref)},1) ON CONFLICT(week) DO UPDATE SET revision=revision+1; END;`);
 }
-// Roster replacement does not necessarily advance generation/demographics.
-// Hash the bounded directory, including group/name fields, by exact member ID.
 export function weekCloudMemberDigest(db,prefix='') {
+  return weekCloudRosterDigest(db.prepare(`SELECT id,body FROM ${prefix}members ORDER BY id`).iterate());
+}
+
+// Keep in step with the retained-week path in SpeechCloudInsights.buildCorpus.
+// The row ID supplies currentMep and the effective roster name overrides the
+// transcript header. Role and group capacity evidence comes from retained
+// speeches. Stored weeks have no country filter or topic-supplied people.
+export function weekCloudRosterDigest(rows) {
   const digest=createHash('sha256');
-  for(const row of db.prepare(`SELECT id,body FROM ${prefix}members ORDER BY id`).iterate())digest.update(JSON.stringify(row));
+  for(const {id,body} of rows) {
+    const member=JSON.parse(body);
+    const name=member?.name||[member?.firstName,member?.lastName].filter(Boolean).join(' ');
+    digest.update(JSON.stringify([id,name]));
+  }
   return digest.digest('hex');
 }
 export const weekCloudInputs=(store,members)=>JSON.stringify([WEEK_CLOUD_VERSION,SPEECH_CLOUD_VERSION,store.db.prepare('SELECT revision FROM week_cloud_inputs WHERE id=1').get().revision,store.get('resourceIndexes'),store.get('speechLanguages'),members]);
-export function readWeekCloud(store,{week,language,dates,generation,demographicRevision,members}) {
+export function readWeekCloud(store,{week,language,dates,members}) {
   if(store.get('weekCloudSchema')!==WEEK_CLOUD_SCHEMA||typeof members!=='string')return null;
   if(store.db.prepare('SELECT 1 FROM speech_catalog_dirty LIMIT 1').get())return null;
   // Check readiness on the covering index; a stale row's body is never read.
   const ready=store.db.prepare(`SELECT p.dates FROM week_clouds p INDEXED BY week_cloud_ready JOIN week_cloud_revisions r USING(week)
-    WHERE p.week=? AND p.language=? AND p.revision=r.revision AND p.version=? AND p.generation IS ? AND p.demographics=? AND p.inputs=?`).get(week,language,WEEK_CLOUD_VERSION,generation,demographicRevision,weekCloudInputs(store,members));
+    WHERE p.week=? AND p.language=? AND p.revision=r.revision AND p.version=? AND p.inputs=?`).get(week,language,WEEK_CLOUD_VERSION,weekCloudInputs(store,members));
   if(!ready||ready.dates!==JSON.stringify(dates))return null;
   const row=store.db.prepare('SELECT body FROM week_clouds WHERE week=? AND language=?').get(week,language);
   if(!row?.body)return null;
