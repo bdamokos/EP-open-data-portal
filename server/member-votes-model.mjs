@@ -17,15 +17,25 @@ function referenceText(value) {
 }
 
 export function voterGroups(raw,prefix) {
+  return groupVoters(raw,prefix,false);
+}
+function groupVoters(raw,prefix,compact) {
   const groups={},supplied={},byPerson=new Map();let malformedReferences=0;
   for(const [position,suffix] of Object.entries(positions)) {
     const field=prefix+suffix,values=prefix==='had_voter_'?namedVoters(raw,position):raw[field];supplied[position]=Array.isArray(values);
     if(values!==undefined&&!Array.isArray(values))malformedReferences++;
-    const ids=unique((Array.isArray(values)?values:[]).flatMap(value=>{
-      const id=personId(value);if(!id){malformedReferences++;return [];}return [id];
-    }));
-    groups[position]=ids;
-    for(const id of ids){const old=byPerson.get(id)||[];old.push(position);byPerson.set(id,old);}
+    const ids=new Set();
+    if(Array.isArray(values))values.forEach(value=>{
+      const id=personId(value);
+      if(id)ids.add(id);else malformedReferences++;
+    });
+    groups[position]=[...ids];
+    for(const id of ids){
+      // A member's actual position only needs a single value or a conflict
+      // (null). Intention and full breakdowns retain all supplied positions.
+      if(compact)byPerson.set(id,byPerson.has(id)?null:position);
+      else {const old=byPerson.get(id)||[];old.push(position);byPerson.set(id,old);}
+    }
   }
   return {groups,supplied,byPerson,malformedReferences};
 }
@@ -55,29 +65,84 @@ function linksFor(derived,snapshot) {
   return links;
 }
 
-export function projectMemberDecision(raw,snapshot,memberId,language='en',derived=deriveVoteEvidence(snapshot)) {
-  const uri=eventUri(raw),id=raw.activity_id||identifier(uri||''),method=tail(raw.decision_method),outcome=tail(raw.decision_outcome);
-  const actual=voterGroups(raw,'had_voter_'),intended=voterGroups(raw,'had_voter_intended_');
+// Only MemberVotes-owned, immutable days opt in. A refresh gets a new
+// object even when the sitting ID is unchanged. Standalone callers can edit
+// their input between projections, so they always derive fresh evidence.
+const heldSittings=new WeakMap();
+export function holdMemberSitting(snapshot) {
+  if(!heldSittings.has(snapshot))heldSittings.set(snapshot,{key:Symbol()});
+}
+
+function evidenceFor(snapshot) {
+  const held=heldSittings.get(snapshot);
+  if(!held)return deriveVoteEvidence(snapshot);
+  return held.derived??=deriveVoteEvidence(snapshot);
+}
+
+// The LRU holds neither snapshots nor evidence graphs. Its weak decision
+// keys let expired periods release their voter maps before eviction. Charge
+// both position indexes, plus fixed overhead even for empty ballots.
+const voterIndexes=new Map(),maxSittings=8,maxEntries=300_000,ballotCost=32;
+let indexedEntries=0;
+function ballotFor(raw,held) {
+  if(!held||held.oversized)return ballotSummary(raw);
+  const index=voterIndexes.get(held.key)||{rows:new WeakMap(),entries:0};
+  const cached=index.rows.get(raw);
+  const ballot=cached??ballotSummary(raw);
+  voterIndexes.delete(held.key);
+  voterIndexes.set(held.key,index);
+  if(cached)return cached;
+  const cost=ballotCost+ballot.actual.size+ballot.intended.size;
+  if(index.entries+cost>maxEntries){
+    held.oversized=true;
+    voterIndexes.delete(held.key);
+    indexedEntries-=index.entries;
+    return ballot;
+  }
+  index.rows.set(raw,ballot);
+  index.entries+=cost;
+  indexedEntries+=cost;
+  while(voterIndexes.size>maxSittings||indexedEntries>maxEntries){
+    const oldest=voterIndexes.keys().next().value;
+    indexedEntries-=voterIndexes.get(oldest).entries;
+    voterIndexes.delete(oldest);
+  }
+  return ballot;
+}
+
+function ballotSummary(raw) {
+  const method=tail(raw.decision_method),outcome=tail(raw.decision_outcome);
+  const actual=groupVoters(raw,'had_voter_',true),intended=voterGroups(raw,'had_voter_intended_');
   const arraysAvailable=Object.values(actual.supplied).every(Boolean);
   const notConducted=['LAPSED','WITHDRAWN','CANCELLED','CANCELED','NOT_HELD'].includes(outcome);
   const type=tail(typeof raw.type==='string'?raw.type:raw['@type']);
   const nonNamedMethod=['VOTE_HAND','VOTE_ELECTRONIC','VOTE_ELECTRONIC_SECRET','VOTE_SECRET','VOTE_SECRET_BALLOT'].includes(method);
   const ballotStatus=notConducted?'not-conducted':type==='Vote'&&(arraysAvailable||nonNamedMethod)?'conducted':'unknown';
   const available=ballotStatus==='conducted'&&method==='VOTE_ELECTRONIC_ROLLCALL'&&arraysAvailable;
-  const conflictingPersonIds=[...actual.byPerson].filter(([,values])=>values.length>1).map(([id])=>id).sort((a,b)=>Number(a)-Number(b));
+  const conflictingPersonIds=[];
+  for(const [id,position] of actual.byPerson)if(position===null)conflictingPersonIds.push(id);
+  conflictingPersonIds.sort((a,b)=>Number(a)-Number(b));
   const conflicts=new Set(conflictingPersonIds);
   const counts=available?Object.fromEntries(Object.entries(actual.groups).map(([position,ids])=>[position,ids.filter(id=>!conflicts.has(id)).length])):null;
   const totals=voteCounts(raw);
   const totalsMatch=!available||Object.values(totals).some(value=>value===null)?null:actual.malformedReferences>0||conflicts.size>0?false:Object.keys(positions).every(position=>counts[position]===totals[position]);
-  const memberPositions=actual.byPerson.get(String(memberId))||[];
+  return {method,outcome,ballotStatus,available,nonNamedMethod,notConducted,counts,totals,totalsMatch,conflictingPersonIds,
+    actual:actual.byPerson,intended:intended.byPerson,malformedReferences:actual.malformedReferences,malformedIntentions:intended.malformedReferences};
+}
+
+export function projectMemberDecision(raw,snapshot,memberId,language='en',derived=evidenceFor(snapshot)) {
+  const ballot=ballotFor(raw,heldSittings.get(snapshot));
+  const uri=eventUri(raw),id=raw.activity_id||identifier(uri||'');
+  const {method,outcome,ballotStatus,available,nonNamedMethod,notConducted,counts,totals,totalsMatch,conflictingPersonIds,malformedReferences}=ballot;
+  const position=ballot.actual.get(String(memberId));
   let actualPosition={status:'unavailable',position:null};
   if(notConducted)actualPosition={status:'not-conducted',position:null};
-  else if(memberPositions.length>1)actualPosition={status:'conflicting',position:null};
-  else if(available&&memberPositions.length===1)actualPosition={status:'recorded',position:memberPositions[0]};
-  else if(available&&actual.malformedReferences===0&&totalsMatch!==false)actualPosition={status:'no-record',position:null};
-  else if(ballotStatus==='conducted'&&nonNamedMethod&&!Object.values(positions).some(suffix=>Object.hasOwn(raw,'had_voter_'+suffix))&&actual.malformedReferences===0)actualPosition={status:'not-individually-recorded',position:null};
-  const intendedPositions=intended.byPerson.get(String(memberId))||[];
-  const intention={status:intended.malformedReferences>0?'unavailable':intendedPositions.length?'reported':'not-reported',positions:intendedPositions};
+  else if(position===null)actualPosition={status:'conflicting',position:null};
+  else if(available&&position)actualPosition={status:'recorded',position};
+  else if(available&&malformedReferences===0&&totalsMatch!==false)actualPosition={status:'no-record',position:null};
+  else if(ballotStatus==='conducted'&&nonNamedMethod&&!Object.values(positions).some(suffix=>Object.hasOwn(raw,'had_voter_'+suffix))&&malformedReferences===0)actualPosition={status:'not-individually-recorded',position:null};
+  const intendedPositions=ballot.intended.get(String(memberId))||[];
+  const intention={status:ballot.malformedIntentions>0?'unavailable':intendedPositions.length?'reported':'not-reported',positions:[...intendedPositions]};
 
   const evidence=derived.decisions.get(uri)||{subjectId:null,resultRelationship:{inverseResultIds:[],forwardResultIds:[],binding:'unlinked'},parts:[],rollCallRequesters:[],evidenceGaps:[{code:'invalid-decision-identity'}],evidencePaths:[]};
   const conflicting=!!raw._conflictingSourceObservations;
@@ -120,7 +185,7 @@ export function projectMemberDecision(raw,snapshot,memberId,language='en',derive
     titles,referenceTexts,...preferred(Object.keys(titles).length?titles:referenceTexts,language),
     scope:conflicting?{kind:'unclassified',basis:'unclassified'}:scope(raw,derived),method:conflicting?null:method,outcome:conflicting?null:outcome,ballotStatus:conflicting?'unknown':ballotStatus,actualPosition:conflicting?{status:'conflicting',position:null}:actualPosition,intention:conflicting?{status:'unavailable',positions:[]}:intention,sourceConflicts:raw._conflictingSourceObservations||null,
     ...evidence,
-    namedVoters:{available:conflicting?false:available,counts:conflicting?null:counts,totalsMatch:conflicting?null:totalsMatch,conflictingPersonIds,malformedReferences:actual.malformedReferences},totals:conflicting?{for:null,against:null,abstaining:null}:totals,
+    namedVoters:{available:conflicting?false:available,counts:conflicting||!counts?null:{...counts},totalsMatch:conflicting?null:totalsMatch,conflictingPersonIds:[...conflictingPersonIds],malformedReferences},totals:conflicting?{for:null,against:null,abstaining:null}:{...totals},
     context:{resultIds:conflicting?[]:resultUris.map(identifier),agendaItemIds:unique(agendaUris.map(identifier)),documentIds:unique(documentIds),procedureIds:unique(procedureIds),amendmentIds:decidedIds.filter(id=>/-AM-\d+(?:-\d+)?$/.test(id)),componentIds:decidedIds.filter(id=>/-SPLIT-\d+-\d+$/.test(id)),partialReferenceIds:conflicting?[]:references(raw.decided_on_a_part_of_a_realization_of,'doc').map(identifier),missingResultIds:conflicting?[]:missingResultIds,missingAgendaItemIds:conflicting?[]:unique(missingAgendaItemIds),relationships},
     historicalGroup:null,sources:{decisions:snapshot.sources?.decisions||[],results:snapshot.sources?.results||[],agenda:snapshot.sources?.agenda||[]}
   };
@@ -128,7 +193,7 @@ export function projectMemberDecision(raw,snapshot,memberId,language='en',derive
 
 
 export function projectMemberSitting(snapshot,memberId,language='en') {
-  const derived=deriveVoteEvidence(snapshot);
+  const derived=evidenceFor(snapshot);
   const omittedWhileChairing=[],resultById=new Map();
   // The first published copy of a result names its minutes.
   if(snapshot.chairing?.status==='observed')for(const raw of list(snapshot.results)) {

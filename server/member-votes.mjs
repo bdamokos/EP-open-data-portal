@@ -7,7 +7,7 @@ import {HttpError} from './http-utils.mjs';
 import {odp,odpLanguage} from './odp.mjs';
 import {CURRENT_TERM_START,brusselsDay} from './analysis-period.mjs';
 import {requestSignal,runWithRequestSignal,sharedRequest,waitForRequest,isLocalRequestFailure} from './request-budget.mjs';
-import {projectMemberSitting,memberVoteAlignment,memberVotePeriodRow,memberVotePeriodSubject,memberVotePageRow,memberVotePageSubject} from './member-votes-model.mjs';
+import {holdMemberSitting,projectMemberSitting,memberVoteAlignment,memberVotePeriodRow,memberVotePeriodSubject,memberVotePageRow,memberVotePageSubject} from './member-votes-model.mjs';
 import {mergeSourceNodes,sourceNodeKey,decisionSourceConflicts} from './vote-evidence.mjs';
 import {collectVoteChairs} from './vote-chairs.mjs';
 import {sittingSnapshots,SITTING_CALENDAR_VERSION,SnapshotDecodeBudgetError} from './sitting-snapshot-store.mjs';
@@ -27,9 +27,49 @@ const monday=value=>dayOffset(value,-((new Date(value+'T12:00:00Z').getUTCDay()+
 const tail=value=>String(value?.id||value||'').split('/').at(-1);
 const relative=value=>String(value?.id||value||'').replace(/^https?:\/\/data\.europarl\.europa\.eu\//,'');
 const refs=value=>(Array.isArray(value)?value:value==null?[]:[value]).map(relative);
-const digest=value=>createHash('sha256').update(JSON.stringify(value,(key,value)=>['fetchedAt','catalogue','stale','refreshInProgress','refreshError'].includes(key)?undefined:value)).digest('hex');
+const digest=json=>createHash('sha256').update(json).digest('hex');
+const volatileFields=new Set(['fetchedAt','catalogue','stale','refreshInProgress','refreshError']);
+const metadataKey=new RegExp('"('+[...volatileFields].join('|')+')":');
+function periodIdentity(value) {
+  // Stream the period envelope and each day's fields in JSON property order.
+  // Large voter arrays serialize once without a per-element replacer. Only
+  // chunks containing freshness keys need a filtered copy for the hash.
+  const hash=createHash('sha256');
+  let bytes=0;
+  function append(json,linked=json) {
+    bytes+=Buffer.byteLength(json);
+    hash.update(linked);
+  }
+  function record(object) {
+    const root=object===value;
+    append('{',root?'{"version":'+VOTE_SNAPSHOT_VERSION:'{');
+    let comma='',linkedComma=root?',':'';
+    for(const [key,field] of Object.entries(object)){
+      if(field===undefined)continue;
+      const name=JSON.stringify(key)+':';
+      if(volatileFields.has(key)){
+        append(comma+name+JSON.stringify(field),'');
+      }else{
+        append(comma+name,linkedComma+name);
+        linkedComma=',';
+        if(root&&key==='days'){
+          append('[');
+          field.forEach((day,index)=>{if(index)append(',');record(day);});
+          append(']');
+        }else{
+          const json=JSON.stringify(field);
+          append(json,metadataKey.test(json)?JSON.stringify(field,(key,item)=>volatileFields.has(key)?undefined:item):json);
+        }
+      }
+      comma=',';
+    }
+    append('}');
+  }
+  record(value);
+  return {id:hash.digest('hex'),bytes};
+}
 // Compare the declared result set, preserving absent versus explicit empty lists.
-const sittingDeclarations=node=>digest(node?.consists_of==null?null:[...new Set(refs(node.consists_of))].sort());
+const sittingDeclarations=node=>digest(JSON.stringify(node?.consists_of==null?null:[...new Set(refs(node.consists_of))].sort()));
 const errorInfo=error=>({code:error?.code||'vote_source_unavailable',message:error?.message||'Parliament source could not be read.'});
 
 export function memberVotesQuery(search,{now=Date.now()}={}) {
@@ -276,9 +316,10 @@ export class MemberVotes extends VoteSourceReader {
     if(this.pending.has(key))return waitForRequest(this.pending.get(key));
     const job=sharedRequest(async()=>{
       const value=await this.collect(query);requestSignal()?.throwIfAborted();
-      const id=digest({version:VOTE_SNAPSHOT_VERSION,...value}),bytes=Buffer.byteLength(JSON.stringify(value));
+      const {id,bytes}=periodIdentity(value);
       if(bytes>this.limits.cacheBytes)throw new HttpError(503,'vote_snapshot_size','The bounded period snapshot is too large to retain. Choose a single sitting.');
       requestSignal()?.throwIfAborted();
+      for(const day of value.days)holdMemberSitting(day);
       if(!this.snapshots.has(id)){this.snapshots.set(id,{at:this.clock(),value,bytes});this.cacheBytes+=bytes;}
       if(value.period.from)this.snapshotInputs.set(id,{sitting:value.period.sittingId,week:value.period.week});
       while(this.snapshotInputs.size>512)this.snapshotInputs.delete(this.snapshotInputs.keys().next().value);

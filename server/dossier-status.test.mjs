@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import https from 'node:https';
 import {DOSSIER_STATUS_VERSION,DossierStatus,dossierStatusQuery,heldVotes,leadCommittees} from './dossier-status.mjs';
-import {sittingSnapshotHints} from './sitting-snapshot-store.mjs';
+import {sittingSnapshotHints,sittingSnapshots} from './sitting-snapshot-store.mjs';
 import {dossierAnswerLines,dossierStatusLines,mergeDossierStatus,projectedPlenaryVote,resolutionStage,votingListAnswerId} from './dossier-status-model.mjs';
 
 const {procedures,votes}=JSON.parse(readFileSync(new URL('./fixtures/reader-first-helpers.json',import.meta.url)));
@@ -243,6 +243,18 @@ test('a consent file is settled by its vote on the draft Council decision; a neg
   const mandate=await status({en:'Decision to enter into interinstitutional negotiations'});
   assert.equal(mandate.slots.mainVote,null);assert.equal(mandate.stage,'unknown');
 });
+test('held tallies share the reader decode budget without a second size charge',t=>{
+  const decodedBudget={remainingBytes:20};
+  t.mock.method(sittingSnapshots,'read',(_kind,_version,_id,options)=>{
+    assert.equal(options.retained,true);
+    assert.equal(options.decodedBudget,decodedBudget);
+    options.decodedBudget.remainingBytes-=17;
+    return {day:{votes:[]}};
+  });
+  assert.deepEqual(heldVotes.readRetained('votes',1,'MTG-PL-2026-10-22',{decodedBudget}),{day:{votes:[]}});
+  assert.equal(decodedBudget.remainingBytes,3);
+});
+
 test('the default tally read makes no source request and queues no collection',async t=>{
   let fetched=0;t.mock.method(globalThis,'fetch',async()=>{fetched++;throw new Error('no upstream');});
   t.mock.method(https,'get',()=>{fetched++;throw new Error('no upstream');});
