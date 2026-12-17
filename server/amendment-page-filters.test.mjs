@@ -113,3 +113,25 @@ test('compact filters fetch only visible bodies and dependencies restrict member
   assert.equal(reads.size,8);
   assert([...reads].every(id=>id.startsWith(plenary)));
 });
+
+test('retained benchmark projections serve filtered amendment pages even when fast-read projections are ready',async t=>{
+  const {RetainedProjections}=await import('../scripts/amendment-benchmark-projections.mjs');
+  const {store,generation}=fixture(t);
+  project(store,generation);
+  store.publish(generation);
+  store.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  const retained=new RetainedProjections(store.filename);
+  t.after(()=>retained.close());
+  for(const qs of [
+    `document=${plenary}`,
+    `scope=committee&committee=LIBE`,
+    `procedure=${procedure}`,
+    'outcome=REJECTED',
+    'member=42',
+  ]) {
+    const obs=await retained.getProjection('http://127.0.0.1/api/amendments?'+qs);
+    assert(obs?.ok,qs);
+    const parsed=JSON.parse(obs.body.toString('utf8'));
+    assert(parsed.total>0,qs);
+  }
+});

@@ -21,20 +21,22 @@ export class RetainedProjections {
       // FTS virtual tables and their reserved shadow tables are unrelated to
       // these serving paths and cannot be exposed as ordinary TEMP views.
       for(const {name} of db.prepare("PRAGMA retained.table_list").all().filter(table=>table.type==='table'&&!table.name.startsWith('sqlite_'))) {
-        if(name==='amendment_read_flags')continue;
+        if(name==='amendment_read_flags'||name==='fast_read_progress')continue;
         const quoted='"'+name.replaceAll('"','""')+'"';
         const scoped=db.prepare('PRAGMA retained.table_info('+quoted+')').all().some(col=>col.name==='generation');
         db.exec('CREATE TEMP VIEW '+quoted+' AS SELECT * FROM retained.'+quoted+(scoped?' WHERE generation='+active:''));
       }
       // Derive current flags from published rows before advertising readiness.
       // No wording/source bodies or database-sized duplicate are materialized.
+      // Shadow fast_read_progress so TEMP views do not select INDEXED BY paths.
+      db.exec("CREATE TEMP VIEW fast_read_progress AS SELECT '' AS projection,0 AS generation,'' AS cursor,0 AS ready WHERE 0");
       db.exec('CREATE TABLE amendment_read_flags AS '+amendmentReadProjectionSql);
       db.exec('CREATE INDEX amendment_read_scope ON amendment_read_flags(generation,target,wording,proposer,splits,freshness)');
       db.exec('PRAGMA query_only=ON');
       this.db={isTransaction:true,prepare:sql=>{
         if(!/^\s*(SELECT|WITH)\b/i.test(sql))throw new Error('Retained projections are SELECT-only');
         const statement=db.prepare(sql);
-        return {all:(...args)=>statement.all(...args),get:(...args)=>statement.get(...args)};
+        return {all:(...args)=>statement.all(...args),get:(...args)=>statement.get(...args),iterate:(...args)=>statement.iterate(...args)};
       }};
       this.close=()=>db.close();
       this.generation=active;
