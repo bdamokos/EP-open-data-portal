@@ -66,7 +66,8 @@ function interventionHeaders(fragments) {
   }
   return headers;
 }
-// Materialize FTS candidates for broad queries to fix the order of the join.
+// The direct join reads one wide text record per match; the covering-index scan
+// costs the same for any query. Above this many matches the scan is cheaper.
 export const CORPUS_BROAD_MATCHES=2000;
 export const CORPUS_LIMITS=Object.freeze({searchLimit:50,searchOffset:1000,queryLength:200,queryTerms:12,sourceIds:1000,requestBytes:128*1024,highlightBytes:512*1024,highlightRanges:10000});
 
@@ -936,7 +937,7 @@ export class CorpusStore {
   searchSnapshot({query,kind=null,kinds=null,language=null,uiLanguage='en',member=null,country=null,addressee=null,countryMemberIds=null,countryMetadataIds=null,from=null,to=null,limit=20,offset=0,group='document',dateBasis=group==='question'?'question':'document',sort='relevance',sourceIds=null}) {
     const match=corpusQuery(query);
     if(!match)return null;
-    const where=[],params=[match];
+    const where=['texts_fts MATCH ?'],params=[match];
     const selectedKinds=kinds??(kind?[kind]:null);
     if(selectedKinds){where.push('d.kind IN (SELECT value FROM json_each(?))');params.push(JSON.stringify(selectedKinds));}
     // SQLite 3.51 can start with every language row and restart MATCH for each.
@@ -972,16 +973,14 @@ export class CorpusStore {
       if(country){authorWhere.push(`(i.mep IN (SELECT value FROM json_each(?)) OR (i.mep NOT IN (SELECT value FROM json_each(?)) AND EXISTS (SELECT 1 FROM idx.members m WHERE m.id=i.mep AND CASE COALESCE(json_extract(m.body,'$.countryCode'),json_extract(m.body,'$."api:country-of-representation"')) WHEN 'GR' THEN 'EL' ELSE COALESCE(json_extract(m.body,'$.countryCode'),json_extract(m.body,'$."api:country-of-representation"')) END=?)))`);authorParams.push(JSON.stringify(countryMemberIds||[]),JSON.stringify(countryMetadataIds||[]),country);}
       where.push(`EXISTS (SELECT 1 FROM idx.items i WHERE ${authorWhere.join(' AND ')})`);params.push(...authorParams);
     }
-    const broad=this.broadMatch(match),languageLookup=!broad&&Boolean(language);
-    // Broad queries walk MATCH once and seek only the resulting rowids.
-    // CROSS JOIN keeps both metadata lookups behind the FTS candidates.
-    const textScope=broad?'fts_matches AS MATERIALIZED (SELECT rowid,rank FROM texts_fts WHERE texts_fts MATCH ?),':
-      languageLookup?'filtered_text AS MATERIALIZED (SELECT id,document_id,language FROM texts WHERE language=?),':'';
-    const candidates=broad?'fts_matches':'texts_fts';
-    const texts=broad?'CROSS JOIN texts t NOT INDEXED':languageLookup?'CROSS JOIN filtered_text t':'JOIN texts t';
-    if(!broad)where.unshift('texts_fts MATCH ?');
-    const sql=`FROM ${candidates} ${texts} ON t.id=${candidates}.rowid ${broad?'CROSS JOIN':'JOIN'} documents d ON d.id=t.document_id
-      LEFT JOIN documents q ON d.kind='answer' AND q.source_id=d.parent_id AND q.kind='question'${where.length?' WHERE '+where.join(' AND '):''}`;
+    // Resolve the language from its covering index before matching rowids to
+    // wide text records. Keep FTS ahead of this materialized lookup: reversing
+    // those loops would restart MATCH for every text in the chosen language.
+    // Broad searches in every language take the same route, because reading a
+    // wide record for each match exceeds the request deadline.
+    const materialized=Boolean(language)||this.broadMatch(match);
+    const textScope=materialized?`filtered_text AS MATERIALIZED (SELECT id,document_id,language FROM texts${language?' WHERE language=?':''}),`:'';
+    const sql=`FROM texts_fts ${materialized?'CROSS JOIN filtered_text':'JOIN texts'} t ON t.id=texts_fts.rowid JOIN documents d ON d.id=t.document_id LEFT JOIN documents q ON d.kind='answer' AND q.source_id=d.parent_id AND q.kind='question' WHERE ${where.join(' AND ')}`;
     const order=sort==='newest'?'date DESC,score,group_id':'score,date DESC,group_id';
     const pageOrder=sort==='newest'?'page.date DESC,page.score,page.group_id':'page.score,page.date DESC,page.group_id';
     // Count and select groups from one FTS traversal instead of repeating the
@@ -993,11 +992,11 @@ export class CorpusStore {
     const matchingSet=addressee===null?'matched':'qualified';
     const recipientParams=addressee!==null&&addressee!=='unavailable'?[addressee]:[];
     const gap=addressee===null?'0':'EXISTS (SELECT 1 FROM matched WHERE recipient_ids IS NULL)';
-    const page=this.db.prepare(`WITH ${textScope}matched AS MATERIALIZED (SELECT ${groupId} AS group_id,${filterDate} AS date,${candidates}.rank AS score,t.id AS text_id ${recipientColumns} ${sql}),
+    const page=this.db.prepare(`WITH ${textScope}matched AS MATERIALIZED (SELECT ${groupId} AS group_id,${filterDate} AS date,texts_fts.rank AS score,t.id AS text_id ${recipientColumns} ${sql}),
       ${recipientCte}grouped AS MATERIALIZED (SELECT group_id,MIN(score) AS score,MAX(date) AS date FROM ${matchingSet} GROUP BY group_id),
       page AS MATERIALIZED (SELECT * FROM grouped ORDER BY ${order} LIMIT ? OFFSET ?)
       SELECT ${gap} AS addressee_gap,(SELECT COUNT(*) FROM grouped) AS total,page.*,matched.text_id,DENSE_RANK() OVER (ORDER BY matched.score) AS hit_rank
-      FROM (SELECT 1) LEFT JOIN page ON 1 LEFT JOIN ${matchingSet} matched ON matched.group_id=page.group_id ORDER BY ${pageOrder}`).all(...(languageLookup?[language]:[]),...params,...recipientParams,limit,offset);
+      FROM (SELECT 1) LEFT JOIN page ON 1 LEFT JOIN ${matchingSet} matched ON matched.group_id=page.group_id ORDER BY ${pageOrder}`).all(...(language?[language]:[]),...params,...recipientParams,limit,offset);
     if(page[0].addressee_gap)return {unavailableCode:'corpus_addressee_metadata_unavailable',unavailable:'Some matching text has no saved parent-question metadata. Addressee filtering is unavailable for this selection.'};
     const total=page[0].total,selected=[...new Map(page.filter(row=>row.group_id!==null).map(row=>[row.group_id,row])).values()];
     // Keep exact matching variants from the same snapshot. Integer score ranks
