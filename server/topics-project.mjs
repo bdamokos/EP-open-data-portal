@@ -12,11 +12,13 @@ import {projectRecordTopics,projectTopicSteps,conceptIdentity,RECORD_TOPICS_VERS
 import {topicTables,putTopicRecords,finishTopicProjectionBatched} from './topics-store.mjs';
 import {parseProcedurePage} from './official-context.mjs';
 import {sourcesInKeyOrder} from './source-storage.mjs';
+import {activityOnly} from './activity-read-filters.mjs';
 const sourceDate=value=>typeof value==='number'||/^\d{13}$/.test(String(value))?new Date(Number(value)).toISOString():value;
 const normalizeSource=source=>source?{...source,fetchedAt:sourceDate(source.fetchedAt)}:source;
 const fields=['id','identifier','activity_id','activity_date','activity_label','had_activity_type','work_type','document_date','title_dcterms','is_realized_by','creator','workHadParticipation','is_about','isAboutSubjectMatter','inverse_created_a_realization_of','inverse_based_on_a_realization_of','inverse_decided_on_a_realization_of','based_on_a_realization_of','inverse_consists_of','inverse_was_scheduled_in','executed','consists_of','process_type','process_title','label','outside','date','titles','source'];
 const compact=w=>Object.fromEntries(fields.filter(k=>w[k]!==undefined).map(k=>[k,k==='is_realized_by'?(Array.isArray(w[k])?w[k]:[w[k]]).map(e=>({title:e.title})):k==='consists_of'?(Array.isArray(w[k])?w[k]:[w[k]]).map(e=>typeof e==='object'?compact(e):e):k==='outside'?Object.fromEntries(['identifier','date','titles','source','parentIds','participants'].filter(f=>w[k][f]!==undefined).map(f=>[f,w[k][f]])):w[k]]));
 export async function buildTopics(store,{generation=store.get('active'),sourceGeneration=generation,prune=true,cache=process.env.ODP_CACHE_DIR,onProgress=()=>{}}={}){
+ onProgress('publication-prep');
  store.assertWriter();topicTables(store.db);topicCollectorTables(store.db);storyTables(store.db);
  const previousCacheSize=store.db.prepare('PRAGMA cache_size').get().cache_size;store.db.exec('PRAGMA cache_size=-1024;PRAGMA temp_store=FILE;PRAGMA temp.cache_size=-1024');
  const heartbeat=setInterval(()=>{try{store.renew();}catch{}},20_000);heartbeat.unref();
@@ -60,13 +62,15 @@ export async function buildTopics(store,{generation=store.get('active'),sourceGe
  for(const row of store.db.prepare('SELECT * FROM topic_procedure_metadata').iterate())add({work:JSON.parse(row.body),source:{url:row.url,fetchedAt:row.fetched_at},projection:'procedure'});
  if(!store.renew())throw Error('Activity-index writer lease was lost.');
  const byId=await topicBatches(store,topicObservationSteps(observations.values(),{map:disk,stream:true}));observations.clear();
+ onProgress('observations');
  // Questions are indexed activity items, including questions whose document
  // metadata has not been retained. The item rows supply all exact author IDs.
  let questionRows=0;
- for(const row of store.db.prepare("SELECT source_key,source_id,mep,date,body FROM items WHERE generation=? AND category IN ('written-questions','oral-questions') ORDER BY source_id,mep,category").iterate(sourceGeneration)){
+ // Answers share these categories. The partial index excludes them and seeks only question roles.
+ for(const row of store.db.prepare(`SELECT source_key,source_id,mep,date,body FROM items INDEXED BY activity_role_frontier
+  WHERE generation=? AND category IN ('written-questions','oral-questions') AND ${activityOnly}
+  ORDER BY source_id,mep,category`).iterate(sourceGeneration)){
   const item=JSON.parse(row.body);
-  // Commission answers (…-ASW) share the question's category but are not questions.
-  if(item.recordKind==='answer')continue;
   const old=byId.get(row.source_id),fromItems=old?.questionItems;
   const source=item.provenance?.apiUrl?{url:item.provenance.apiUrl,fetchedAt:item.provenance.sourceFetchedAt}:item.source;
   const node=fromItems?old:{...old,id:row.source_id,kind:'question',reference:old?.reference||item.reference||row.source_id,date:row.date,titles:{...old?.titles,...item.titles},members:[],procedureIds:[...new Set([...(old?.procedureIds||[]),...(item.procedureIds||[])])],questionItems:true,source:old?.source||source,titleSource:item.titles?.en?source:old?.source||source};
@@ -74,6 +78,7 @@ export async function buildTopics(store,{generation=store.get('active'),sourceGe
   byId.set(node.id,node);
   if(++questionRows%100===0){store.renew();await new Promise(setImmediate);}
  }
+ onProgress('question-items');
  for(const n of byId.values())if(n.kind==='question'&&!n.questionItems)byId.delete(n.id);
  const nodes={[Symbol.iterator]:()=>byId.values()};onProgress('nodes');
  if(cache)for(const file of await readdir(path.join(cache,'eurovoc-catalog-v1')).catch(()=>[]))if(file.endsWith('.json')){
@@ -121,6 +126,7 @@ export async function buildTopics(store,{generation=store.get('active'),sourceGe
   if(pendingSpeeches.length>=25){store.transaction(()=>{store.assertWriter();for(const n of pendingSpeeches)stageSpeech(n);});pendingSpeeches=[];store.renew();await new Promise(setImmediate);}
  }
  if(pendingSpeeches.length)store.transaction(()=>{store.assertWriter();for(const n of pendingSpeeches)stageSpeech(n);});
+ onProgress('speech-sources');
  let batch=[];
  for(const row of store.db.prepare('SELECT body FROM topic_speech_inputs ORDER BY id').iterate()){
   const n=JSON.parse(row.body),p=projectRecordTopics([n]).records[0];if(!p)continue;const parent=!n.conflicted&&n.parentIds?.length===1?parents.get(n.parentIds[0]):null;
