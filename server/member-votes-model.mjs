@@ -5,7 +5,7 @@ import {personId} from './insights-model.mjs';
 import {decodeCharacterReferences} from './character-references.mjs';
 import {explicitVoteScope,isWholeProposalVote} from './vote-scope.mjs';
 
-import {list,unique,term as tail,references,eventUri,identifier,labels,preferred,deriveVoteEvidence} from './vote-evidence.mjs';
+import {list,unique,term as tail,references,eventUri,identifier,labels,preferred,declaringResults,deriveVoteEvidence} from './vote-evidence.mjs';
 
 const positions={for:'favor',against:'against',abstaining:'abstention'};
 
@@ -37,6 +37,22 @@ function scope(raw,derived) {
   if(/\b(?:Am(?:endment)?s?\s*\d|oral amendment|provisional agreement)\b/i.test(referenceLabel))return {kind:'amendment',basis:labelBasis+'-reference-label'};
   if(/^(?:Request|Referral|Motion to refer|Postponement|Closure|Adjournment)\b/i.test(referenceLabel))return {kind:'procedural',basis:labelBasis+'-reference-label'};
   return {kind:'unclassified',basis:'unclassified'};
+}
+
+// Result and agenda lookups shared by every decision projected from one evidence
+// graph. Keyed weakly by that graph, so they live exactly as long as it does, and
+// reused only for the same source arrays. Like the graph itself, they describe the
+// sitting as first read: derive evidence again after changing a snapshot.
+const sittingLinks=new WeakMap();
+function linksFor(derived,snapshot) {
+  const held=sittingLinks.get(derived);
+  if(held&&held.results===snapshot.results&&held.agenda===snapshot.agenda)return held;
+  const byUri=nodes=>new Map(list(nodes).map(node=>[eventUri(node),node]).filter(([uri])=>uri));
+  const resultMap=byUri(snapshot.results);
+  const links={results:snapshot.results,agenda:snapshot.agenda,resultMap,agendaMap:byUri(snapshot.agenda),
+    declaredBy:declaringResults([...resultMap].map(([uri,node])=>[uri,[node]]))};
+  sittingLinks.set(derived,links);
+  return links;
 }
 
 export function projectMemberDecision(raw,snapshot,memberId,language='en',derived=deriveVoteEvidence(snapshot)) {
@@ -79,10 +95,9 @@ export function projectMemberDecision(raw,snapshot,memberId,language='en',derive
       for(const to of references(node[field],'proc')){procedureIds.push(identifier(to));relation(from,field,to);}
   }
   const inverseResultUris=references(raw.inverse_consists_of,'event');
-  const resultMap=new Map(list(snapshot.results).map(node=>[eventUri(node),node]).filter(([uri])=>uri));
-  const forwardResultUris=[...resultMap].filter(([,node])=>references(node.consists_of,'event').includes(uri)).map(([uri])=>uri);
+  const {resultMap,agendaMap,declaredBy}=linksFor(derived,snapshot);
+  const forwardResultUris=declaredBy.get(uri)||[];
   const resultUris=unique([...inverseResultUris,...forwardResultUris]);
-  const agendaMap=new Map(list(snapshot.agenda).map(node=>[eventUri(node),node]).filter(([uri])=>uri));
   const agendaUris=[],missingResultIds=[],missingAgendaItemIds=[];
   if(!raw._conflictingSourceObservations)contextReferences(raw);
   for(const resultUri of resultUris) {
@@ -90,7 +105,7 @@ export function projectMemberDecision(raw,snapshot,memberId,language='en',derive
     const result=resultMap.get(resultUri);
     if(!result){missingResultIds.push(identifier(resultUri));continue;}
     if(evidence.subjectId!==identifier(resultUri))continue;
-    if(references(result.consists_of,'event').includes(uri))relation(resultUri,'consists_of',uri);
+    if(forwardResultUris.includes(resultUri))relation(resultUri,'consists_of',uri);
     contextReferences(result);
     for(const agendaUri of references(result.executed,'event')) {
       agendaUris.push(agendaUri);relation(resultUri,'executed',agendaUri);
@@ -114,10 +129,15 @@ export function projectMemberDecision(raw,snapshot,memberId,language='en',derive
 
 export function projectMemberSitting(snapshot,memberId,language='en') {
   const derived=deriveVoteEvidence(snapshot);
-  const omittedWhileChairing=[];
+  const omittedWhileChairing=[],resultById=new Map();
+  // The first published copy of a result names its minutes.
+  if(snapshot.chairing?.status==='observed')for(const raw of list(snapshot.results)) {
+    const id=identifier(eventUri(raw)||'');
+    if(id&&!resultById.has(id))resultById.set(id,raw);
+  }
   const items=list(snapshot.decisions).map(raw=>projectMemberDecision(raw,snapshot,memberId,language,derived)).filter(item=>{
     if(snapshot.chairing?.status!=='observed'||!['no-record','not-individually-recorded'].includes(item.actualPosition.status)||item.ballotStatus!=='conducted'||!item.subjectId||!['consistent','single-direction'].includes(item.resultRelationship.binding)||item.evidenceGaps.some(gap=>['conflicting-result-source','missing-result','invalid-reference'].includes(gap.code)))return true;
-    const result=list(snapshot.results).find(raw=>identifier(eventUri(raw)||'')===item.subjectId);
+    const result=resultById.get(item.subjectId);
     const docs=references(result?.recorded_in_a_realization_of,'doc').map(identifier);
     if(docs.length!==1||snapshot.chairing.byResultDocument[docs[0]]!==String(memberId))return true;
     omittedWhileChairing.push(item.id);return false;

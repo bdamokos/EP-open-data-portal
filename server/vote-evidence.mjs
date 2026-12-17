@@ -92,6 +92,19 @@ function indexAdd(index,uri,node,paths) {
   entry.variants.push(node);entry.occurrences.push({node,paths});entry.paths.push(...paths);index.set(uri,entry);
 }
 
+// Reverse result links for one sitting: each decision URI with the results that
+// declare it, in result order and once per result even when an edge is repeated.
+export function declaringResults(results) {
+  const index=new Map();
+  for(const [uri,nodes] of results)for(const node of nodes)for(const decision of references(node.consists_of)) {
+    const owners=index.get(decision);
+    if(!owners)index.set(decision,[uri]);
+    // One result's nodes are read together, so a repeated edge always meets its own URI last.
+    else if(owners.at(-1)!==uri)owners.push(uri);
+  }
+  return index;
+}
+
 // One pure transform per sitting. All joins use exact public source identities;
 // member, language, page and selected-decision projections are separate.
 // A decision belongs to a subject by its binding. A conflicting decision has no binding, but its exact
@@ -133,10 +146,17 @@ export function deriveVoteEvidence(snapshot,{includeBindingEvidence=false}={}) {
     const gaps=entry.conflicting||entry.owners.length!==1?[{code:'conflicting-component-definition'}]:!Object.keys(contentByLanguage).length?[{code:'missing-component-wording'}]:Object.entries(contentByLanguage).filter(([,value])=>value.text===null).map(([language])=>({code:'unsupported-expression-content',language}));
     entry.component={componentId:identifier(uri),uri,requestUri:entry.owners.length===1?entry.owners[0]:null,number:entry.node.number??entry.node.numbering??null,contentByLanguage:gaps.some(gap=>gap.code==='conflicting-component-definition')?{}:contentByLanguage,gaps,evidencePaths:deduplicatePaths(entry.paths)};
   }
+  const declaredBy=declaringResults([...results].map(([uri,entry])=>[uri,entry.variants]));
+  const componentsByRequest=new Map();
+  for(const {component} of components.values()) {
+    const siblings=componentsByRequest.get(component.requestUri);
+    if(siblings)siblings.push(component);else componentsByRequest.set(component.requestUri,[component]);
+  }
+  for(const siblings of componentsByRequest.values())siblings.sort((a,b)=>String(a.number).localeCompare(String(b.number),undefined,{numeric:true}));
   const requestRecord=(uri,entry)=>({id:identifier(uri),uri,type:term(entry.node.had_activity_type),scopeByLanguage:labels(entry.node.activity_label),organizationLabels:labels(entry.node.responsible_organization_label),organizationReferences:references(entry.node.had_responsible_organization,'org'),organizationAliasReferences:references(entry.node.hadResponsibleOrganization,'org'),evidencePaths:deduplicatePaths(entry.paths)});
   for(const raw of list(snapshot.decisions)) {
     const uri=eventUri(raw);if(!uri){globalGaps.push({code:'invalid-decision-identity'});continue;}
-    const inverse=references(raw.inverse_consists_of),forward=[...results].filter(([,entry])=>entry.variants.some(node=>references(node.consists_of).includes(uri))).map(([uri])=>uri);
+    const inverse=references(raw.inverse_consists_of),forward=declaredBy.get(uri)||[];
     const resultUris=unique([...inverse,...forward]);
     const ambiguous=resultUris.length>1;
     const resultRelationship={inverseResultIds:inverse.map(identifier),forwardResultIds:forward.map(identifier),binding:ambiguous?'ambiguous':inverse.length&&forward.length?'consistent':resultUris.length?'single-direction':'unlinked'};
@@ -164,7 +184,7 @@ export function deriveVoteEvidence(snapshot,{includeBindingEvidence=false}={}) {
       if(!owners.has(subjectUri)){gaps.push({code:'component-outside-result',id:identifier(target)});continue;}
       if(component.gaps.length||owners.size!==1){gaps.push({code:'ambiguous-component',id:identifier(target),details:component.gaps});continue;}
       if(!request||request.conflicting||term(request.node.had_activity_type)!=='REQUEST_VOTE_SPLIT'){gaps.push({code:'unsupported-component-request',id:identifier(target)});continue;}
-      const contextComponents=[...components.values()].filter(other=>other.component.requestUri===component.requestUri).map(other=>other.component).sort((a,b)=>String(a.number).localeCompare(String(b.number),undefined,{numeric:true}));
+      const contextComponents=[...componentsByRequest.get(component.requestUri)];
       parts.push({...component,requestId:identifier(component.requestUri),resultId:identifier(subjectUri),requestScopeByLanguage:labels(request.node.activity_label),contextComponents});
     }
     for(const ruri of references(raw.was_motivated_by)) {
@@ -180,14 +200,20 @@ export function deriveVoteEvidence(snapshot,{includeBindingEvidence=false}={}) {
     if(term(raw.decision_method)==='VOTE_ELECTRONIC_ROLLCALL'&&!requesters.length)gaps.push({code:'roll-call-requester-not-established'});
     decisions.set(uri,{subjectId:subjectUri?identifier(subjectUri):null,resultRelationship,parts,rollCallRequesters:requesters,evidenceGaps:gaps,evidencePaths:sourcePaths(snapshot,raw,'decision'),...(includeBindingEvidence?{bindingConflicts}:{})});
   }
+  const observedBySubject=new Map(),ambiguousByResult=new Map();
+  const append=(index,key,value)=>{const held=index.get(key);if(held)held.push(value);else index.set(key,[value]);};
+  for(const [duri,{subjectId,resultRelationship}] of decisions) {
+    if(subjectId)append(observedBySubject,subjectId,identifier(duri));
+    if(resultRelationship.binding==='ambiguous')for(const id of new Set([...resultRelationship.inverseResultIds,...resultRelationship.forwardResultIds]))append(ambiguousByResult,id,identifier(duri));
+  }
   const subjects=[];
   for(const [uri,entry] of results) {
-    const raw=entry.node,declared=references(raw.consists_of),observed=[...decisions].filter(([,evidence])=>evidence.subjectId===identifier(uri)).map(([uri])=>identifier(uri));
+    const raw=entry.node,declared=references(raw.consists_of),observed=observedBySubject.get(identifier(uri))||[];
     const gaps=[...invalid(raw,{consists_of:'event',based_on_a_realization_of:'doc',executed:'event'}),...globalGaps];
     // Results can be contained by both the sitting and its procedure.
     list(raw.inverse_consists_of).forEach((value,index)=>{if(!exactReference(value,'event')&&!exactReference(value,'proc'))gaps.push({code:'invalid-reference',field:'inverse_consists_of',index});});
     for(const duri of declared)if(!decisions.has(duri))gaps.push({code:'missing-declared-decision',id:identifier(duri)});else if(decisions.get(duri).evidenceGaps.some(gap=>gap.code==='conflicting-decision-source'))gaps.push({code:'conflicting-declared-decision',id:identifier(duri)});
-    for(const [duri,evidence] of decisions)if(evidence.resultRelationship.binding==='ambiguous'&&[...evidence.resultRelationship.inverseResultIds,...evidence.resultRelationship.forwardResultIds].includes(identifier(uri)))gaps.push({code:'ambiguous-decision-result-binding',id:identifier(duri)});
+    for(const id of ambiguousByResult.get(identifier(uri))||[])gaps.push({code:'ambiguous-decision-result-binding',id});
     if(entry.conflicting)gaps.push({code:'conflicting-result-source'});
     if(!references(raw.executed).length)gaps.push({code:'agenda-context-not-established'});
     if(!references(raw.based_on_a_realization_of,'doc').length)gaps.push({code:'document-context-not-established'});

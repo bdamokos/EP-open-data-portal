@@ -39,6 +39,15 @@ const cache = new Map();
 // Retain only small, exact-ID body bounds observed through the normal source
 // cache. No extra source requests and no family/successor expansion.
 const knownOrganizationBodies=new Map();
+// The built directory members. One value only, replaced whole: see directoryMembers.
+let memberProjection=null;
+// A body affects a built membership only through whether its dates leave the projected
+// day open, closed or unknown; a membership open on that day shows which.
+function organizationBoundsChanged(id,before,after) {
+  if(!memberProjection?.organizations.has(id))return;
+  const {day}=memberProjection,status=temporal=>organizationMembershipStatus({start:day,end:null},day,{temporal});
+  if(status(before)!==status(after))memberProjection=null;
+}
 function rememberOrganizationBody(key,record) {
   const match=key.match(/^https:\/\/data\.europarl\.europa\.eu\/api\/v2\/corporate-bodies\/([1-9]\d*|ep-[1-9]\d*)\?/);
   if(!match||record.payload?.data?.length!==1)return;
@@ -48,7 +57,12 @@ function rememberOrganizationBody(key,record) {
   if(prior&&prior.fetchedAt>record.fetchedAt)return;
   knownOrganizationBodies.delete(id);
   knownOrganizationBodies.set(id,{temporal:body.temporal,fetchedAt:record.fetchedAt});
-  if(knownOrganizationBodies.size>MAX_CACHE_ENTRIES)knownOrganizationBodies.delete(knownOrganizationBodies.keys().next().value);
+  organizationBoundsChanged(id,prior?.temporal,body.temporal);
+  if(knownOrganizationBodies.size>MAX_CACHE_ENTRIES) {
+    const [oldest,{temporal}]=knownOrganizationBodies.entries().next().value;
+    knownOrganizationBodies.delete(oldest);
+    organizationBoundsChanged(oldest,temporal,undefined);
+  }
 }
 let cacheBytes = 0;
 const pending = new Map();
@@ -1134,6 +1148,46 @@ function committeeNames(names,lang) {
   if(lang!=='en'&&Object.hasOwn(names,'en'))selected.en=names.en;
   return selected;
 }
+function directoryMember(m,profile,day,organizations) {
+  const orgRows=profile?.organizationMemberships?.map(row=>{
+    // Only a membership its own dates leave open depends on the body's dates.
+    let current=organizationMembershipStatus(row,day);
+    if(current!==false) {organizations.add(row.id);current=organizationMembershipStatus(row,day,knownOrganizationBodies.get(row.id));}
+    return {...row,current};
+  }) ?? null;
+  const committees=profile?.memberships?.filter(membership=>validDuring({startDate:membership.start,endDate:membership.end},day))
+    .map(membership=>membership.start?[membership.id,membership.role,membership.start]:[membership.id,membership.role]) ?? null;
+  const orgIds=orgRows===null?null:[...new Set(orgRows.filter(row=>row.current===true).map(row=>row.id))];
+  const unknownOrgIds=orgRows===null?[]:[...new Set(orgRows.filter(row=>row.current===null).map(row=>row.id))];
+  const complete=Boolean(profile?.organizationMembershipsComplete && orgRows?.every(row=>row.current!==null));
+  const partyId=memberPartyId(orgRows);
+  return Object.freeze({
+    id: m.id,
+    firstName: m.firstName,
+    lastName: m.lastName,
+    sortName: m.sortName,
+    countryCode: m.countryCode,
+    groupCode: m.groupCode,
+    committees,
+    orgIds,
+    ...(unknownOrgIds.length?{unknownOrgIds}:{}),
+    ...(!complete&&orgIds!==null?{organizationMembershipsComplete:false}:{}),
+    ...(partyId?{partyId}:{}),
+  });
+}
+// A member is rebuilt when its roster row, its profile or the day is another one.
+// Rosters and profiles are replaced, never edited, so identity is the exact revision.
+// Body dates are the remaining input; organizationBoundsChanged drops the value for those.
+// Building never yields, so no input can change halfway. Responses share these members.
+function directoryMembers(roster,day) {
+  const held=memberProjection?.roster===roster&&memberProjection.day===day?memberProjection:null;
+  const profiles=roster.map(m=>profileIndex.get(m.id));
+  if(held&&profiles.every((profile,index)=>profile===held.profiles[index]))return held.members;
+  const organizations=held?.organizations??new Set();
+  const members=Object.freeze(roster.map((m,index)=>held&&profiles[index]===held.profiles[index]?held.members[index]:directoryMember(m,profiles[index],day,organizations)));
+  memberProjection={roster,day,profiles,organizations,members};
+  return members;
+}
 export async function odpDirectory({retryCommitteeDetails=false,lang=null}={}) {
   const d = await directoryData();
   if (directoryDetailWork) startDirectoryDetails(directoryDetailWork,{retry:retryCommitteeDetails});
@@ -1145,29 +1199,7 @@ export async function odpDirectory({retryCommitteeDetails=false,lang=null}={}) {
   refreshExpiredProfiles();
   await retainNationalParties();
   const day = today(), completion = readRosterCompletion();
-  const members = d.members.map(m => {
-    const profile=profileIndex.get(m.id);
-    const orgRows=profile?.organizationMemberships?.map(row=>({...row,current:organizationMembershipStatus(row,day,knownOrganizationBodies.get(row.id))})) ?? null;
-    const committees=profile?.memberships?.filter(membership=>validDuring({startDate:membership.start,endDate:membership.end},day))
-      .map(membership=>membership.start?[membership.id,membership.role,membership.start]:[membership.id,membership.role]) ?? null;
-    const orgIds=orgRows===null?null:[...new Set(orgRows.filter(row=>row.current===true).map(row=>row.id))];
-    const unknownOrgIds=orgRows===null?[]:[...new Set(orgRows.filter(row=>row.current===null).map(row=>row.id))];
-    const complete=Boolean(profile?.organizationMembershipsComplete && orgRows?.every(row=>row.current!==null));
-    const partyId=memberPartyId(orgRows);
-    return {
-      id: m.id,
-      firstName: m.firstName,
-      lastName: m.lastName,
-      sortName: m.sortName,
-      countryCode: m.countryCode,
-      groupCode: m.groupCode,
-      committees,
-      orgIds,
-      ...(unknownOrgIds.length?{unknownOrgIds}:{}),
-      ...(!complete&&orgIds!==null?{organizationMembershipsComplete:false}:{}),
-      ...(partyId?{partyId}:{}),
-    };
-  });
+  const members = directoryMembers(d.members,day);
   return {
     day: d.day,
     committees: d.committees

@@ -466,3 +466,75 @@ test('a mixed feed applies exact updates but keeps the last successful checkpoin
   assert.equal(out.sync.lastSuccess,out.before.lastSuccess);assert.deepEqual(out.after,out.before);
   assert.deepEqual(out.member.committees,[]);
 });
+
+test('built members are shared until their day, roster, profile or organization dates change',async t=>{
+  const out=await run(t,`
+    // Noon, so only the test moves the Brussels day.
+    let clock=Date.parse(new Date().toISOString().slice(0,10)+'T11:00:00Z');Date.now=()=>clock;
+    const today=new Date(clock).toISOString().slice(0,10),delegation='def/ep-entities/DELEGATION_PARLIAMENTARY';
+    const row=(id,endDate)=>({organization:'org/'+id,role:'def/ep-roles/MEMBER',membershipClassification:delegation,memberDuring:{startDate:'2024-07-16',...(endDate?{endDate}:{})}});
+    const member=(id,...rows)=>({identifier:String(id),givenName:'Public',familyName:'Member '+id,hasMembership:rows});
+    const organization=(id,temporal={startDate:'2024-07-16'})=>({id:'org/'+id,identifier:String(id),label:'B'+id,classification:delegation,temporal});
+    let names='Public',failing=false;
+    const profiles={43:member(43,row(7001),row(7002,today)),44:member(44,row(7003))},bodies={7001:organization(7001),7003:organization(7003)};
+    globalThis.fetch=async url=>{
+      const endpoint=new URL(url).pathname,id=endpoint.split('/').at(-1);
+      if(endpoint.endsWith('/meps/show-current'))return failing?new Response('{}',{status:500}):Response.json({data:[43,44].map(id=>({...member(id),givenName:names}))});
+      if(endpoint.endsWith('/corporate-bodies/show-current'))return Response.json({data:[]});
+      if(endpoint.includes('/corporate-bodies/'))return Response.json({data:decodeURIComponent(id).split(',').map(id=>bodies[id]||organization(id))});
+      if(profiles[id])return Response.json({data:[profiles[id]]});
+      throw Error('Unexpected fixture source '+url);
+    };
+    const {odpDirectory,odpProfile,odp,prefetchCorporateBodies}=await import(${moduleUrl});
+    const orgs=value=>value.members.map(member=>member.orgIds),shared=(a,b)=>a.members.map((member,index)=>member===b.members[index]);
+    const steps={},reread=async id=>{clock+=1000;await odp('/corporate-bodies/'+id,{},{force:true});return odpDirectory();};
+    const first=await odpDirectory();
+    const loaded=await until(async()=>{const value=await odpDirectory();return value.index.complete&&value;});
+    steps.loading={before:orgs(first),after:orgs(loaded)};
+    const warm=await odpDirectory({lang:'fr'});
+    steps.warm={same:warm.members===loaded.members,frozen:Object.isFrozen(warm.members)&&warm.members.every(Object.isFrozen),status:warm.index!==loaded.index};
+
+    profiles[43]=member(43,row(7001),row(7002,today),row(7004));clock+=1000;await odpProfile(43,true);
+    const profile=await odpDirectory();
+    steps.profile={orgs:orgs(profile),shared:shared(profile,warm),earlier:orgs(warm)};
+
+    steps.openDates=(await reread(7001)).members===profile.members;
+    bodies[7001]=organization(7001,{startDate:'2024-07-16',endDate:'unknown'});
+    const unknown=await reread(7001);
+    steps.unknown=unknown.members[0].unknownOrgIds;
+    bodies[7001]=organization(7001,{startDate:'2024-07-16',endDate:'2025-01-01'});
+    const ended=await reread(7001);
+    steps.ended=orgs(ended);
+    // Filling the bounded body index drops the end date it held.
+    await prefetchCorporateBodies(Array.from({length:1800},(_,index)=>String(20000+index)),{memory:false});
+    const evicted=await odpDirectory();
+    steps.evicted=orgs(evicted);
+    steps.restored=orgs(await reread(7001));
+
+    // A failing roster refresh changes the live status, not the members.
+    const held=await odpDirectory();failing=true;clock+=7*3600_000;
+    const pending=await odpDirectory();
+    const failed=await until(async()=>{const value=await odpDirectory();return value.directoryCache.refreshError&&!value.directoryCache.refreshInProgress&&value;});
+    steps.refresh={pending:pending.directoryCache.stale&&pending.directoryCache.refreshInProgress,error:failed.directoryCache.refreshError,before:held.directoryCache.refreshError,sameDay:pending.members===held.members,orgs:orgs(failed)};
+
+    clock+=86400_000;
+    const tomorrow=await odpDirectory();
+    steps.tomorrow={rosterDay:tomorrow.day===today,orgs:orgs(tomorrow)};
+    failing=false;names='Updated';clock+=86400_000;
+    const roster=await until(async()=>{const value=await odpDirectory();clock+=61_000;return value.members[0].firstName==='Updated'&&value;});
+    steps.roster={names:roster.members.map(member=>member.firstName),orgs:orgs(roster)};
+    console.log(JSON.stringify(steps));process.exit(0);
+  `);
+  assert.deepEqual(out.loading,{before:[null,null],after:[['7001','7002'],['7003']]});
+  assert.deepEqual(out.warm,{same:true,frozen:true,status:true});
+  assert.deepEqual(out.profile,{orgs:[['7001','7002','7004'],['7003']],shared:[false,true],earlier:[['7001','7002'],['7003']]},'only the updated member is rebuilt and earlier responses keep theirs');
+  assert.equal(out.openDates,true,'a body whose dates leave the membership open changes no member');
+  assert.deepEqual(out.unknown,['7001']);
+  assert.deepEqual(out.ended,[['7002','7004'],['7003']]);
+  assert.deepEqual(out.evicted,[['7001','7002','7004'],['7003']]);
+  assert.deepEqual(out.restored,out.ended);
+  assert.equal(out.refresh.pending,true);assert.equal(out.refresh.before,null);assert.match(out.refresh.error,/500/);
+  assert.equal(out.refresh.sameDay,true);assert.deepEqual(out.refresh.orgs,out.ended);
+  assert.deepEqual(out.tomorrow,{rosterDay:true,orgs:[['7004'],['7003']]},'a membership ending today leaves with the Brussels day, before the roster is replaced');
+  assert.deepEqual(out.roster,{names:['Updated','Updated'],orgs:out.tomorrow.orgs});
+});
