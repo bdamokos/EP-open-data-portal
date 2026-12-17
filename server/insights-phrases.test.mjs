@@ -70,3 +70,25 @@ test('indexed matching preserves longest names, Unicode case and punctuation bou
   const actual=model.extract(text);assert.deepEqual(actual.phrases.map(p=>p.key),expected,text);assert.equal(actual.text,mask.join(''),text);
  }
 });
+
+test('recurring phrases allow internal connectors but respect broken gaps, stopwords and distinct question counts',()=>{
+  const title='énergie of the coast, water under bridges, soil 2026 erosion, funding health, marine reserves';
+  const rows=Array.from({length:20},(_,i)=>q(String(i),i<3?title:''));
+  const bodies=new Map([['0',{paragraphs:['rare example, rare example, rare example']}],['3',{paragraphs:['marine reserves']}]]);
+  const model=phraseModel(rows,{bodies,stopwords:new Set(['of','the','under'])});
+  assert.deepEqual(model.labels,{'energie-of-the-coast':'énergie of the coast'});
+  assert.equal(model.extract(title).phrases[0].kind,'recurring-phrase');
+});
+
+test('recurring phrases use the normalized length limit and retain the first question’s final spelling',()=>{
+  const prefix='a'.repeat(35),boundary=prefix+'- roc';
+  const title='cafe market, '+boundary+', '+prefix+' rock';
+  const rows=Array.from({length:20},(_,i)=>q(String(i),i===0?title+', café market':i<3?title:''));
+  assert.deepEqual(phraseModel(rows).labels,{[prefix+'-roc']:boundary,'cafe-market':'café market'});
+});
+
+test('named entities beyond the recurring phrase token budget still count',()=>{
+  const model=phraseModel([q('1','the '.repeat(128)+'Digital Services Act')]);
+  assert.equal(model.coverage.miningTokens,128);
+  assert.equal(model.labels['digital-services-act'],'Digital Services Act');
+});

@@ -111,6 +111,17 @@ export async function savedMetadata({directory=process.env.ODP_CACHE_DIR,members
   return metadata;
 }
 
+// Analysis is shared across views. Keep dated lookups local to a single query.
+function requestGroupOn(resolve) {
+  const dates=new Map();
+  return Object.assign((id,date)=>{
+    let people=dates.get(date);
+    if(!people){people=new Map();dates.set(date,people);}
+    if(!people.has(id))people.set(id,resolve(id,date));
+    return people.get(id);
+  },resolve);
+}
+
 export class QuestionInsights {
   constructor(store,{clock=Date.now,loadMetadata=savedMetadata,loadQuestionBodies=cachedEnglishQuestionBodies}={}) {this.store=store;this.clock=clock;this.loadMetadata=loadMetadata;this.loadQuestionBodies=loadQuestionBodies;this.cache=new Map();this.pending=new Map();this.cacheBytes=0;}
   async analysis(query) {
@@ -180,7 +191,7 @@ export class QuestionInsights {
   }
   async query(query) {
     const a=await this.analysis(query);
-    const groupOn=a.groupOn;
+    const groupOn=requestGroupOn(a.groupOn);
     if(query.group) {
       if(!a.groupCodes.size)throw new HttpError(503,'group_history_unavailable','Saved political-group history is unavailable.');
       if(!a.groupCodes.has(query.group))throw new HttpError(400,'invalid_group','Choose a political group from the saved history.');
@@ -230,10 +241,14 @@ export class QuestionInsights {
       const stats=demographicStats(ids(questions).filter(id=>!selectedCountry||!query.country||countryOf(id)===query.country),a.members,a.metadata,query.end);
       return {...stats,groupContributions:groupStats};
     };
+    const overallStats=stats(recipientBase);
+    // selected is a subsequence of recipientBase. A country can narrow the
+    // co-authors even when it leaves every question in the selection.
+    const selectedStats=!query.country&&selected.length===recipientBase.length?structuredClone(overallStats):stats(selected,true);
     const present=q=>({id:q.id,date:q.date,kind:q.kind,title:q.titles[languagePreference(Object.keys(q.titles).filter(code=>q.titles[code]?.trim()),query.language)[0]] || q.id,titleLanguage:languagePreference(Object.keys(q.titles).filter(code=>q.titles[code]?.trim()),query.language)[0]||null,analysisTitle:q.titles.en||null,places:q.places||[],clusterId:q.clusterId,authors:q.authors.map(p=>({...p,...datedPerson(memberPeople([p.id],a.members,a.metadata)[0],q.date,groupOn)})),addressees:q.addressees||[],answers:q.answers,apiUrl:q.apiUrl,fetchedAt:q.fetchedAt});
     return {version:1,view:'questions',window:{start:query.start,end:query.end,days:query.days,dateBasis:'document_date; both boundaries inclusive'},requestedLanguage:query.language,
       counts:{indexedMatchingQuestions:a.indexedMatchingQuestions,analyzedQuestions:a.questions.length,totalQuestions:a.status.complete&&!a.truncated?a.indexedMatchingQuestions:null,selectedQuestions:selected.length,contextUnassignedQuestions:countryBase.filter(q=>q.clusterId===null).length,countryUnassignedQuestions:query.country?countryBase.filter(q=>q.clusterId===null).length:null,clusters:a.clusters.length},
-      selection:{subject:query.subject||null,subjectLabel:subjectPlace(query.subject)?.label||null,cluster:query.cluster,word:query.word,wordLabel:query.word?(a.termLabels?.[query.word]||query.word):null,country:query.country,group:query.group||null,addressee:query.addressee,from:query.from||null,to:query.to||null},facets:{countries:countryFacets,addressees:addresseeFacets,availableQuestions:countryBase.length},stats:stats(recipientBase),selectedStats:stats(selected,true),clusters:a.clusters.map(c=>({...c,contextQuestionCount:clusterCounts.get(c.id)||0,countryQuestionCount:query.country?clusterCounts.get(c.id)||0:null})),words:shownWords.map(w=>({...w,countryQuestionCount:query.country?w.contextQuestionCount:null})),analysis:a.analysis,
+      selection:{subject:query.subject||null,subjectLabel:subjectPlace(query.subject)?.label||null,cluster:query.cluster,word:query.word,wordLabel:query.word?(a.termLabels?.[query.word]||query.word):null,country:query.country,group:query.group||null,addressee:query.addressee,from:query.from||null,to:query.to||null},facets:{countries:countryFacets,addressees:addresseeFacets,availableQuestions:countryBase.length},stats:overallStats,selectedStats,clusters:a.clusters.map(c=>({...c,contextQuestionCount:clusterCounts.get(c.id)||0,countryQuestionCount:query.country?clusterCounts.get(c.id)||0:null})),words:shownWords.map(w=>({...w,countryQuestionCount:query.country?w.contextQuestionCount:null})),analysis:a.analysis,
       geography:{countries:geography.countries.map(c=>({...c,features:[...new Map([...c.features.filter(f=>f.highlighted).slice(0,8),...c.features.filter(f=>f.id===(query.word?'word:'+query.word:'cluster:'+query.cluster))].map(f=>[f.id,f])).values()]})),selected:countryAnalysis,unknownCountryQuestions:geography.unknownCountryQuestions,method:geography.method},
       trend:questionTrend(recipientBase.filter(hasCountry),recipientBase.filter(q=>hasCountry(q)&&hasTopic(q)),query,availability),questions:selected.slice(query.offset,query.offset+query.limit).map(present),offset:query.offset,limit:query.limit,nextOffset:query.offset+query.limit<selected.length?query.offset+query.limit:null,
       availability,coverage:{undatedQuestions:a.undatedQuestions,undatedQuestionsScope:'All saved questions; excluded from date-window analysis because tabling document_date is unavailable',indexComplete:a.status.complete,truncated:a.truncated,scope:'Saved term-10 question sources, with all explicitly supplied authors. Country, gender and age demographics cover only people on the current saved MEP roster. Political groups count author-question contributions at tabling.',servingGeneration:a.status.servingGeneration,sourceCounts:a.status.sourceCounts,rosterFetchedAt:a.status.rosterFetchedAt,lastSuccessfulRefresh:a.status.lastSuccessfulRefresh,pendingSpeechRecoveries:a.status.pendingSpeechRecoveries?.count||0,sourceFetchedFrom:a.questions.map(q=>q.fetchedAt).filter(Boolean).sort()[0]||null,sourceFetchedTo:a.questions.map(q=>q.fetchedAt).filter(Boolean).sort().at(-1)||null},
