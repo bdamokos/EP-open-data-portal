@@ -328,3 +328,45 @@ test('background demographic recovery invalidates assembled and shared metadata 
   assert.equal(recovered.stats.demographicEvidence['257043'].bday.status,'available');
  } finally {store.close();rmSync(directory,{recursive:true,force:true});}
 });
+
+test('dated groups resolve once per person and day per query without sharing mutable statistics',async t=>{
+  const directory=mkdtempSync(path.join(os.tmpdir(),'question-dated-groups-')),store=new ActivityStore(directory,{clock:now});
+  t.after(()=>{store.close();rmSync(directory,{recursive:true,force:true});});
+  store.acquire();const {generation}=store.beginCycle();
+  store.setMembers([{id:'1',countryCode:'IT'},{id:'2',countryCode:'FR'}]);
+  for(const [i,date] of ['2026-10-01','2026-10-01','2026-10-02'].entries()) {
+    const identifier='E-10-2026-00000'+(i+1);
+    store.putSource(generation,'/parliamentary-questions/'+identifier,'document',{identifier,work_type:'def/QUESTION_WRITTEN',document_date:date,title_dcterms:{en:'Water safety'},creator:['person/1','person/2']},fixture.verifiedAt);
+  }
+  const service=new QuestionInsights(store,{clock:now,loadMetadata:async()=>new Map(),loadQuestionBodies:async()=>new Map()});
+  const query=insightQuery(new URLSearchParams(),{now:now()});
+  const analysis=await service.analysis(query),calls=[];
+  const groupOn=(id,date)=>{
+    calls.push([id,date]);
+    if(id==='2')return 'unavailable';
+    return {code:date==='2026-10-01'?'PPE':'Renew'};
+  };
+  service.analysis=async()=>({...analysis,groupOn,groupCodes:new Set(['PPE','Renew'])});
+  const all=await service.query(query);
+  assert.equal(calls.length,4);
+  assert.equal(all.stats.groupContributions.unavailable,3);
+  assert.deepEqual(all.stats.groupContributions.rows.map(row=>[row.label,row.count]),[['PPE',2],['Renew',1]]);
+  assert.deepEqual(all.selectedStats,all.stats);
+  all.selectedStats.groupContributions.rows[0].count=0;
+  all.selectedStats.dimensions.age.length=0;
+  assert.equal(all.stats.groupContributions.rows[0].count,2);
+  assert.equal(all.stats.dimensions.age.length,1);
+
+  calls.length=0;
+  const italy=await service.query({...query,country:'IT'});
+  assert.equal(calls.length,4);
+  assert.equal(italy.counts.selectedQuestions,3);
+  assert.equal(italy.stats.groupContributions.total,6);
+  assert.equal(italy.selectedStats.groupContributions.total,3);
+  assert.equal(italy.selectedStats.uniquePeople,1);
+  calls.length=0;
+  const ppe=await service.query({...query,group:'PPE'});
+  assert.equal(calls.length,4);
+  assert.equal(ppe.selectedStats.groupContributions.total,2);
+  assert.equal(ppe.questions[0].authors[0].affiliationGroup,'PPE');
+});

@@ -5,16 +5,21 @@ import {documentFiles} from './activity-index-model.mjs';
 import {finishWork} from './cooperative-work.mjs';
 
 const connectors=new Set('of the and for on to in'.split(' '));
-const boilerplate=new Set(['european commission','european parliament','european union','member state','member states','eu member states','eu rules','eu legislation','eu law','new eu','use of eu','written question','oral question','question for written answer']);
+const boilerplate=new Set(['european commission','european parliament','european union','member state','member states','eu member states','eu rules','eu legislation','eu law','new eu','use of eu','written question','oral question','question for written answer'].map(label=>label.replaceAll(' ','-')));
 const introductions=new Set('support supporting funding compliance the a an is are does will can what why how which has should in with under from at into towards between across regarding concerning application implementation revision impact ensuring need lack request question response situation possible action protection enforcement extension follow enforce implementing implement amend amending protect protecting strengthen strengthening ensure uphold'.split(' '));
 const ending=/^(?:Act|Directive|Regulation|Court|Programme|Statute|Justice|Rights|Law)$/u;
 const key=label=>label.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^\p{L}]+/gu,'-').replace(/^-|-$/g,'');
 const escape=text=>text.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
-const words=text=>[...String(text||'').normalize('NFKC').matchAll(/\p{L}[\p{L}\p{M}’'-]*/gu)].map(m=>({text:m[0],lower:m[0].toLowerCase(),start:m.index,end:m.index+m[0].length}));
+const words=text=>[...text.matchAll(/\p{L}[\p{L}\p{M}’'-]*/gu)].map(m=>({text:m[0],lower:m[0].toLowerCase(),start:m.index,end:m.index+m[0].length}));
 const titled=w=>/^\p{Lu}/u.test(w.text)&&w.text.replace(/[^\p{L}]/gu,'').length>=2&&!connectors.has(w.lower);
 
 export function capitalPhrases(value,{title=false}={}) {
-  const text=String(value||'').normalize('NFKC'),tokens=words(text),result=[];
+  const text=String(value||'').normalize('NFKC');
+  return capitalPhrasesFromTokens(text,words(text),title);
+}
+
+function capitalPhrasesFromTokens(text,tokens,title) {
+  const result=[];
   const substantive=tokens.filter(w=>!connectors.has(w.lower)),titleCase=title&&substantive.length>4&&substantive.every(titled);
   for(let i=0;i<tokens.length;i++) {
     const first=tokens[i];if(!titled(first)||introductions.has(first.lower))continue;
@@ -27,9 +32,10 @@ export function capitalPhrases(value,{title=false}={}) {
       end=j;content++;
     }
     if(content<2)continue;
-    const label=text.slice(first.start,tokens[end].end).replace(/[’']s$/u,''),token=key(label);
     const namedType=tokens.slice(i,end+1).some(w=>/^(?:Act|Directive|Regulation|Court|Programme|Statute|Pact|Convention|Market)$/u.test(w.text));
-    if(token.length>39||token.length<3||boilerplate.has(token.replaceAll('-',' '))||(!namedType&&/^(?:EU|European|International|National|Member)$/u.test(tokens[end].text))||(titleCase&&!namedType))continue;
+    if(!namedType&&(titleCase||/^(?:EU|European|International|National|Member)$/u.test(tokens[end].text)))continue;
+    const label=text.slice(first.start,tokens[end].end).replace(/[’']s$/u,''),token=key(label);
+    if(token.length>39||token.length<3||boilerplate.has(token))continue;
     result.push({key:token,label,kind:'capitalized-phrase'});i=end;
   }
   return result;
@@ -44,19 +50,36 @@ export function* phraseModelSteps(questions,{bodies=new Map(),stopwords=new Set(
     const title=q.titles?.en||'',body=bodies.get(q.id),texts=[title,...(body?.paragraphs||[])],seenWords=new Set(),seenGrams=new Map();
     for(let i=0;i<texts.length;i++) {
       if(processedTokens>=200000)break;
-      const text=texts[i].slice(0,i===0?2000:20000);for(const p of capitalPhrases(text,{title:i===0}))add(p,q.id,i>0);
-      const ts=words(text).slice(0,Math.min(i===0?128:512,200000-processedTokens));processedTokens+=ts.length;for(const w of ts)seenWords.add(w.lower);
-      for(let start=0;start<ts.length;start++)for(let n=2;n<=4&&start+n<=ts.length;n++) {
-        const seq=ts.slice(start,start+n),first=seq[0],last=seq.at(-1),label=seq.map(w=>w.lower).join(' '),token=key(label);
-        if(first.lower.length<3||last.lower.length<3||stopwords.has(first.lower)||stopwords.has(last.lower)||introductions.has(first.lower)||boilerplate.has(token.replaceAll('-',' '))||token.length>39)continue;
-        if(seq.some((w,j)=>j&& !/^\s+$/u.test(text.slice(seq[j-1].end,w.start))))continue;
-        if(seq.slice(1,-1).some(w=>stopwords.has(w.lower)&&!connectors.has(w.lower)))continue;
-        seenGrams.set(token,{label,terms:seq.map(w=>w.lower)});
+      const text=texts[i].slice(0,i===0?2000:20000),normalized=text.normalize('NFKC'),ts=words(normalized);
+      for(const p of capitalPhrasesFromTokens(normalized,ts,i===0))add(p,q.id,i>0);
+      ts.length=Math.min(ts.length,i===0?128:512,200000-processedTokens);
+      processedTokens+=ts.length;
+      for(const w of ts)seenWords.add(w.lower);
+      for(let start=0;start<ts.length-1;start++) {
+        const first=ts[start].lower;
+        if(first.length<3||stopwords.has(first)||introductions.has(first))continue;
+        for(let end=start+1;end<ts.length&&end<start+4;end++) {
+          const last=ts[end].lower;
+          // A broken gap or non-connector stopword also rules out every extension.
+          if(!/^\s+$/u.test(text.slice(ts[end-1].end,ts[end].start)))break;
+          if(stopwords.has(last)){if(!connectors.has(last))break;continue;}
+          if(last.length<3)continue;
+          // Spaces separate independently normalized words. Reuse their keys
+          // across overlapping windows, but keep the original terms for scoring.
+          let token='';
+          for(let j=start;j<=end;j++) {
+            const part=ts[j].key??=key(ts[j].lower);
+            if(part)token+=token?'-'+part:part;
+          }
+          if(token.length>39)break;
+          if(boilerplate.has(token))continue;
+          seenGrams.set(token,ts.slice(start,end+1).map(w=>w.lower));
+        }
       }
       yield;
     }
     for(const w of seenWords)wordCounts.set(w,(wordCounts.get(w)||0)+1);
-    for(const [token,g] of seenGrams){if(!grams.has(token)&&grams.size>=100000)continue;const old=grams.get(token)||{...g,ids:new Set()};old.ids.add(q.id);grams.set(token,old);}
+    for(const [token,terms] of seenGrams){if(!grams.has(token)&&grams.size>=100000)continue;const old=grams.get(token)||{terms,ids:new Set()};old.ids.add(q.id);grams.set(token,old);}
     yield;
   }
   const total=questions.length||1;
@@ -65,7 +88,7 @@ export function* phraseModelSteps(questions,{bodies=new Map(),stopwords=new Set(
     const count=g.ids.size;if(count<minCount||count/total>maxShare)continue;
     const p=count/total,association=Math.log(p/g.terms.reduce((v,w)=>v*(wordCounts.get(w)||1)/total,1))/(-(g.terms.length-1)*Math.log(p));
     if(association<.45)continue;
-    if(!candidates.has(token))candidates.set(token,{key:token,label:g.label,kind:'recurring-phrase',ids:g.ids,inBody:false});
+    if(!candidates.has(token))candidates.set(token,{key:token,label:g.terms.join(' '),kind:'recurring-phrase',ids:g.ids,inBody:false});
   }
   const phrases=[...candidates.values()].sort((a,b)=>b.ids.size-a.ids.size||b.label.length-a.label.length||a.key.localeCompare(b.key)).slice(0,2000);
   const labels=Object.fromEntries(phrases.map(p=>[p.key,p.label]));
