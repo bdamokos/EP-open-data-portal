@@ -1,5 +1,6 @@
 import {performance} from 'node:perf_hooks';
 import {copyFastReadProgress,projectionTables} from './generation-copy.mjs';
+import {amendmentPruneProjections,generationPruneRanges,invalidateAmendmentPrune,withAmendmentPruneGuard} from './generation-prune.mjs';
 import {amendmentSnapshotSource} from './amendments-store.mjs';
 import {groupVoiceSource} from './group-voices-store.mjs';
 import {questionFileBackfillDue} from './activity-read-projections.mjs';
@@ -17,7 +18,11 @@ const MARKER='generationBegin';
 // follow commit time and bytes. That also bounds how long shutdown waits on a
 // synchronous commit, and the temporary copy SQLite holds of a batch.
 const BATCH={initial:50,min:10,max:2000,targetMs:1000,bytes:16*1024*1024};
-const PRUNED=['sources','items','amendments'].map(table=>({step:'prune',table,prune:true}));
+// Prune projections independently, including orphans. Their positions in the
+// saved plan ensure an older writer cannot resume inside a guarded delete.
+const PRUNED=['sources','items',...amendmentPruneProjections,'amendments'].map(table=>({
+  step:'prune'+table.replace(/(^|_)(.)/g,(_,prefix,letter)=>letter.toUpperCase()),table,prune:true,
+}));
 // Tables without a primary key name their range key here.
 const RANGE_KEYS={procedure_event_reads:'source_key'};
 const STEPS=[
@@ -69,14 +74,24 @@ function copyBatch(db,{table,literal},generation,active,cursor,rows,bytes) {
   return next;
 }
 function pruneBatch(db,table,active,generation,batch) {
+  const amendments=table===amendmentStorage(db).table;
   let changes=0;
-  for(const [where,args] of [['generation<?',[active]],['generation>? AND generation<?',[active,generation]],['generation>?',[generation]]]) {
+  for(const [where,args] of generationPruneRanges(active,generation)) {
+    if(amendments) {
+      // A guard covers exactly one discarded generation. Re-seek on the next
+      // batch even after a short delete: the range may contain other generations.
+      const discard=db.prepare(`SELECT generation FROM ${table} WHERE ${where} LIMIT 1`).get(...args)?.generation;
+      if(discard===undefined)continue;
+      changes=withAmendmentPruneGuard(db,discard,()=>Number(db.prepare(`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE generation=? LIMIT ?)`).run(discard,batch).changes));
+      break;
+    }
     changes+=Number(db.prepare(`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${where} LIMIT ?)`).run(...args,batch-changes).changes);
     if(changes>=batch)break;
   }
+  if(changes&&(amendments||amendmentPruneProjections.includes(table)))invalidateAmendmentPrune(db);
   if(table==='amendment_rows')collectAmendmentBodies(db);
   if(table==='source_rows')collectSourceBodies(db);
-  return changes<batch;
+  return amendments?changes===0:changes<batch;
 }
 const allTables=[...new Set(STEPS.map(stage=>stage.table))].reverse(),GENERATION_DISCARD_BATCH=200;
 const physicalTable=(table,amendments,sources)=>table==='amendments'?amendments:table==='sources'?sources:table;
@@ -165,8 +180,13 @@ export function beginGenerationInBatches(store,{pause,batch,batchBytes=BATCH.byt
         if(cursor===undefined)advance();
         else next.cursor=cursor;
       }
-      next.steps={...state.steps,[stage.step]:(state.steps[stage.step]||0)+Math.round(performance.now()-started)};
+      const elapsed=Math.round(performance.now()-started);
+      next.steps={...state.steps,[stage.step]:(state.steps[stage.step]||0)+elapsed};
       next.readBytes=readBytes(readStart,stage.step,state.readBytes);
+      if(stage.prune) {
+        next.steps.prune=(state.steps.prune||0)+elapsed;
+        if(next.readBytes)next.readBytes.prune=PRUNED.reduce((sum,{step})=>sum+(next.readBytes[step]||0),0);
+      }
       state=next;
     });
   }

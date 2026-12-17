@@ -6,6 +6,7 @@ import path from 'node:path';
 import {ActivityStore} from './activity-index-store.mjs';
 import {ActivityWorker} from './activity-index-worker.mjs';
 import {amendmentGeneration} from './amendments-store.mjs';
+import {migrateAmendmentBodies} from './migrate-amendment-bodies.mjs';
 import {prepareIndexes} from './migrate-indexes.mjs';
 
 const at='2026-11-02T02:00:00Z',instant=()=>Date.parse(at);
@@ -150,6 +151,80 @@ test('a partly built generation from a different copy plan is restarted, not res
 const rowCount=(store,table,generation)=>store.db.prepare(`SELECT COUNT(*) n FROM ${table} WHERE generation=?`).get(generation).n;
 const stopWhen=(store,ready)=>()=>{if(ready(store))throw new Error('stop');};
 const copied=(table,generation=3)=>store=>rowCount(store,table,generation)>0;
+
+function pruneFixture(t,shared) {
+  const directory=base(t),store=open(directory);
+  try {
+    // Shared references, a second obsolete generation with a unique body, and
+    // projections whose original source rows no longer exist.
+    store.db.exec(`INSERT INTO amendments SELECT 1,id,target,date,outcome,body FROM amendments WHERE generation=2;
+      INSERT INTO amendment_targets SELECT 1,id,body FROM amendment_targets WHERE generation=2;
+      INSERT INTO amendments VALUES (0,'gone','gone','2026-10-10','unknown','{"number":8}');
+      INSERT INTO amendment_read_flags SELECT 8,id,target,wording,proposer,splits,freshness FROM amendment_read_flags WHERE generation=2;`);
+  } finally {store.close();}
+  if(shared)migrateAmendmentBodies({activityDirectory:directory,clock:instant,log:()=>{}});
+  return directory;
+}
+
+for(const shared of [false,true])test(`bounded ${shared?'shared':'legacy'} amendment prune resumes after orphan cleanup and a failed guarded delete`,t=>{
+  const directory=pruneFixture(t,shared),atomic=expected(t,directory),working=clone(t,directory);
+  const table=shared?'amendment_rows':'amendments',guard='amendmentPruneGeneration',revision='amendmentMutationRevision';
+  let store=open(working);
+  try {
+    const active=rowCount(store,table,2),before=store.get(revision);
+    const remaining=rowCount(store,'amendment_read_flags',8);
+    assert.throws(()=>store.beginCycle({batch:2,pause:()=>{
+      assert.equal(store.get(guard),null);
+      const n=rowCount(store,'amendment_read_flags',8);
+      assert.ok(remaining-n<=2);
+      if(n<remaining)throw Error('interrupted orphan cleanup');
+    }}),/interrupted orphan cleanup/);
+    assert.ok(store.get(revision)>before);
+    assert.equal(rowCount(store,table,1),active);
+    assert.equal(rowCount(store,table,2),active);
+    store.close();store=open(working);
+    store.db.exec(`CREATE TEMP TRIGGER fail_batch BEFORE DELETE ON ${table} BEGIN
+      SELECT RAISE(ABORT,'missing guard') WHERE (SELECT value FROM meta WHERE key='amendmentPruneGeneration') IS NOT CAST(OLD.generation AS TEXT);
+      SELECT RAISE(ABORT,'forced rollback'); END`);
+    assert.throws(()=>store.beginCycle({batch:2}),/forced rollback/);
+    assert.equal(store.get(guard),null);
+    assert.equal(rowCount(store,table,1),active);
+    assert.equal(rowCount(store,table,0),1);
+    for(const projection of ['amendment_contributors','amendment_read_flags','amendment_page_reads','amendment_target_reads','amendment_procedure_targets'])
+      assert.equal(store.db.prepare(`SELECT COUNT(*) n FROM ${projection} WHERE generation<>2`).get().n,0,projection);
+    store.close();store=open(working);
+    const previous=store.get(revision);
+    assert.throws(()=>store.beginCycle({batch:2,pause:()=>{
+      assert.equal(store.get(guard),null);
+      if(rowCount(store,table,1)<active)throw Error('interrupted delete');
+    }}),/interrupted delete/);
+    assert.equal(rowCount(store,table,1),active-2);
+    assert.ok(store.get(revision)>previous);
+    store.close();store=open(working);
+    assert.deepEqual(store.beginCycle({batch:2}),atomic.cycle);
+    assert.deepEqual(dump(store),atomic.dump);
+    assert.equal(store.get(guard),null);
+  } finally {store.close();}
+});
+
+test('rollback during projection pruning leaves active and working generations intact',t=>{
+  const directory=pruneFixture(t,true),store=open(directory);
+  try {
+    const n=rowCount(store,'amendment_contributors',1);
+    assert.throws(()=>store.beginCycle({batch:1,pause:stopWhen(store,s=>rowCount(s,'amendment_contributors',1)<n)}),/stop/);
+    const cycle=store.beginCycle({batched:false});
+    assert.equal(cycle.generation,4);
+    assert.equal(rowCount(store,'amendment_contributors',1),0);
+    for(const generation of [2,4]) {
+      // A stale marker may now identify either protected generation.
+      store.set('generationBegin',{generation,discard:true});
+      const before=dump(store);
+      assert.deepEqual(store.beginCycle(),cycle);
+      assert.deepEqual(dump(store),before);
+      assert.equal(rowCount(store,'amendment_contributors',generation),n);
+    }
+  } finally {store.close();}
+});
 
 test('a discarded copy stays out of adoption until its rows are gone, and the active snapshot survives',t=>{
   for(const reason of ['changed-source','ineligible']) {
@@ -314,7 +389,9 @@ test('a batched begin logs the bytes each step read',{skip:process.platform!=='l
     store.beginCycle({batch:2});
     const line=lines.find(parts=>parts[0]==='[generation-begin]');assert(line);
     const report=JSON.parse(line[1]);
-    for(const step of ['prune','sources','amendments','finish'])assert.equal(typeof report.readMiB[step],'number',step);
+    const prune=['pruneSources','pruneItems','pruneAmendmentContributors','pruneAmendmentReadFlags','pruneAmendmentPageReads','pruneAmendmentProcedureTargets','pruneAmendmentTargetReads','pruneAmendments'];
+    for(const step of ['prune',...prune,'sources','amendments','finish'])assert.equal(typeof report.readMiB[step],'number',step);
+    assert.equal(report.steps.prune,prune.reduce((total,step)=>total+report.steps[step],0));
     // Resume state carries the totals, and a finished rotation clears it.
     assert.equal(store.get('generationBegin'),null);
   } finally {store.close();}
