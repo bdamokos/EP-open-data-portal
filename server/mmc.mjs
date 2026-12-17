@@ -131,7 +131,7 @@ async function speechForMedia(id) {
   if (!speechPattern.test(id)) throw new HttpError(400, 'invalid_speech', 'Invalid speech identifier.');
   if (booleanFromEnvironment('ACTIVITY_INDEX_ENABLED')) {
     const store = activityIndex().store;
-    const saved = store.db.prepare('SELECT body FROM items WHERE generation=? AND source_key=? LIMIT 1').get(store.status().servingGeneration, '/speeches/' + id);
+    const saved = store.db.prepare('SELECT body FROM items WHERE generation=? AND source_key=? LIMIT 1').get(store.servingGeneration?.() ?? store.status().servingGeneration, '/speeches/' + id);
     if (saved) {
       const row=JSON.parse(saved.body);
       return { id:row.sourceId, date:row.date, start:row.start, end:row.end, kind:row.speechKind };

@@ -69,7 +69,7 @@ export function storySitting(day,{store,sharedHistory}={}) {
 }
 
 export async function projectWeekVoteFacts(ids,{store=null,snapshots=sittingSnapshots}={}) {
-  const generation=store?.status().servingGeneration,sharedHistory=generation?groupHistorySnapshot(store,generation):null;
+  const generation=store?.servingGeneration?.()??store?.status().servingGeneration,sharedHistory=generation?groupHistorySnapshot(store,generation):null;
   const votes=[],storyVotes=[],agenda=new Map();let completeVotes=true;
   for(const id of ids) {
     // A one-shot worker visits each sitting once and should release it on
