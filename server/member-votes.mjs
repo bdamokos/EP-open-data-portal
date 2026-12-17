@@ -10,7 +10,8 @@ import {requestSignal,runWithRequestSignal,sharedRequest,waitForRequest,isLocalR
 import {holdMemberSitting,projectMemberSitting,memberVoteAlignment,memberVotePeriodRow,memberVotePeriodSubject,memberVotePageRow,memberVotePageSubject} from './member-votes-model.mjs';
 import {mergeSourceNodes,sourceNodeKey,decisionSourceConflicts} from './vote-evidence.mjs';
 import {collectVoteChairs} from './vote-chairs.mjs';
-import {sittingSnapshots,SITTING_CALENDAR_VERSION,SnapshotDecodeBudgetError} from './sitting-snapshot-store.mjs';
+import {sittingSnapshots,SITTING_CALENDAR_VERSION,SnapshotDecodeBudgetError,retryableSnapshotRefresh,sameSnapshotDeclarations,staleSnapshotSources,validSnapshotSources} from './sitting-snapshot-store.mjs';
+import {calendarYearWithFallback} from './vote-periods.mjs';
 import {sittingConfirmationDay} from './refresh-policy.mjs';
 
 export const MEMBER_VOTES_VERSION=16;
@@ -27,7 +28,6 @@ const monday=value=>dayOffset(value,-((new Date(value+'T12:00:00Z').getUTCDay()+
 const tail=value=>String(value?.id||value||'').split('/').at(-1);
 const relative=value=>String(value?.id||value||'').replace(/^https?:\/\/data\.europarl\.europa\.eu\//,'');
 const refs=value=>(Array.isArray(value)?value:value==null?[]:[value]).map(relative);
-const digest=json=>createHash('sha256').update(json).digest('hex');
 const volatileFields=new Set(['fetchedAt','catalogue','stale','refreshInProgress','refreshError']);
 const metadataKey=new RegExp('"('+[...volatileFields].join('|')+')":');
 function periodIdentity(value) {
@@ -68,9 +68,41 @@ function periodIdentity(value) {
   record(value);
   return {id:hash.digest('hex'),bytes};
 }
-// Compare the declared result set, preserving absent versus explicit empty lists.
-const sittingDeclarations=node=>digest(JSON.stringify(node?.consists_of==null?null:[...new Set(refs(node.consists_of))].sort()));
 const errorInfo=error=>({code:error?.code||'vote_source_unavailable',message:error?.message||'Parliament source could not be read.'});
+const sourceStreams=['decisions','namedDecisions','results','agenda'];
+const sittingSources=['decisions','results','agenda'];
+export const sittingRefreshFailure=day=>{
+  const errors=sourceStreams.map(key=>day.coverage[key].error).filter(Boolean);
+  return errors.every(retryableSnapshotRefresh)?errors[0]:null;
+};
+
+export function matchesRetainedSitting(saved,id,node,day){
+  const retained=saved?.day,entry=saved?.catalogue?.nodes?.[0];
+  if(!saved?.node||!identifiedPlenarySitting(saved.node)||!isPlenarySitting(saved.node)||saved.node.activity_id!==id||
+    !entry||saved.catalogue.nodes.length!==1||!identifiedPlenarySitting(entry)||!isPlenarySitting(entry)||entry.activity_id!==id||
+    !sameSnapshotDeclarations(entry,saved.node)||saved.catalogue.coverage?.state!=='complete'||!validSnapshotSources(saved.catalogue.coverage.sources)||
+    retained?.sittingId!==id||retained.date!==saved.node.activity_date||retained.coverage?.completeness?.complete!==true||
+    !sourceStreams.every(key=>retained.coverage[key]?.state==='complete'&&validSnapshotSources(retained.coverage[key].sources))||
+    !sittingSources.every(key=>Array.isArray(retained[key])&&validSnapshotSources(retained.sources?.[key]))||
+    retained.decisions.length!==retained.coverage.observedDecisionCount||
+    retained.chairing&&!validSnapshotSources(retained.chairing.sources)||node&&!sameSnapshotDeclarations(saved.node,node))return false;
+  if(!day)return true;
+  if(day.coverage.completeness.invalidSourceIds.length||day.coverage.completeness.conflictingDecisionIds.length||day.conflictingResults.length)return false;
+  const results=new Map(saved.day.results.map(result=>[relative(result.id),result]));
+  return (day.coverage.results.state!=='complete'||day.results.length===results.size)&&day.results.every(result=>{
+    const previous=results.get(relative(result.id));
+    return previous&&sameSnapshotDeclarations(previous,result);
+  });
+}
+
+function staleSitting(day,error){
+  const sources=Object.fromEntries(sittingSources.map(key=>[key,staleSnapshotSources(day.sources[key],error)]));
+  const coverage={...day.coverage};
+  for(const key of sourceStreams)coverage[key]={...coverage[key],sources:staleSnapshotSources(coverage[key].sources,error)};
+  const chairing=day.chairing&&{...day.chairing,sources:staleSnapshotSources(day.chairing.sources,error)};
+  if(chairing)coverage.chairing={...coverage.chairing,sources:chairing.sources};
+  return {...day,sources,coverage,chairing};
+}
 
 export function memberVotesQuery(search,{now=Date.now()}={}) {
   const allowed=['lang','week','sitting','limit','offset','decision','snapshot','positions','alignment','view'];
@@ -96,11 +128,11 @@ export function memberVotesQuery(search,{now=Date.now()}={}) {
 export class MemberVotes extends VoteSourceReader {
   constructor({request=odp,clock=Date.now,limits={},meetings,readChairs=collectVoteChairs,snapshots=request===odp?sittingSnapshots:null}={}){super();this.diskSnapshots=snapshots;this.readChairs=readChairs;this.meetings=meetings||(request===odp&&clock===Date.now&&!Object.keys(limits).length?meetingsReader:new MeetingsReader({request,clock,limits}));this.request=request;this.clock=clock;this.limits={...MEMBER_VOTES_LIMITS,...limits};this.periods=new Map();this.snapshots=new Map();this.pending=new Map();this.cacheBytes=0;this.views=new InsightViewCache({directory:null,writable:false,clock,freshMs:Infinity,maxEntries:16,maxBytes:16*1024*1024,maxRecordBytes:MEMBER_VOTES_PERIOD_RESPONSE_BYTES});}
 
-  readRetained(kind,version,id,budget){
+  readRetained(kind,version,id,budget,options){
     if(!this.diskSnapshots)return null;
     const decodedBudget=budget.decodedBudget??={remainingBytes:this.limits.retainedBytes};
     const remaining=decodedBudget.remainingBytes;
-    const saved=this.diskSnapshots.read(kind,version,id,{decodedBudget});
+    const saved=this.diskSnapshots.read(kind,version,id,{...options,decodedBudget});
     // Alternate readers can supply already-decoded records.
     if(saved&&decodedBudget.remainingBytes===remaining){
       const bytes=Buffer.byteLength(JSON.stringify(saved));
@@ -108,6 +140,14 @@ export class MemberVotes extends VoteSourceReader {
       decodedBudget.remainingBytes-=bytes;
     }
     return saved;
+  }
+
+  readLastGoodSitting(id,budget,error,node,day){
+    if(!retryableSnapshotRefresh(error))return null;
+    requestSignal()?.throwIfAborted();
+    const saved=this.readRetained('votes',MEMBER_VOTE_SNAPSHOT_VERSION,id,budget,{lastGood:true});
+    if(!matchesRetainedSitting(saved,id,node,day))return null;
+    return {...saved,catalogue:{...saved.catalogue,coverage:{...saved.catalogue.coverage,sources:staleSnapshotSources(saved.catalogue.coverage.sources,error)}},day:staleSitting(saved.day,error)};
   }
 
   async catalogue(query,budget) {
@@ -125,6 +165,13 @@ export class MemberVotes extends VoteSourceReader {
         const bytes=Buffer.byteLength(JSON.stringify(record.payload));if(bytes>this.limits.sourceBytes||budget.bytes+bytes>this.limits.periodBytes)throw new HttpError(502,'vote_source_size','Parliament sitting exceeds the bounded source size.');budget.bytes+=bytes;
         Object.assign(coverage,{state:'complete',pages:1,rows:1,stopReason:'end',sources:[sourceEvidence(record,record.payload)]});return {nodes,coverage};
       }catch(error){
+        try {
+          const saved=this.readLastGoodSitting(query.sitting,budget,error);
+          if(saved){budget.savedSitting=saved;return saved.catalogue;}
+        }catch(failure){
+          if(!(failure instanceof SnapshotDecodeBudgetError))throw failure;
+          error=failure;
+        }
         if(isLocalRequestFailure(error))throw error;
         coverage.error=error instanceof SnapshotDecodeBudgetError?{code:'vote_snapshot_size',message:error.message}:errorInfo(error);
         coverage.stopReason='error';
@@ -138,16 +185,21 @@ export class MemberVotes extends VoteSourceReader {
       let result;
       try{
         result=this.readRetained('calendar',SITTING_CALENDAR_VERSION,String(selectedYear),budget);
+        if(!result){
+          const id=String(selectedYear);
+          this.diskSnapshots?.enqueue('calendar',SITTING_CALENDAR_VERSION,id);
+          result=await calendarYearWithFallback(selectedYear,()=>this.meetings.year(selectedYear),{
+            readLastGood:()=>this.readRetained('calendar',SITTING_CALENDAR_VERSION,id,budget,{lastGood:true}),
+            account:live=>{
+              if(budget.bytes+live.bytes>this.limits.periodBytes)throw new HttpError(502,'vote_period_budget','The selected period exceeds the bounded source budget.');
+              budget.bytes+=live.bytes;
+            }
+          });
+        }
       }catch(error){
         if(!(error instanceof SnapshotDecodeBudgetError))throw error;
         coverage={...coverage,state:coverage.pages?'partial':'unavailable',stopReason:'error',error:{code:'vote_snapshot_size',message:error.message}};
         break;
-      }
-      if(!result){
-        this.diskSnapshots?.enqueue('calendar',SITTING_CALENDAR_VERSION,String(selectedYear));
-        result=await this.meetings.year(selectedYear);
-        if(budget.bytes+result.bytes>this.limits.periodBytes)throw new HttpError(502,'vote_period_budget','The selected period exceeds the bounded source budget.');
-        budget.bytes+=result.bytes;
       }
       nodes.push(...result.nodes);coverage={...result.coverage,pages:coverage.pages+result.coverage.pages,rows:nodes.length,sources:[...coverage.sources,...result.coverage.sources]};
       if(coverage.state!=='complete')break;
@@ -159,11 +211,25 @@ export class MemberVotes extends VoteSourceReader {
   }
 
   async sitting(node,budget){
-    const sittingId=node.activity_id,date=node.activity_date;
+    const sittingId=node.activity_id;
     const saved=budget.savedSitting?.node.activity_id===sittingId?budget.savedSitting:this.readRetained('votes',MEMBER_VOTE_SNAPSHOT_VERSION,sittingId,budget);
-    const changedDeclarations=saved&&sittingDeclarations(node)!==sittingDeclarations(saved.node);
+    const changedDeclarations=saved&&!sameSnapshotDeclarations(node,saved.node);
     if(saved&&!changedDeclarations)return saved.day;
     this.diskSnapshots?.enqueue('votes',MEMBER_VOTE_SNAPSHOT_VERSION,sittingId,{changedDeclarations:Boolean(changedDeclarations)});
+    let day;
+    try{day=await this.collectSitting(node,budget);}
+    catch(error){
+      const fallback=!changedDeclarations&&this.readLastGoodSitting(sittingId,budget,error,node);
+      if(fallback)return fallback.day;
+      throw error;
+    }
+    const failure=sittingRefreshFailure(day);
+    const fallback=!changedDeclarations&&failure&&this.readLastGoodSitting(sittingId,budget,failure,node,day);
+    return fallback?fallback.day:day;
+  }
+
+  async collectSitting(node,budget){
+    const sittingId=node.activity_id,date=node.activity_date;
     const failure=new AbortController(),signal=AbortSignal.any([requestSignal(),failure.signal].filter(Boolean));
     // A local failure ends this collection, so sibling reads must lose their
     // ownership too, before sharedRequest disposes the collection deadline.
@@ -320,7 +386,11 @@ export class MemberVotes extends VoteSourceReader {
       if(bytes>this.limits.cacheBytes)throw new HttpError(503,'vote_snapshot_size','The bounded period snapshot is too large to retain. Choose a single sitting.');
       requestSignal()?.throwIfAborted();
       for(const day of value.days)holdMemberSitting(day);
-      if(!this.snapshots.has(id)){this.snapshots.set(id,{at:this.clock(),value,bytes});this.cacheBytes+=bytes;}
+      // The content ID survives a failed refresh and its eventual recovery.
+      // Keep freshness current for reads of either the period or the ID.
+      const previous=this.snapshots.get(id);
+      this.snapshots.set(id,{at:previous?.at??this.clock(),value,bytes});
+      this.cacheBytes+=bytes-(previous?.bytes??0);
       if(value.period.from)this.snapshotInputs.set(id,{sitting:value.period.sittingId,week:value.period.week});
       while(this.snapshotInputs.size>512)this.snapshotInputs.delete(this.snapshotInputs.keys().next().value);
       this.periods.set(key,{at:this.clock(),id});this.prune();return {...value,id};
@@ -333,7 +403,9 @@ export class MemberVotes extends VoteSourceReader {
     const snapshot=await this.snapshot(query);requestSignal()?.throwIfAborted();
     const {period,coverage}=snapshot;
     if(query.decision&&period.from&&(query.decision.slice(7,17)<period.from||query.decision.slice(7,17)>period.to))throw new HttpError(400,'decision_outside_period','Choose a decision in the resolved period.');
-    const key=[MEMBER_VOTES_VERSION,snapshot.id,id,query.language,query.view,query.positions,query.alignment,query.offset,query.limit,query.decision];
+    const freshness=snapshot.days.map(day=>[...Object.values(day.sources||{}).flat(),...(day.chairing?.sources||[])]
+      .map(({fetchedAt,stale,refreshInProgress,refreshError})=>[fetchedAt,stale,refreshInProgress,refreshError]));
+    const key=[MEMBER_VOTES_VERSION,snapshot.id,freshness,id,query.language,query.view,query.positions,query.alignment,query.offset,query.limit,query.decision];
     const load=async()=>{
     const projected=snapshot.days.map(day=>projectMemberSitting(day,id,query.language));
     const omitted=new Set(projected.flatMap(day=>day.omittedWhileChairing));

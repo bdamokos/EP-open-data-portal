@@ -8,7 +8,7 @@ import path from 'node:path';
 import {ActivityStore} from './activity-index-store.mjs';
 import {ActivityWorker} from './activity-index-worker.mjs';
 import {SittingSnapshotCollector,sittingSnapshotNextCheck,sittingSourcesConfirmed,pastSittingRecheckDelay} from './sitting-snapshot-collector.mjs';
-import {SittingSnapshotReader,SittingSnapshotHints,SnapshotDecodeBudgetError} from './sitting-snapshot-store.mjs';
+import {SittingSnapshotReader,SittingSnapshotHints,SnapshotDecodeBudgetError,SITTING_CALENDAR_VERSION} from './sitting-snapshot-store.mjs';
 import {decisionVotes} from './decision-votes.mjs';
 import {MemberVotes,memberVotesQuery,MEMBER_VOTE_SNAPSHOT_VERSION} from './member-votes.mjs';
 import {sittingConfirmationDay,DAY} from './refresh-policy.mjs';
@@ -67,6 +67,29 @@ test('lastGood reads keep a complete body after a failed or overdue refresh; ord
   assert(h.reader.read(...args,{lastGood:true}));
   h.store.db.prepare("UPDATE sitting_snapshots SET complete=0 WHERE kind='votes' AND id=?").run(SNAPSHOT_SITTING);
   assert.equal(h.reader.read(...args,{lastGood:true}),null);
+});
+
+test('background transient refresh failures keep complete vote and calendar bodies and apply backoff',async t=>{
+  let failing=false;
+  const h=setup(t,{fail(endpoint){
+    if(failing&&(endpoint==='/meetings'||endpoint.endsWith('/decisions')))
+      throw Object.assign(new Error('Parliament data is unavailable (500). Please try again.'),{code:'odp_unavailable',upstreamStatus:500});
+  }});
+  await drain(h);
+  const args=[['votes',MEMBER_VOTE_SNAPSHOT_VERSION,SNAPSHOT_SITTING],['calendar',SITTING_CALENDAR_VERSION,'2026']];
+  const get=h.store.db.prepare('SELECT body,checked_at,next_check,error FROM sitting_snapshots WHERE kind=? AND version=? AND id=?');
+  const original=args.map(key=>get.get(...key));
+  failing=true;h.advance(6*60*60_000);
+  await drain(h);
+  for(const [index,key] of args.entries()){
+    const row=get.get(...key);
+    assert.deepEqual(row.body,original[index].body);
+    assert.equal(row.checked_at,original[index].checked_at);
+    assert(row.next_check>h.clock());
+    assert.match(row.error,/\(500\)/);
+    assert.equal(h.reader.read(...key),null);
+    assert(h.reader.read(...key,{lastGood:true}));
+  }
 });
 
 test('the decoded allowance limits inflation before parsing and is only spent on successful reads',async t=>{

@@ -20,6 +20,26 @@ export class SnapshotDecodeBudgetError extends Error {
   constructor(){super('The retained snapshot exceeds the bounded period size.');}
 }
 
+export function retryableSnapshotRefresh(error){
+  if(!error||['request_timeout','request_cancelled'].includes(error.code))return false;
+  if(['upstream_busy','odp_rate_limited','vote_source_unavailable','vote_period_budget','vote_source_size','odp_size','ECONNRESET','ETIMEDOUT','ENOTFOUND','EAI_AGAIN'].includes(error.code))return true;
+  // Page coverage retains only the code and message of an ODP HTTP error.
+  const status=error.upstreamStatus??(error.code==='odp_unavailable'
+    ?Number(error.message?.match(/\((\d{3})\)/)?.[1]):error.status);
+  if(error.code!=='odp_unavailable'&&/^(odp_|vote_)/.test(error.code||''))return false;
+  return status===429||status>=500&&status<600||!error.code&&status===undefined;
+}
+
+export const staleSnapshotSources=(sources,error)=>sources.map(source=>({...source,stale:true,refreshInProgress:false,refreshError:error.message}));
+export const validSnapshotSources=sources=>Array.isArray(sources)&&sources.every(source=>
+  typeof source?.url==='string'&&Number.isFinite(Date.parse(source.fetchedAt))&&/^[a-f0-9]{64}$/.test(source.contentHash));
+
+// Absent declarations differ from an explicitly empty result or child set.
+const declarations=node=>JSON.stringify(node?.consists_of==null?null:[...new Set(
+  (Array.isArray(node.consists_of)?node.consists_of:[node.consists_of]).map(ref=>String(ref?.id||ref||'').replace(/^https?:\/\/data\.europarl\.europa\.eu\//,''))
+)].sort());
+export const sameSnapshotDeclarations=(left,right)=>declarations(left)===declarations(right);
+
 // Additive, generation-independent observations, prepared before HTTP startup.
 export function prepareSittingSnapshots(store) {
   store.assertWriter();

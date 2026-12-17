@@ -7,6 +7,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {gzipSync} from 'node:zlib';
 import {MemberVotes,memberVotes,MEMBER_VOTE_SNAPSHOT_VERSION,MEMBER_VOTES_LIMITS} from './member-votes.mjs';
 import {prepareSittingSnapshots,SittingSnapshotReader,SittingSnapshotHints,SITTING_CALENDAR_VERSION} from './sitting-snapshot-store.mjs';
+import {HttpError} from './http-utils.mjs';
 
 const API='https://data.europarl.europa.eu/api/v2';
 const sittingId='MTG-PL-2026-10-07';
@@ -203,5 +204,104 @@ test('member-votes HTTP contract retains actual positions, bounded snapshot pagi
     assert.deepEqual(unavailable.coverage.scannedSittingIds,[]);
     assert.deepEqual(calls,[]);
     assert.equal(hints.size,0);
+  });
+
+  await t.test('expired complete snapshots serve exact retained votes during refresh failures',async t=>{
+    const db=new DatabaseSync(':memory:');
+    t.after(()=>db.close());
+    prepareSittingSnapshots({db,assertWriter(){},set(){}});
+    const hints=new SittingSnapshotHints(),snapshots=new SittingSnapshotReader({db,clock,hints});
+    const catalogue=await fixture.service.catalogue({sitting:sittingId},{bytes:0}),node=catalogue.nodes[0];
+    const day=await fixture.service.sitting(node,{bytes:0});
+    const body=JSON.stringify({node,catalogue,day}),calendar={nodes:[node],coverage:{...catalogue.coverage,year:2026}};
+    const calendarBody=JSON.stringify(calendar);
+    const retain=(kind,version,id,json,next=clock())=>db.prepare('INSERT OR REPLACE INTO sitting_snapshots (kind,version,id,complete,next_check,body) VALUES (?,?,?,1,?,?)').run(kind,version,id,next,gzipSync(json));
+    retain('calendar',SITTING_CALENDAR_VERSION,'2026',calendarBody,clock()+1);
+    retain('votes',MEMBER_VOTE_SNAPSHOT_VERSION,sittingId,body,clock()+1);
+    const week=route+'?v='+API_VERSION+'&week=2026-10-05';
+    const busy=Object.assign(new HttpError(503,'upstream_busy','Rate limited'),{retryAfter:34});
+    const originError=Object.assign(new HttpError(502,'odp_unavailable','Parliament data is unavailable (500). Please try again.'),{upstreamStatus:500});
+    const rateLimit=new HttpError(429,'odp_rate_limited','Origin rate limit');
+    const calls=[];
+    let failure=null,oversized=false,changedChildren=false;
+    const bind=(limits={})=>{
+      const service=new MemberVotes({clock,snapshots,limits:{cacheMs:0,...limits},readChairs:async()=>null,request:async(endpoint,params)=>{
+        calls.push(endpoint);
+        if(failure&&(!changedChildren||params['vote-method']))throw failure;
+        const record=await fixture.service.request(endpoint,params);
+        if(oversized)record.payload.padding='x'.repeat(6*1024*1024);
+        if(changedChildren&&endpoint.endsWith('/vote-results'))record.payload.data[0].consists_of=[];
+        return record;
+      }});
+      memberVotes.query=service.query.bind(service);
+    };
+    bind();
+    const fresh=await (await fetch(week)).json();
+    const source=fresh.sittingSources[sittingId].results[0];
+    assert.equal(source.stale,false);
+    retain('votes',MEMBER_VOTE_SNAPSHOT_VERSION,sittingId,body);
+
+    for(const error of [busy,rateLimit,originError,new TypeError('fetch failed'),null]){
+      failure=error;oversized=!error;
+      const before=calls.length;
+      const response=await fetch(week);
+      assert.equal(response.status,200);
+      const fallback=await response.json();
+      assert(calls.length>before,'the expired observation triggers live acquisition first');
+      assert.equal(fallback.snapshotId,fresh.snapshotId);
+      assert.equal(fallback.coverage.collectionComplete,true);
+      assert.deepEqual(fallback.coverage.scannedSittingIds,[sittingId]);
+      assert.equal(fallback.pagination.recordedTotal,2);
+      assert.deepEqual(fallback.sittingSources[sittingId].results[0],{...source,stale:true,refreshError:error?.message||'Parliament vote data exceeds the bounded source size.'});
+      assert(fallback.coverage.sittings[0].decisions.sources.every(source=>source.stale));
+    }
+    assert(hints.drain().some(hint=>hint.kind==='votes'&&hint.id===sittingId));
+
+    failure=busy;oversized=false;
+    retain('calendar',SITTING_CALENDAR_VERSION,'2026',calendarBody);
+    const both=await fetch(week);
+    assert.equal(both.status,200);
+    const retained=await both.json();
+    assert.equal(retained.coverage.catalogue.state,'partial');
+    assert.equal(retained.coverage.catalogue.error.code,'upstream_busy');
+    assert.equal(retained.coverage.catalogue.sources[0].stale,true);
+    assert.equal(retained.pagination.recordedTotal,2);
+    const single=await fetch(route+'?'+period);
+    assert.equal(single.status,200);
+    assert.equal((await single.json()).coverage.catalogue.sources[0].stale,true);
+
+    retain('calendar',SITTING_CALENDAR_VERSION,'2026',calendarBody,clock()+1);
+    bind({retainedBytes:Buffer.byteLength(calendarBody)+Buffer.byteLength(body)-1});
+    const bounded=await fetch(week);
+    assert.equal(bounded.status,200);
+    assert.deepEqual((await bounded.json()).coverage.failedSittingIds,[sittingId]);
+
+    bind();
+    const changed={...calendar,nodes:[{...node,consists_of:[]}]};
+    retain('calendar',SITTING_CALENDAR_VERSION,'2026',JSON.stringify(changed),clock()+1);
+    assert.equal((await fetch(week)).status,503,'known declaration changes rule out last-good votes');
+    retain('calendar',SITTING_CALENDAR_VERSION,'2026',calendarBody,clock()+1);
+    failure=originError;changedChildren=true;
+    const discrepant=await (await fetch(week)).json();
+    assert.equal(discrepant.coverage.collectionComplete,false);
+    assert(discrepant.coverage.sittings[0].results.sources.every(source=>!source.stale),'new child declarations are kept');
+    failure=busy;changedChildren=false;
+    for(const [column,value] of [['complete',0],['version',MEMBER_VOTE_SNAPSHOT_VERSION+1],['body',gzipSync('invalid json')]]){
+      retain('votes',MEMBER_VOTE_SNAPSHOT_VERSION,sittingId,body);
+      db.prepare(`UPDATE sitting_snapshots SET ${column}=? WHERE kind='votes' AND version=?`).run(value,MEMBER_VOTE_SNAPSHOT_VERSION);
+      assert.equal((await fetch(week)).status,503,column);
+    }
+    db.prepare("DELETE FROM sitting_snapshots WHERE kind='votes'").run();
+    const cold=await fetch(week);
+    assert.equal(cold.status,503);
+    assert.equal((await cold.json()).error.code,'upstream_busy');
+    failure=originError;
+    const unavailable=await fetch(week);
+    assert.equal(unavailable.status,200);
+    assert.equal((await unavailable.json()).coverage.status,'unavailable');
+    failure=null;
+    retain('votes',MEMBER_VOTE_SNAPSHOT_VERSION,sittingId,body,clock()+1);
+    const recovered=await (await fetch(week)).json();
+    assert.deepEqual(recovered.sittingSources[sittingId].results[0],source);
   });
 });

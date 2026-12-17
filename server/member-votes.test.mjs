@@ -234,12 +234,15 @@ test('a New Year week stays partial when the second calendar exceeds the shared 
   const calendar={nodes:[node],coverage:{state:'complete',pages:1,rows:1,sources:[]}};
   const saved={node,day:{sittingId,decisions:[],coverage:{state:'complete'}}};
   const bytes=value=>Buffer.byteLength(JSON.stringify(value));
+  const second={...calendar,padding:'x'.repeat(bytes(saved)-50)};
+  const retainedBytes=bytes(calendar)+bytes(saved);
+  assert(bytes(second)<=retainedBytes&&bytes(calendar)+bytes(second)>retainedBytes);
   const reads=[];
   const snapshots={read(kind,version,id){
     reads.push(id);
-    return kind==='votes'?saved:id==='2025'?calendar:{...calendar,padding:'x'.repeat(bytes(saved))};
+    return kind==='votes'?saved:id==='2025'?calendar:second;
   }};
-  const service=new MemberVotes({snapshots,clock:()=>NOW,limits:{retainedBytes:bytes(calendar)+bytes(saved)}});
+  const service=new MemberVotes({snapshots,clock:()=>NOW,limits:{retainedBytes}});
   const {coverage}=await service.query(MEMBER,query('week=2025-12-29'));
   assert.deepEqual(reads,['2025','2026',sittingId]);
   assert.deepEqual(coverage.scannedSittingIds,[sittingId]);

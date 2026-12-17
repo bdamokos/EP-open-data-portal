@@ -6,7 +6,8 @@ import {array,tail} from './activity-index-model.mjs';
 import {SittingSnapshotReader} from './sitting-snapshot-store.mjs';
 import {setImmediate as yieldProjection} from 'node:timers/promises';
 import {statSync} from 'node:fs';
-import {MemberVotes,MEMBER_VOTE_SNAPSHOT_VERSION} from './member-votes.mjs';
+import {MemberVotes,MEMBER_VOTE_SNAPSHOT_VERSION,matchesRetainedSitting,sittingRefreshFailure} from './member-votes.mjs';
+import {matchesRetainedCalendar} from './vote-periods.mjs';
 import {MemberAttendance,MEMBER_ATTENDANCE_VERSION} from './member-attendance.mjs';
 import {MeetingsReader,MEETINGS_SOURCE_MAX_BYTES} from './meetings-reader.mjs';
 import {calendarYears,currentTermSittings,isPlenarySitting,identifiedPlenarySitting} from './plenary-calendar.mjs';
@@ -15,7 +16,7 @@ import {sittingConfirmationDay,DAY} from './refresh-policy.mjs';
 import {missingSourceDelay,sourceMissing,transientSourceDelay,confirmSourceRejection,SOURCE_RECHECK_MS,sourceObservationHash} from './source-retry.mjs';
 import {requestTimeout,runWithRequestSignal} from './request-budget.mjs';
 import {collectVoteChairs} from './vote-chairs.mjs';
-import {SittingSnapshotWriter,sittingSnapshotHints,SITTING_CALENDAR_VERSION,SITTING_SNAPSHOT_SCHEMA,SNAPSHOT_MAX_BYTES} from './sitting-snapshot-store.mjs';
+import {SittingSnapshotWriter,sittingSnapshotHints,SITTING_CALENDAR_VERSION,SITTING_SNAPSHOT_SCHEMA,SNAPSHOT_MAX_BYTES,retryableSnapshotRefresh} from './sitting-snapshot-store.mjs';
 import {retainMemberVoteRecord,missingMemberVoteRecord,retagMemberVoteRecord,memberVoteRecordNeedsOnlyTags,memberVoteRecordHistory} from './member-vote-record-store.mjs';
 import {topicsGeneration} from './member-vote-record-topics.mjs';
 
@@ -322,6 +323,18 @@ export class SittingSnapshotCollector {
         next=Math.max(next,now+retryAfter*1000);
         if(failure&&!complete)next=retryNext(failure);
         else this.store.db.prepare('DELETE FROM meta WHERE key=?').run(rejectionKey);
+        if(!complete&&['calendar','votes'].includes(job.kind)){
+          const error=job.kind==='calendar'?value.coverage.error:sittingRefreshFailure(value.day);
+          if(retryableSnapshotRefresh(error)&&(!failure||retryableSnapshotRefresh(failure))){
+            const previous=new SittingSnapshotReader({db:this.store.db,clock:this.store.clock}).read(job.kind,job.version,job.id,{lastGood:true});
+            const compatible=job.kind==='calendar'?matchesRetainedCalendar(previous,Number(job.id),value):matchesRetainedSitting(previous,job.id,value.node,value.day);
+            if(compatible){
+              // Preserve the last complete observation and the normal retry schedule.
+              this.writer.fail(job,failure||error,next);
+              return true;
+            }
+          }
+        }
         this.writer.retain(job,value,{complete,now,next,preserveStage:!complete&&['calendar','agenda','debate'].includes(job.kind)});
         if(job.kind==='votes'&&complete)retainSittingBallotBindings(this.store,value.day,ballotVotingLists(this.store,job.id));
         // A sitting is examined from what was stored, complete or not: its voting records may be complete without its agenda.
