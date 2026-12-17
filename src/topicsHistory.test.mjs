@@ -149,6 +149,16 @@ async function placesHarness(t,url,respond,{language='en',setup}={}){
  await act(async()=>root.render(view));return {node,wait};
 }
 const placesData=(sittingQ4,label='Iran')=>({ready:true,periods:['2026-Q2','2026-Q3','2026-Q4'],partial:{first:null,last:'2026-11-02'},sittingDays:{'2026-Q2':12,'2026-Q3':8,'2026-Q4':sittingQ4},items:[{key:'place:IRN',id:'IRN',iso3:'IRN',label,series:[{period:'2026-Q2',question:5},{period:'2026-Q3',question:6},{period:'2026-Q4',question:2}]}]});
+for(const [name,url] of [['topic detail','?view=legislation&pl-mode=topics&topic=eurovoc:100141'],['place detail','?view=geopolitics&place=IRN&t-q=2026-Q3'],['topic overview','?view=legislation&pl-mode=topics'],['place overview','?view=geopolitics']])test('an unpublished topic index shows the '+name+' as unavailable',async t=>{
+ const {node,wait}=await placesHarness(t,'http://localhost/'+url,()=>Response.json({ready:false}));
+ await wait(()=>/Unavailable\s*$/.test(node.querySelector('.topics-content')?.textContent||''));assert.equal(node.querySelector('[data-topics-pending]'),null);assert.equal(node.querySelector('.topic-detail-header,.topic-charts,.topic-heat,.places-layout'),null);
+});
+test('a topic page turns unavailable when a filter change finds no published index',async t=>{
+ const {node,wait}=await placesHarness(t,'http://localhost/?view=geopolitics&place=UKR',u=>Response.json(u.pathname==='/api/topics/detail'&&!u.searchParams.has('kind')?selectionDetail():{ready:false}));
+ await wait(()=>node.querySelector('.topic-kind select'));const select=node.querySelector('.topic-kind select');
+ await act(async()=>{select.value='document';select.dispatchEvent(new window.Event('change',{bubbles:true}));});
+ await wait(()=>/Unavailable\s*$/.test(node.querySelector('.topics-content')?.textContent||''));assert.equal(node.querySelector('.topic-detail-header'),null);
+});
 test('Geopolitics opens on the map',async t=>{
  const overview=[];const {node,wait}=await placesHarness(t,'http://localhost/?view=geopolitics',u=>{if(u.pathname==='/api/topics/overview')overview.push(u.searchParams.get('role'));return Response.json(u.pathname==='/api/topics/story-facts'?{ready:false}:placesData(3));});
  await wait(()=>node.querySelector('.places-map'));assert.equal(overview[0],'place');assert.equal(node.querySelector('.parliament-header [aria-current=page]').textContent,'Geopolitics');assert.equal(node.querySelector('.topic-tabs'),null);

@@ -101,8 +101,9 @@ function Detail({topic,place,language,mode,zoom}:{topic:string;place:string;lang
  const lastPage=useRef<{scope:string;data:TopicDetail}|null>(null);if(records.data?.ready)lastPage.current={scope,data:records.data};
  const pageData=records.data||(records.loading&&offset>0&&lastPage.current?.scope===scope?lastPage.current.data:null);
  const statuses=useTopicStatuses(accumulated.current.groups);
- const merged=shown?{...shown,...shown.chart}:null,data=merged?{...merged,series:merged.series.map(s=>({...s,questionNotHome:s.questionNotHome??(s.questionElsewhere||0)+(s.questionUnknown||0)}))}:null;
- if(!data?.ready||!data.concept)return <div data-topics-pending={chart.loading?'true':undefined}><InsightStatus loading={chart.loading} error={chart.error} retry={chart.retry}/>{!chart.loading&&<p><UiMessage id="topics.unavailable"/> </p>}</div>;
+ // Without a published index the response is only {ready:false}, with no series to merge.
+ const merged=shown?.ready?{...shown,...shown.chart}:null,data=merged?{...merged,series:merged.series.map(s=>({...s,questionNotHome:s.questionNotHome??(s.questionElsewhere||0)+(s.questionUnknown||0)}))}:null;
+ if(!data?.concept)return <div data-topics-pending={chart.loading?'true':undefined}><InsightStatus loading={chart.loading} error={chart.error} retry={chart.retry}/>{!chart.loading&&<p><UiMessage id="topics.unavailable"/> </p>}</div>;
  const metrics=place?(eu?[own==='1'||askers==='not-home'?'questionNotHome':'questionElsewhere','questionHome','document']:['question','document']):['groups'];
 
  const last=lastFullQuarter({...data,items:[]});
