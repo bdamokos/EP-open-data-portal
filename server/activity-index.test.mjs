@@ -538,6 +538,21 @@ test('deferred calendar check preserves attempts and clears calendarCheck on fai
   }
 });
 
+test('group voice empty speech window persists calendarCheck in group_voice_jobs under a one-request budget',async t=>{
+  const {enqueueGroupVoice,groupVoiceJobKey,nextGroupVoiceTask}=await import('./group-voices-store.mjs');
+  const {store,generation,worker,calls,body}=speechWindow(t,'2025-12-30','2026-01-02',year=>year===2025?[sittingDay('2025-12-18')]:[sittingDay('2026-01-19')]);
+  worker.budget=1;
+  const gvKey=groupVoiceJobKey('catalog','2025-12-30:2026-01-02');
+  enqueueGroupVoice(store,generation,gvKey,body);
+  const runOne=async()=>{worker.requests=0;const task=nextGroupVoiceTask(store,generation,null);assert(task?.groupVoiceJob);await worker.task(task);assert.equal(worker.requests,1);};
+  await runOne();assert.deepEqual(calls,['/speeches']);
+  assert.deepEqual(JSON.parse(store.db.prepare('SELECT body FROM group_voice_jobs WHERE key=?').get(gvKey).body).calendarCheck.verifiedYears,[]);
+  await runOne();assert.deepEqual(calls,['/speeches','/meetings:2025']);
+  assert.deepEqual(JSON.parse(store.db.prepare('SELECT body FROM group_voice_jobs WHERE key=?').get(gvKey).body).calendarCheck.verifiedYears,[2025]);
+  await runOne();assert.deepEqual(calls,['/speeches','/meetings:2025','/meetings:2026']);
+  assert.equal(store.db.prepare('SELECT done FROM group_voice_jobs WHERE key=?').get(gvKey).done,1);
+});
+
 test('questionCoverage matches status across working, published, gap, recovery and snapshot states',t=>{
   const dir=temp(),store=new ActivityStore(dir,{clock:instant});
   t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});

@@ -517,6 +517,29 @@ test('a held header gap reopens once another read supplies the name, and transie
   await worker.task(recovered);worker.finishOutsideGap(recovered);
   assert.equal(gap(last.generation),undefined,'a successful recovery removes the held gap');
 });
+test('missing or unreadable header xml stays on the normal retry path instead of holding a long gap',async t=>{
+  for(const [label,fragment] of [['missing',undefined],['empty-object',{}],['malformed',{en:'<oralStatements><speech><from'}]]) {
+    const {store,generation,worker,key,gap}=namelessSetup(t);
+    const makeRecord=()=>{
+      const record=namelessHeader();
+      if(fragment===undefined)delete record.recorded_in_a_realization_of[0]['api:xmlFragment'];
+      else record.recorded_in_a_realization_of[0]['api:xmlFragment']=fragment;
+      return record;
+    };
+    worker.fetchRecord=async()=>({payload:{data:[makeRecord()]},fetchedAt:'2026-12-17T10:00:00.000Z'});
+    worker.saveSpeech(generation,makeRecord(),saved.fetchedAt,true);
+    store.db.prepare("DELETE FROM tasks WHERE kind='outside-detail'").run();
+    store.enqueue(generation,key,'outside-detail',{id:namelessId,language:'en'},102);
+    const task=store.nextTask(generation);
+    for(let attempts=0;attempts<3;attempts++) {
+      const error=await worker.task(task).then(()=>assert.fail(label),err=>err);
+      assert.notEqual(error.code,'outside_header_unnamed',label);
+      assert.equal(worker.failOutside({...task,attempts},error),attempts===2,label);
+    }
+    assert.equal(gap(generation).nextCheck,undefined,label+' must retry on the next generation');
+    assert.equal(gap(generation).reason,undefined,label+' must not record outside_header_unnamed');
+  }
+});
 test('header checks follow the age of the sitting',()=>{
   const now=Date.parse('2026-12-17T10:00:00Z'),days=date=>(nextHeaderCheck(date,now)-now)/86400_000;
   assert.deepEqual(['2026-12-15','2026-11-26','2026-05-20','2025-10-20','2022-02-14'].map(days),[1,7,30,90,180]);

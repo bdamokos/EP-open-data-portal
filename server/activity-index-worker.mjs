@@ -59,7 +59,7 @@ import {declaredDebateRecoveryDue,scheduleDeclaredDebateRecovery,declaredDebateT
 import {activityGenerationTask} from './activity-generation-task.mjs';
 import { array, tail, projectDocument, projectProcedure, documentRows, procedureIds, speechRows, CATEGORIES } from './activity-index-model.mjs';
 import { HttpError } from './http-utils.mjs';
-import {outsideSpeech,outsideAgenda} from './outside-model.mjs';
+import {outsideSpeech,outsideAgenda,parsedOutsideHeaderParticipants} from './outside-model.mjs';
 import {WEBSITE_ACQUISITION,observeSpeechGap,scheduleWebsiteRechecks,websiteSpeechHeld} from './speech-source-gaps.mjs';
 import {procedureClassification} from './procedure-types.mjs';
 import {OUTSIDE_HEADER_UNNAMED,nextHeaderCheck,unnamedOutside,outsideGapHeld,enqueueEnglishHeader,recordOutside,outsideAgendaUpgradeDue,initializeOutsideAgendaUpgrade,TERM_FIRST_DAYS,mandateRosterBody,rebuildFirstDayRoster} from './outside-store.mjs';
@@ -293,7 +293,7 @@ export class ActivityWorker {
       (this.runDeadline===undefined || this.monotonic()<this.runDeadline);
   }
   saveTaskBody(task,nextBody) {
-    this.store.transaction(()=>{this.store.assertWriter();this.store.db.prepare('UPDATE tasks SET body=? WHERE generation=? AND key=?').run(JSON.stringify(nextBody),task.generation,task.key);});
+    this.store.transaction(()=>this.store.saveTaskBody(task,nextBody));
     task.body=nextBody;
   }
   clearCalendarCheck(task) {
@@ -787,8 +787,12 @@ export class ActivityWorker {
       const unnamed=unnamedOutside(this.store,generation,body.id);
       if(unnamed.length) {
         if(!body.language)enqueueEnglishHeader(this.store,generation,body.id);
-        else throw Object.assign(new Error('Outside speech header has no usable name for '+unnamed.map(id=>'person/'+id).join(', ')+'.'),
-          {code:OUTSIDE_HEADER_UNNAMED,source:{url:url.href,fetchedAt:r.fetchedAt}});
+        else {
+          const parsed=parsedOutsideHeaderParticipants(activity);
+          const error=new Error('Outside speech header has no usable name for '+unnamed.map(id=>'person/'+id).join(', ')+'.');
+          if(unnamed.every(id=>parsed.has(id)))Object.assign(error,{code:OUTSIDE_HEADER_UNNAMED,source:{url:url.href,fetchedAt:r.fetchedAt}});
+          throw error;
+        }
       }
     } else if(task.kind==='outside-agenda') {
       const endpoint='/events/'+body.id;
