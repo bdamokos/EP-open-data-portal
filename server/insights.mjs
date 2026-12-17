@@ -41,11 +41,19 @@ export function sourcePaused(error) {
 }
 // A procedure timeline keeps its verified part when a source pauses, and names
 // the pause beside it instead of rejecting.
-function pausedSection(value) {
-  const gap=[value?.fallback,...(value?.sources||[])].find(source=>Number.isFinite(source?.retryAt));
-  return gap?Object.assign(new Error(gap.error||gap.refreshError||'The source is paused.'),{retryAt:gap.retryAt}):null;
+function pausedSections(value) {
+  const seen=new Set();
+  return [value?.fallback,...(value?.sources||[]),value?.source,value?.topicSource]
+    .filter(source=>source&&!seen.has(source)&&seen.add(source)&&Number.isFinite(source.retryAt))
+    .map(source=>Object.assign(new Error(source.error||source.refreshError||'The source is paused.'),{retryAt:source.retryAt}));
 }
 const WARMUP_PAUSE_MS=60_000,WARMUP_PAUSES_PER_ITEM=3;
+const observeMethod=(target,method,onError)=>new Proxy(target,{get(obj,prop,receiver){
+  const value=Reflect.get(obj,prop,receiver);
+  if(typeof value!=='function')return value;
+  if(prop!==method)return value.bind(obj);
+  return async(...args)=>{try{return await value.apply(obj,args);}catch(error){onError(error);throw error;}};
+}});
 
 // Root integration supplies its already-owned store; this module never starts a worker.
 export function createInsights(store,options={}) {
@@ -86,13 +94,22 @@ export function createInsights(store,options={}) {
     const selection=view==='legislation'&&isLatest(query)?catalogue.coverage.years.map(year=>[year.year,year.state,year.stopReason,year.error,year.sources.map(source=>[source.url,source.contentHash,source.stale,source.refreshInProgress,source.refreshError])]):null;
     return [version,view,generation,historyCacheKey(store,generation),store.get('availabilityRevision')||0,store.get('demographicRevision')||0,view==='legislation'?brusselsDay(clock()):null,query,...(view==='legislation'&&query.topic?[amendmentGeneration(store),store.get('amendmentMutationRevision')||0]:[]),...(selection?[selection]:[]),...(view==='legislation'?[await agendaCacheRevision()]:[])];
   };
-  const cached=async(query,catalogue,reader,background=false)=>{
+  const cached=async(query,catalogue,reader,background=false,checkPauses=null)=>{
     const cache=query.topic?details:views,key=await viewKey('legislation',query,catalogue);
-    const value=await cache.get(key,()=>reader.query(query,catalogue),{background,prepareJson:!background,persist:()=>agendaCacheRevisionIsDurable(key.at(-1)),...(!query.topic?{freshMs:value=>agendaViewFreshMs(value,clock())}:{})});
+    const value=await cache.get(key,async()=>{const loaded=await reader.query(query,catalogue);checkPauses?.();return loaded;},{background,prepareJson:!background,persist:()=>agendaCacheRevisionIsDurable(key.at(-1)),...(!query.topic?{freshMs:value=>agendaViewFreshMs(value,clock())}:{})});
     return {cache,key,value};
   };
+  const pauseWait=error=>Math.min(PLENARY_REFRESH_MS,Math.max(WARMUP_PAUSE_MS,Number.isFinite(error?.retryAfter)?error.retryAfter*1000:0,Number.isFinite(error?.retryAt)?error.retryAt-clock():0));
+  const longestPause=errors=>errors.reduce((best,error)=>!best||pauseWait(error)>pauseWait(best)?error:best,null);
+  let warmPauses=null,pausedUntil=0;
+  const recordWarmPause=error=>{if(warmPauses&&sourcePaused(error))warmPauses.push(error);};
+  const warmOfficialSources=observeMethod(officialSources,'get',recordWarmPause);
+  const warmCatalog=observeMethod(catalog,'load',recordWarmPause);
+  const warmProcedureContext=new ProcedureContext(warmOfficialSources,warmCatalog);
+  const warmProcedureProgress=new ProcedureProgress(warmOfficialSources);
+  const checkWarmPauses=()=>{if(warmPauses?.length)throw longestPause(warmPauses);};
   const warmView=async(query,catalogue)=>{
-    const {cache,key,value}=await cached(query,catalogue,warmReader,true);
+    const {cache,key,value}=await cached(query,catalogue,warmReader,true,checkWarmPauses);
     // Stale views return immediately to visitors; warming awaits their refresh.
     const pending=cache.pending.get(cache.key(key));
     return pending?(await waitForRequest(pending)).value:value;
@@ -100,72 +117,100 @@ export function createInsights(store,options={}) {
   let warmReader,warmSelection,cursor=0,pauses=0;
   const warmedProcedures=new Set(),warmedSpeechDates=new Set();
   return {async warmPlenary() {
+    const remainingPause=pausedUntil-clock();
+    if(remainingPause>0)return Math.min(PLENARY_REFRESH_MS,remainingPause);
     if(!store.readSnapshot(()=>store.hasRoster()&&store.servingGeneration()))return 60_000;
     if(!warmReader){
-      const request=(endpoint,params,settings)=> (options.request||odp)(endpoint,params,{...settings,priority:'background',cacheGroup:'plenary',signal:requestSignal()});
+      const request=async(endpoint,params,settings)=>{
+        if(warmPauses?.length)throw longestPause(warmPauses);
+        try{return await (options.request||odp)(endpoint,params,{...settings,priority:'background',cacheGroup:'plenary',signal:requestSignal()});}
+        catch(error){recordWarmPause(error);throw error;}
+      };
       warmReader=new LegislationInsights(store,{...shared,request,readSpeechMetadata:legislation.readSpeechMetadata,snapshots:sittingSnapshots,meetings:new MeetingsReader({request,clock,snapshots:sittingSnapshots})});
     }
+    const warn=error=>(options.log||console.warn)('[plenary-warmup]',error.message);
+    const applyPause=errors=>{
+      const chosen=longestPause(errors),wait=pauseWait(chosen);
+      warn(chosen);
+      pausedUntil=Math.max(pausedUntil,clock()+wait);
+      return wait;
+    };
     // Visitors never query this private cloud: its walk only fills the disk
     // caches. Speech pages it reads stay on disk; its states live per date.
     const cloudRequest=(endpoint,params,settings)=>warmReader.request(endpoint,params,{...settings,memory:false});
-    const catalogue=await warmReader.catalogue(),weeks=recentPlenaryWeeks(catalogue,clock()),values=[];
-    // The UI defaults to English/latest. Raw source records contain all languages.
-    for(const week of weeks.length?['latest',...weeks]:[]) {
-      const query=insightQuery(new URLSearchParams({week,lang:'en'}),{kind:'legislation',now:clock()});
-      values.push(await warmView(query,catalogue));
-    }
-    const latest=values[0];
-    if(!latest)return PLENARY_REFRESH_MS;
-    // Index refreshes change view keys, but must not keep restarting at item 1.
-    const selection=JSON.stringify([latest.week,latest.topics.map(topic=>[topic.sittingId,topic.id])]);
-    if(selection!==warmSelection){warmSelection=selection;cursor=0;pauses=0;warmedProcedures.clear();warmedSpeechDates.clear();}
-    const warn=error=>(options.log||console.warn)('[plenary-warmup]',error.message);
-    // Small serial batches yield to visitors and keep one slow item from
-    // preventing later items from being prepared. Existing source bounds apply.
-    const end=Math.min(cursor+8,latest.topics.length);
-    for(;cursor<end;cursor++,pauses=0) {
-      const topic=latest.topics[cursor];
-      try {
-        const query=insightQuery(new URLSearchParams({sitting:topic.sittingId,topic:topic.id,lang:'en'}),{kind:'legislation',now:clock()});
-        const value=await warmView(query,catalogue);
-        for(const procedure of value.detail?.procedures||[]) {
-          if(!procedure.reference||warmedProcedures.has(procedure.reference))continue;
-          const query={reference:procedure.reference,language:'en'};
-          // Independent sections can recover independently after a source error.
-          const results=await Promise.allSettled([procedureContext.query(query,{priority:'background'}),procedureProgress.query({...query,detail:'events'},{priority:'background'})]);
-          const failures=results.map(result=>result.status==='rejected'?result.reason:pausedSection(result.value)).filter(Boolean),paused=failures.find(sourcePaused);
-          for(const error of failures)if(error!==paused)warn(error);
-          if(paused)throw paused;
-          warmedProcedures.add(procedure.reference);
-        }
-        for(const source of value.detail?.coverage.speechAssociations.sources||[]) {
-          if(warmedSpeechDates.has(source.eventDate))continue;
-          const params=new URLSearchParams({sitting:'MTG-PL-'+source.eventDate,lang:'en'});
-          const warmCloud=new SpeechCloudInsights(store,{...shared,request:cloudRequest,legislation:warmReader,readCorpusPage:speechCloud.readCorpusPage});
-          let page=0;
-          do {
-            params.set('page',String(page));
-            const cloud=await warmCloud.query(speechCloudQuery(params,{now:clock()}));
-            page=cloud.nextPage;
-          }while(page!==null);
-          warmedSpeechDates.add(source.eventDate);
-        }
-      }catch(error){
-        warn(error);
-        if(sourcePaused(error)) {
-          // Resume at this item once the pause ends. An item whose own source
-          // keeps failing gives way after a few attempts until the next pass.
-          if(++pauses>=WARMUP_PAUSES_PER_ITEM){cursor++;pauses=0;}
-          const wait=Number.isFinite(error.retryAfter)?error.retryAfter*1000:Number.isFinite(error.retryAt)?error.retryAt-clock():0;
-          return Math.min(PLENARY_REFRESH_MS,Math.max(WARMUP_PAUSE_MS,wait));
+    try {
+      warmPauses=[];
+      const catalogue=await warmReader.catalogue(),weeks=recentPlenaryWeeks(catalogue,clock()),values=[];
+      checkWarmPauses();
+      // The UI defaults to English/latest. Raw source records contain all languages.
+      for(const week of weeks.length?['latest',...weeks]:[]) {
+        warmPauses=[];
+        const query=insightQuery(new URLSearchParams({week,lang:'en'}),{kind:'legislation',now:clock()});
+        values.push(await warmView(query,catalogue));
+        checkWarmPauses();
+      }
+      const latest=values[0];
+      if(!latest)return PLENARY_REFRESH_MS;
+      // Index refreshes change view keys, but must not keep restarting at item 1.
+      const selection=JSON.stringify([latest.week,latest.topics.map(topic=>[topic.sittingId,topic.id])]);
+      if(selection!==warmSelection){warmSelection=selection;cursor=0;pauses=0;warmedProcedures.clear();warmedSpeechDates.clear();}
+      // Small serial batches yield to visitors and keep one slow item from
+      // preventing later items from being prepared. Existing source bounds apply.
+      const end=Math.min(cursor+8,latest.topics.length);
+      for(;cursor<end;cursor++,pauses=0) {
+        const topic=latest.topics[cursor];
+        warmPauses=[];
+        try {
+          const query=insightQuery(new URLSearchParams({sitting:topic.sittingId,topic:topic.id,lang:'en'}),{kind:'legislation',now:clock()});
+          const value=await warmView(query,catalogue);
+          checkWarmPauses();
+          for(const procedure of value.detail?.procedures||[]) {
+            if(!procedure.reference||warmedProcedures.has(procedure.reference))continue;
+            warmPauses=[];
+            const query={reference:procedure.reference,language:'en'};
+            // Independent sections can recover independently after a source error.
+            const results=await Promise.allSettled([warmProcedureContext.query(query,{priority:'background'}),warmProcedureProgress.query({...query,detail:'events'},{priority:'background'})]);
+            const failures=results.flatMap(result=>result.status==='rejected'?[result.reason]:pausedSections(result.value));
+            const paused=[...failures.filter(sourcePaused),...warmPauses];
+            for(const error of failures)if(!sourcePaused(error))warn(error);
+            if(paused.length)throw longestPause(paused);
+            warmedProcedures.add(procedure.reference);
+          }
+          for(const source of value.detail?.coverage.speechAssociations.sources||[]) {
+            if(warmedSpeechDates.has(source.eventDate))continue;
+            warmPauses=[];
+            const params=new URLSearchParams({sitting:'MTG-PL-'+source.eventDate,lang:'en'});
+            const warmCloud=new SpeechCloudInsights(store,{...shared,request:cloudRequest,legislation:warmReader,readCorpusPage:speechCloud.readCorpusPage});
+            let page=0;
+            do {
+              params.set('page',String(page));
+              const cloud=await warmCloud.query(speechCloudQuery(params,{now:clock()}));
+              checkWarmPauses();
+              page=cloud.nextPage;
+            }while(page!==null);
+            warmedSpeechDates.add(source.eventDate);
+          }
+        }catch(error){
+          const paused=[...(sourcePaused(error)?[error]:[]),...warmPauses];
+          if(paused.length) {
+            // Resume at this item once the pause ends. An item whose own source
+            // keeps failing gives way after a few attempts until the next pass.
+            if(++pauses>=WARMUP_PAUSES_PER_ITEM){cursor++;pauses=0;}
+            return applyPause(paused);
+          }
+          warn(error);
         }
       }
-    }
-    if(cursor<latest.topics.length)return 1000;
-    cursor=0;warmedProcedures.clear();warmedSpeechDates.clear();
-    // Details and linked publications can arrive after a sitting week ends.
-    // Keep checking the latest selection during recesses and across years.
-    return nextPlenaryWarmup(catalogue,values,clock());
+      if(cursor<latest.topics.length)return 1000;
+      cursor=0;warmedProcedures.clear();warmedSpeechDates.clear();
+      // Details and linked publications can arrive after a sitting week ends.
+      // Keep checking the latest selection during recesses and across years.
+      return nextPlenaryWarmup(catalogue,values,clock());
+    }catch(error){
+      const paused=[...(sourcePaused(error)?[error]:[]),...(warmPauses||[])];
+      if(paused.length)return applyPause(paused);
+      throw error;
+    }finally{warmPauses=null;}
   },async query(view,searchParams) {
     if(view==='search')return search.query(parliamentSearchQuery(searchParams));
     if(view==='dossier-activity')return dossierActivity.query(dossierActivityQuery(searchParams));

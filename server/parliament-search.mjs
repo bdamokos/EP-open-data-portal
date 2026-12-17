@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {sittingSnapshots} from './sitting-snapshot-store.mjs';
 import {fastReadsReady} from './fast-read-projections.mjs';
 import {questionCoverageRecords} from './insights-store.mjs';
@@ -68,16 +69,20 @@ function prepareTopics(sitting,pages) {
   // A debate and its vote share their titles; hold each text once.
   const texts=new Map();let bytes=0;
   const keep=text=>{if(typeof text!=='string')return text;if(!texts.has(text)){texts.set(text,text);bytes+=textBytes(text);}return texts.get(text);};
+  const retainedConflicts=Object.freeze(conflicts.map(conflict=>Object.freeze({id:keep(conflict.id),sources:Object.freeze([...conflict.sources])})));
   const topics=agendaTopics({payload:{data:[sitting]}},{...pages[0],payload:{data:nodes}}).map(({id,uri,titles,date})=>Object.freeze({
-    id,date,titles:Object.freeze(Object.fromEntries(Object.entries(titles).map(([language,text])=>[language,keep(text)]))),page:observations.get(uri).page,
+    id:keep(id),date:keep(date),titles:Object.freeze(Object.fromEntries(Object.entries(titles).map(([language,text])=>[keep(language),keep(text)]))),page:observations.get(uri).page,
     folded:Object.freeze([...new Set([id,...Object.values(titles)].map(value=>keep(fold(value))))]),
   }));
-  return Object.freeze({invalid,bytes,topics:Object.freeze(topics),conflicts:Object.freeze(conflicts)});
+  return Object.freeze({invalid,bytes,topics:Object.freeze(topics),conflicts:retainedConflicts});
 }
 // The term holds a few hundred sittings. Once this much text is held, further
 // sittings are prepared per search instead of evicting ones the next search needs.
 const TOPIC_INDEX_BYTES=32*1024*1024;
 const textBytes=text=>/[^\u0000-\u00ff]/.test(text)?2*text.length:text.length;
+const stringBytes=value=>typeof value==='string'?textBytes(value):0;
+const entryBytes=(id,entry)=>stringBytes(id)+stringBytes(entry.scheduled)+stringBytes(entry.stamp)+stringBytes(entry.payloadHash)
+  +(entry.read?.pages||[]).reduce((sum,page)=>sum+stringBytes(page.url),0)+entry.prepared.bytes;
 
 // Search existing public observations. This reader neither starts collection nor
 // writes another index; missing retained calendars/agendas remain coverage gaps.
@@ -93,34 +98,36 @@ export class ParliamentSearch {
   }
   forgetAgenda(id) {
     const held=this.agendas.get(id);
-    if(held){this.agendaBytes-=held.prepared.bytes;this.agendas.delete(id);}
+    if(held){this.agendaBytes-=held.bytes;this.agendas.delete(id);}
   }
   holdAgenda(id,entry) {
     this.forgetAgenda(id);
-    const {bytes}=entry.prepared;
-    if(this.agendaBytes+bytes<=TOPIC_INDEX_BYTES){this.agendaBytes+=bytes;this.agendas.set(id,entry);}
+    const bytes=entryBytes(id,entry);
+    if(this.agendaBytes+bytes<=TOPIC_INDEX_BYTES){this.agendaBytes+=bytes;this.agendas.set(id,{...entry,bytes});}
   }
   // Preparing an agenda decodes, compares and folds every title, so it is kept
-  // until its own content changes. Snapshot agendas are recognised by stamp;
-  // other records are read again and recognised by their retained payload.
+  // until its own content changes. Snapshot agendas are recognised by the stamp
+  // read atomically with their body; other records are recognised by payload hash.
   async agenda(sitting,stamp) {
     const id=sitting.activity_id,scheduled=JSON.stringify(sitting.was_scheduled_in??null),held=this.agendas.get(id),same=held?.scheduled===scheduled;
     if(stamp&&same&&held.stamp===stamp)return {...held.read,prepared:held.prepared};
     if(stamp) {
-      const snapshot=sittingSnapshots.read('agenda',1,id);
+      let actualStamp=null;
+      const snapshot=sittingSnapshots.read('agenda',1,id,{onStamp:value=>{actualStamp=value;}});
       const read=await agendaPages(sitting,async(endpoint,params)=>{const page=snapshotPage(snapshot,params);if(!page)throw Object.assign(new Error('Not in the snapshot.'),{code:'odp_cache_miss'});return page;});
       if(read.pages.length&&read.missingPage===null&&!read.failed) {
         const prepared=prepareTopics(sitting,read.pages),pages=Object.freeze(read.pages.map(({url,fetchedAt,stale})=>Object.freeze({url,fetchedAt,stale})));
-        this.holdAgenda(id,{scheduled,stamp,read:Object.freeze({...read,pages}),prepared});
+        if(actualStamp)this.holdAgenda(id,{scheduled,stamp:actualStamp,read:Object.freeze({...read,pages}),prepared});
         await yieldTurn();
         return {...read,pages,prepared};
       }
     }
     const read=await agendaPages(sitting,this.request);
     if(!read.pages.length)return {...read,prepared:null};
-    if(same&&!read.failed&&held.payloads?.length===read.pages.length&&held.payloads.every((payload,index)=>payload.deref()===read.pages[index].payload))return {...read,prepared:held.prepared};
+    const payloadHash=read.failed?null:createHash('sha256').update(JSON.stringify(read.pages.map(page=>page.payload))).digest('hex');
+    if(same&&!read.failed&&held.payloadHash===payloadHash)return {...read,prepared:held.prepared};
     const prepared=prepareTopics(sitting,read.pages);
-    if(!read.failed)this.holdAgenda(id,{scheduled,payloads:read.pages.map(page=>new WeakRef(page.payload)),prepared});
+    if(!read.failed)this.holdAgenda(id,{scheduled,payloadHash,prepared});
     await yieldTurn();
     return {...read,prepared};
   }
@@ -229,6 +236,7 @@ export class ParliamentSearch {
         requestSignal()?.throwIfAborted();
         if(!inPeriod(sitting.activity_date))continue;
         const {pages,missingPage,failed,limited,prepared}=await this.agenda(sitting,stamps?.get(sitting.activity_id));
+        requestSignal()?.throwIfAborted();
         if(missingPage!==null)coverage.topic.missingAgendaPages.push({sittingId:sitting.activity_id,offset:missingPage});
         if(failed||prepared?.invalid)coverage.topic.error=true;
         if(limited){coverage.topic.pageLimitedAgendas++;coverage.topic.limited=true;}

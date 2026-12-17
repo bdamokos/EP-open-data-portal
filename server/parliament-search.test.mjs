@@ -297,3 +297,48 @@ test('a full topic index still answers completely and holds nothing more',async 
   assert.equal(await x.read(full,'q=energy'),await x.read(x.create(),'q=energy'));
   assert.equal(full.agendas.size,0);assert.equal(full.agendaBytes,bytes);
 });
+test('concurrent snapshot rewrite and restoration cannot pin an intervening stamp',async t=>{
+  const x=retained(t,['2026-10-06','2026-10-07']),service=x.create();
+  x.save('2026-10-06',agendaOf('2026-10-06',[{en:'Fisheries'}]));
+  x.save('2026-10-07',agendaOf('2026-10-07',[{en:'Energy'}]));
+  const origRead=sittingSnapshots.read.bind(sittingSnapshots);
+  let flipped=false;
+  t.mock.method(sittingSnapshots,'read',(kind,version,id,opts)=>{
+    if(kind==='agenda'&&id==='MTG-PL-2026-10-07'&&!flipped){
+      flipped=true;
+      x.save('2026-10-07',agendaOf('2026-10-07',[{en:'Budget'}]));
+    }
+    return origRead(kind,version,id,opts);
+  });
+  assert.equal(JSON.parse(await x.read(service,'q=budget')).sections[0].total,1);
+  // Restore original Energy snapshot; stamp must miss the Budget entry and serve Energy.
+  x.save('2026-10-07',agendaOf('2026-10-07',[{en:'Energy'}]));
+  assert.equal(JSON.parse(await x.read(service,'q=energy')).sections[0].total,1);
+  assert.equal(JSON.parse(await x.read(service,'q=budget')).sections[0].total,0);
+});
+test('in-place mutation of a fallback agenda payload invalidates the cached preparation',async t=>{
+  const date='2026-10-07',record={url:agendaUrl(date),fetchedAt:clock(),payload:{data:agendaOf(date,[{en:'Energy'}])}};
+  const {service}=setup(t,{agenda:()=>record});
+  service.meetings.catalogue=async()=>({nodes:[sittingOf(date)],coverage:{status:'complete'}});
+  assert.equal((await service.query(query('q=energy&type=topic'))).sections[0].total,1);
+  record.payload.data[1].activity_label.en='Budget';
+  assert.equal((await service.query(query('q=energy&type=topic'))).sections[0].total,0);
+  assert.equal((await service.query(query('q=budget&type=topic'))).sections[0].total,1);
+});
+test('retained schedule strings and metadata count toward the 32 MiB topic index cap',async t=>{
+  const heavy=retained(t,['2026-10-07']);
+  heavy.save('2026-10-07',agendaOf('2026-10-07',[{en:'Energy'}]));
+  heavy.sittings[0].was_scheduled_in=Array.from({length:200},(_,i)=>`eli/dl/event/MTG-PL-2026-10-07-ITM-${i}`);
+  const capped=heavy.create();
+  capped.agendaBytes=32*1024*1024-256;
+  await heavy.read(capped,'q=energy');
+  assert.equal(capped.agendas.size,0,'oversized schedule is not admitted past the 32 MiB cap');
+});
+test('aborting during the final sitting yield rejects instead of resolving',async t=>{
+  const {runWithRequestSignal}=await import('./request-budget.mjs');
+  const x=retained(t,['2026-10-07']);
+  x.save('2026-10-07',agendaOf('2026-10-07',[{en:'Energy'}]));
+  const controller=new AbortController(),aborting=x.create(),origAgenda=aborting.agenda.bind(aborting);
+  aborting.agenda=async(...args)=>{const res=await origAgenda(...args);controller.abort(new DOMException('Cancelled','AbortError'));return res;};
+  await assert.rejects(()=>runWithRequestSignal(controller.signal,()=>aborting.query(query('q=energy&type=topic'))),{name:'AbortError'});
+});
