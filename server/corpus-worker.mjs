@@ -429,8 +429,10 @@ export class CorpusWorker {
       this.store.assertWriter();
       this.store.set('phase',this.store.get('backfilledAt')?'refreshing':'backfilling');
       if(this.discoveryDue())await this.discover();
-      // Bound local work to one persisted week/language per iteration.
-      if(weekCloudWorkDue(this.store)&&await this.store.diskBytes()<this.diskLimit)this.cloudCheckedAt=await fillWeekCloud(this.store,()=>this.checkpoint())?0:this.clock();
+      if(weekCloudWorkDue(this.store)) {
+        const hasCapacity=async()=>await this.store.diskBytes()<this.diskLimit;
+        if(await hasCapacity())this.cloudCheckedAt=await fillWeekCloud(this.store,()=>this.checkpoint(),{signal:controller.signal,hasCapacity})?0:this.clock();
+      }
       while(!this.stopped && !controller.signal.aborted && requests+this.fallbackRequests<this.budget && this.clock()-started<this.maxDuration) {
         const taskIteration=loopTimer('corpus-task',{threshold:5000});
         try {

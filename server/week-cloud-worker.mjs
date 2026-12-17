@@ -4,22 +4,62 @@ import {WEEK_CLOUD_VERSION,weekCloudMemberDigest,weekCloudInputs,weekCloudRoster
 import {speechWordLanguages} from './insights-speech-words.mjs';
 const monday=date=>{const d=new Date(date+'T12:00:00Z');d.setUTCDate(d.getUTCDate()-(d.getUTCDay()+6)%7);return d.toISOString().slice(0,10);};
 const currentInputs=store=>weekCloudInputs(store,weekCloudMemberDigest(store.db,'idx.'));
-// Called only while the existing corpus writer owns its lease. One language of
-// one week per batch; no transaction encloses asynchronous analysis/read snapshots.
-export async function fillWeekCloud(store,checkpoint) {
-  if(!store.attachIndex()||store.db.prepare('SELECT 1 FROM speech_catalog_dirty LIMIT 1').get())return false;
+const dirtyCatalog=store=>store.db.prepare('SELECT 1 FROM speech_catalog_dirty LIMIT 1').get();
+const fillLimit=6,fillMs=7_000;
+
+// The corpus writer holds its lease throughout. Its checkpoint yields to
+// the event loop and checks for shutdown and lease loss.
+export async function fillWeekCloud(store,checkpoint,{signal,hasCapacity}={}) {
+  if(!store.attachIndex()||dirtyCatalog(store))return false;
+  signal?.throwIfAborted();
   store.assertWriter();
+  const deadline=performance.now()+fillMs;
   const today=new Date(store.clock()).toLocaleDateString('en-CA',{timeZone:'Europe/Brussels'});
   const seed=store.get('weekCloudSeed')||'9999-12-31';
   const rows=store.db.prepare("SELECT DISTINCT date FROM speech_catalog WHERE kind='PLENARY_DEBATE_SPEECH' AND date<? AND date<=? ORDER BY date DESC LIMIT 100").all(seed,today);
   if(rows.length)store.transaction(()=>{store.assertWriter();for(const {date} of rows)store.db.prepare('INSERT OR IGNORE INTO week_cloud_revisions VALUES (?,1)').run(monday(date));store.set('weekCloudSeed',rows.at(-1).date);});
-  // Use one roster snapshot for every page, even if the directory changes
-  // and changes back between checkpoints.
-  const roster=store.db.prepare('SELECT id,body FROM idx.members ORDER BY id').all();
-  const inputs=weekCloudInputs(store,weekCloudRosterDigest(roster)),pending=pendingWeek(store,today,inputs);
-  if(!pending){markReadyIfFinished(store,today);return rows.length>0;}
+  const budgetReached=new Error('Week cloud fill budget reached.');
+  const check=async()=>{
+    await checkpoint();
+    signal?.throwIfAborted();
+  };
+  const checkTime=()=>{
+    if(performance.now()>=deadline)throw budgetReached;
+  };
+  const boundedCheckpoint=async()=>{await check();checkTime();};
+  let worked=rows.length>0;
+  for(let filled=0;filled<fillLimit;filled++) {
+    try {
+      if(filled) {
+        if(performance.now()>=deadline)break;
+        await boundedCheckpoint();
+        if(hasCapacity&&!(await hasCapacity()))break;
+        signal?.throwIfAborted();
+        if(performance.now()>=deadline||dirtyCatalog(store))break;
+        store.assertWriter();
+      }
+      // Take a fresh roster and revision after each yield. All pages of one
+      // cloud use this roster, even if the directory changes and reverts.
+      const roster=store.db.prepare('SELECT id,body FROM idx.members ORDER BY id').all();
+      const inputs=weekCloudInputs(store,weekCloudRosterDigest(roster)),pending=pendingWeek(store,today,inputs);
+      if(!pending){markReadyIfFinished(store,today);break;}
+      if(pending.dates.length>5)break;
+      if(filled&&performance.now()>=deadline)break;
+      worked=true;
+      // Let the first unit finish so a large week can make progress when its
+      // walk alone needs more than the time available for extra units.
+      const published=await fillLanguageWeek(store,pending,roster,inputs,filled?boundedCheckpoint:check,filled?checkTime:null);
+      if(!published||markReadyIfFinished(store,today))break;
+    }catch(error) {
+      if(error!==budgetReached)throw error;
+      break;
+    }
+  }
+  return worked;
+}
+
+async function fillLanguageWeek(store,pending,roster,inputs,checkpoint,checkTime) {
   const {dates}=pending,language=pending.languages[0];
-  if(dates.length>5)return false;
   // Preserve the existing storage columns as build metadata.
   const generation=store.indexState().generation;
   const demographics=JSON.parse(store.db.prepare("SELECT value FROM idx.meta WHERE key='demographicRevision'").get()?.value||'null')||0;
@@ -31,6 +71,17 @@ export async function fillWeekCloud(store,checkpoint) {
   const query=speechCloudQuery(new URLSearchParams({week:pending.week,lang:language}),{now:store.clock()});
   const walk={week:pending.week},abandoned=new Error('The week changed while its cloud was being read.');
   const readPage=params=>store.speechPage({...params,walk,coverage:params.offset===0});
+  // Recheck ownership and the input revision before publishing atomically.
+  const publish=body=>{
+    checkTime?.();
+    return store.transaction(()=>{
+      store.assertWriter();
+      if(store.db.prepare('SELECT revision FROM week_cloud_revisions WHERE week=?').get(pending.week)?.revision!==pending.revision)return false;
+      if(inputs!==currentInputs(store))return false;
+      store.db.prepare('INSERT OR REPLACE INTO week_clouds VALUES (?,?,?,?,?,?,?,?,?)').run(pending.week,language,pending.revision,WEEK_CLOUD_VERSION,JSON.stringify(dates),generation,demographics,body,inputs);
+      return true;
+    });
+  };
   const readCorpusPage=async params=>{
     await checkpoint();
     // Consume the preflight once. A revision restart must read a fresh first page.
@@ -46,35 +97,28 @@ export async function fillWeekCloud(store,checkpoint) {
     readCorpusPage,deferAnalysis:true,walkMs:{first:0,next:0}});
   cloud.scope=async()=>scope;
   let first=readPage(cloud.corpusSelection(scope,query,0));
-  if(!first||first.missingRetainedLanguage) {
-    store.transaction(()=>{store.assertWriter();store.db.prepare('INSERT OR REPLACE INTO week_clouds VALUES (?,?,?,?,?,?,?,NULL,?)').run(pending.week,language,pending.revision,WEEK_CLOUD_VERSION,JSON.stringify(dates),generation,demographics,inputs);});
-    markReadyIfFinished(store,today);
-    return true;
-  }
+  if(!first||first.missingRetainedLanguage)return publish(null);
   let result;
   try {
     result=await cloud.query(query);
     while(result.nextPage!==null){await checkpoint();result=await cloud.query({...query,page:result.nextPage});}
   }catch(error) {
     if(error!==abandoned)throw error;
-    // The week stays pending; the next fill settles its new revision.
-    return true;
+    // The week stays pending for the next tick.
+    return false;
   }
   await checkpoint();
   const body=store.weekWalkMissingLanguage(walk,language)?null:zstdCompressSync(Buffer.from(JSON.stringify(result)));
-  // Recheck ownership/content before publishing the ready row atomically.
-  store.transaction(()=>{store.assertWriter();if(store.db.prepare('SELECT revision FROM week_cloud_revisions WHERE week=?').get(pending.week)?.revision!==pending.revision)return;
-    if(inputs!==currentInputs(store))return;
-    store.db.prepare('INSERT OR REPLACE INTO week_clouds VALUES (?,?,?,?,?,?,?,?,?)').run(pending.week,language,pending.revision,WEEK_CLOUD_VERSION,JSON.stringify(dates),generation,demographics,body,inputs);});
-  markReadyIfFinished(store,today);
-  return true;
+  return publish(body);
 }
 
 function markReadyIfFinished(store,today) {
   const inputs=currentInputs(store),stamp=readyStamp(store,today,inputs);
   if(store.get('weekCloudReady')!==stamp&&!workDueForInputs(store,today,inputs)) {
     store.assertWriter();store.set('weekCloudReady',stamp);
+    return true;
   }
+  return false;
 }
 
 // The newest week with a language lacking a ready row for the current stamp.
