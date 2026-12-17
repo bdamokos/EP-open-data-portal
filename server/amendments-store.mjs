@@ -180,26 +180,38 @@ export function amendmentProcedureTargets(store,procedure,{scope='all',committee
     .all(generation,procedure,...(scope==='all'?[]:[scope]),...(committee?[committee]:[]),limit).map(row=>parse(row.body));
 }
 
-export function amendmentContributors(store,{procedures,asOf=null,member=null,scope='all',committee=null,limit=2000,offset=0}={}) {
-  if(!procedures?.length)return {items:[],next:null,truncated:false};
+export function amendmentContributors(store,options={}) {
+  if(!options.procedures?.length)return {items:[],next:null,truncated:false};
+  return store.readSnapshot(()=>contributorPage(store,options));
+}
+function contributorPage(store,{procedures,asOf=null,member=null,scope='all',committee=null,limit=2000,offset=0}) {
   const generation=amendmentGeneration(store),where=['contributor.generation=?1','contributor.procedure_id IN (SELECT value FROM json_each(?2))'],args=[generation,JSON.stringify(procedures),limit+1,offset];
   if(asOf){args.push(asOf);where.push(`contributor.contribution_date<=?${args.length}`);}
   if(member){args.push(member);where.push(`contributor.person_id=?${args.length}`);}
   if(scope!=='all'){args.push(scope);where.push(`contributor.scope=?${args.length}`);}
-  // Page the contributor rows first and read amendment bodies only for that page. The unary +
-  // keeps SQLite on the procedure key: ordering by the identity index scanned the whole generation.
-  // Amendment fields depend on the amendment alone, so DISTINCT over contributor columns is unchanged.
-  const amendment=committee?(args.push(committee),`SELECT 1 FROM amendments amendment WHERE amendment.generation=contributor.generation AND amendment.id=contributor.amendment_id
-        AND EXISTS(SELECT 1 FROM json_each(amendment.body,'$.committees') c WHERE json_extract(c.value,'$.code')=?${args.length})`)
-    :`SELECT 1 FROM ${amendmentStorage(store.db).table} amendment WHERE amendment.generation=contributor.generation AND amendment.id=contributor.amendment_id`;
-  const rows=store.db.prepare(`SELECT page.id,page.personId,page.scope,page.date,page.listId,json_extract(amendment.body,'$.targetDocumentId') targetDocumentId,
-      COALESCE(json_extract(amendment.body,'$.countConflict'),0) countConflict,page.source,json_extract(amendment.body,'$.procedureIds') procedureIds
-    FROM (SELECT DISTINCT contributor.amendment_id id,contributor.person_id personId,contributor.scope,contributor.proposer_date date,contributor.list_id listId,contributor.source source
-      FROM amendment_contributors contributor WHERE ${where.join(' AND ')} AND EXISTS(${amendment})
-      ORDER BY +contributor.amendment_id,contributor.person_id,contributor.proposer_date LIMIT ?3 OFFSET ?4) page
-    JOIN amendments amendment ON amendment.generation=?1 AND amendment.id=page.id ORDER BY page.id,page.personId,page.date`).all(...args);
-  const truncated=rows.length>limit;
-  return {items:rows.slice(0,limit).map(row=>({...row,source:row.source?parse(row.source):null,procedureIds:row.procedureIds?parse(row.procedureIds):[]})),next:truncated?offset+limit:null,truncated};
+  // Check existence on the narrow key. A committee filter needs the bodies
+  // before pagination, but only once per distinct candidate, not per author.
+  const eligible=committee?(args.push(committee),`+contributor.amendment_id IN (
+    SELECT candidate.id FROM (SELECT DISTINCT +contributor.amendment_id id FROM amendment_contributors contributor WHERE ${where.join(' AND ')}) candidate
+    CROSS JOIN amendments amendment ON amendment.generation=?1 AND amendment.id=candidate.id
+    WHERE EXISTS(SELECT 1 FROM json_each(amendment.body,'$.committees') c WHERE json_extract(c.value,'$.code')=?${args.length}))`)
+    :`EXISTS(SELECT 1 FROM ${amendmentStorage(store.db).table} amendment WHERE amendment.generation=contributor.generation AND amendment.id=contributor.amendment_id)`;
+  // Unary + keeps the procedure lookup instead of a generation-wide identity scan.
+  const page=store.db.prepare(`SELECT DISTINCT contributor.amendment_id id,contributor.person_id personId,contributor.scope,contributor.proposer_date date,contributor.list_id listId,contributor.source source
+    FROM amendment_contributors contributor WHERE ${where.join(' AND ')} AND ${eligible}
+    ORDER BY +contributor.amendment_id,contributor.person_id,contributor.proposer_date LIMIT ?3 OFFSET ?4`).all(...args);
+  // Probe once per page ID, including the lookahead. Joining materialized
+  // projections back in SQLite can scan both temporary tables for every row.
+  const ids=[...new Set(page.map(row=>row.id))],details=new Map();
+  if(ids.length)for(const row of store.db.prepare(`SELECT amendment.id,json_extract(amendment.body,'$.targetDocumentId') targetDocumentId,
+      COALESCE(json_extract(amendment.body,'$.countConflict'),0) countConflict,json_extract(amendment.body,'$.procedureIds') procedureIds
+    FROM json_each(?) ids CROSS JOIN amendments amendment ON amendment.generation=? AND amendment.id=ids.value`).all(JSON.stringify(ids),generation))details.set(row.id,row);
+  const rows=page.filter(row=>details.has(row.id)),truncated=rows.length>limit;
+  const items=rows.slice(0,limit).map(({id,personId,scope,date,listId,source})=>{
+    const {targetDocumentId,countConflict,procedureIds}=details.get(id);
+    return {id,personId,scope,date,listId,targetDocumentId,countConflict,source:source?parse(source):null,procedureIds:procedureIds?parse(procedureIds):[]};
+  });
+  return {items,next:truncated?offset+limit:null,truncated};
 }
 export function amendmentsSchema(db) {
   const {table}=amendmentStorage(db);
@@ -518,6 +530,21 @@ function checkedEmptyObservation(record,document,rowCount) {
     source?.url==='https://data.europarl.europa.eu/api/v2/plenary-documents/'+document+'?format=application%2Fld%2Bjson'&&
     typeof source.fetchedAt==='string'&&Number.isFinite(Date.parse(source.fetchedAt))?proof:null;
 }
+// Keep at most one document page per reader (10M UTF-16 units, at most
+// 20 MiB of text). Only a pinned read-only snapshot can pair the revision
+// with its rows. Parse afresh so no checked evidence or scheduling is reused.
+const documentPages=new WeakMap();
+function pageBodies(store,sql,args,cacheable) {
+  const {db}=store;
+  if(!cacheable||!store.readOnly||!db.isTransaction)return db.prepare(sql).all(...args);
+  const revision=store.get('amendmentMutationRevision');
+  if(!Number.isSafeInteger(revision))return db.prepare(sql).all(...args);
+  const key=JSON.stringify([revision,sql,args]),saved=documentPages.get(db);
+  if(saved?.key===key)return saved.rows;
+  const rows=db.prepare(sql).all(...args);
+  if(rows.length&&rows.reduce((n,row)=>n+row.body.length,0)<=10*1024*1024)documentPages.set(db,{key,rows});
+  return rows;
+}
 export function amendmentsPage(store,{document=null,procedure=null,member=null,outcome=null,language='en',limit=20,offset=0,scope='plenary',list=null,committee=null}={}) {
   if(store.get('amendmentReadVersion')!==amendmentReadVersion)throw new HttpError(503,'activity_index_initializing','The activity index is preparing its local query indexes. Retry shortly.');
   const generation=amendmentGeneration(store),clauses=['generation=?'],args=[generation];
@@ -533,7 +560,7 @@ export function amendmentsPage(store,{document=null,procedure=null,member=null,o
   const table=projected?'(SELECT page.*,source.body FROM amendment_page_reads page JOIN amendments source ON source.generation=page.generation AND source.id=page.id) amendments':'amendments',where=clauses.join(' AND '),total=store.db.prepare('SELECT COUNT(*) AS n FROM '+(scalar?'amendment_page_reads':table)+' WHERE '+where).get(...args).n;
   const pageSql=scalar?'SELECT source.body FROM (SELECT generation,id,date,target,number FROM amendment_page_reads WHERE '+where+' ORDER BY date DESC,target,number,id LIMIT ? OFFSET ?) page JOIN amendments source ON source.generation=page.generation AND source.id=page.id ORDER BY page.date DESC,page.target,page.number,page.id':'SELECT body FROM '+table+' WHERE '+where+" ORDER BY date DESC,target,"+(projected?'number':"CAST(json_extract(body,'$.number') AS INTEGER)")+",id LIMIT ? OFFSET ?";
   const upcomingContext=scope!=='committee'?upcomingScopeContext(store,generation):null;
-  const items=store.db.prepare(pageSql).all(...args,limit,offset).map(record=>{
+  const items=pageBodies(store,pageSql,[...args,limit,offset],scalar&&document&&limit>0&&limit<=1000).map(record=>{
     const row=withScheduledVotes(store,generation,checkedAmendmentRead(parse(record.body)),upcomingContext);
 
     if(member) {
