@@ -1,7 +1,7 @@
 import {overviewState} from './topics-overview-state.mjs';
 import {createOverviewWarmup} from './topics-overview-warmup.mjs';
 import {Worker} from 'node:worker_threads';
-import {HttpError} from './http-utils.mjs';
+import {HttpError,JsonRepresentation} from './http-utils.mjs';
 // Up to two long-lived read-only workers serve topic reads. Further requests
 // wait briefly in a bounded queue before 503. Idle workers exit after minutes.
 export const topicReaderSettings={workers:2,waitMs:3000,queue:16,timeoutMs:10000,overviewTimeoutMs:30000,idleMs:300_000};
@@ -14,7 +14,7 @@ function spawn(){
   const job=slot.job;if(!job||m.id!==job.id||slot.terminating)return;
   slot.job=null;clearTimeout(job.timer);
   if(m.error)job.reject(new HttpError(m.status||503,m.code||'topics_unavailable',m.error));
-  else job.resolve(m.unchanged?job.cached.value:(job.remember?.(m.token,m.value),m.value));
+  else job.resolve(m.unchanged?(job.touch?.(),job.cached.value):(job.remember?.(m.token,m.value),m.value));
   release(slot);
   if(!m.error&&job.request.view==='overview'&&!job.background&&m.token)noticeOverview(job.request.filename,{token:m.token,ready:m.unchanged?job.cached.value.ready:m.value.ready});
  });
@@ -40,8 +40,36 @@ function release(slot){
  idle.push(slot);slot.idleTimer=setTimeout(()=>{const i=idle.indexOf(slot);if(i>=0){idle.splice(i,1);void slot.worker.terminate();}},topicReaderSettings.idleMs);slot.idleTimer.unref();
 }
 // Recent overview responses (about 300 KB each) are kept until their worker
-// reports a changed projection or coverage token.
-const overviews=new Map(),overviewLimit=8;
+// reports a changed projection or coverage token, along with bounded encoded wire bytes.
+const overviews=new Map(),overviewLimit=8,overviewEncodedLimit=2*1024*1024;
+let overviewEncodedBytes=0;
+function freezeJson(value,seen=new WeakSet()){
+ if(!value||typeof value!=='object'||seen.has(value))return;
+ seen.add(value);
+ for(const child of Object.values(value))freezeJson(child,seen);
+ Object.freeze(value);
+}
+function dropOverview(key){
+ const entry=overviews.get(key);
+ if(!entry)return;
+ overviews.delete(key);
+ entry.evicted=true;
+ overviewEncodedBytes-=entry.encodedBytes;
+}
+function rememberOverview(key,token,value){
+ if(!token||!value||typeof value!=='object')return;
+ dropOverview(key);
+ freezeJson(value);
+ const entry={token,value,encodedBytes:0,evicted:false,representation:null};
+ const representation=new JsonRepresentation(bytes=>{
+  if(entry.evicted||bytes<=0||overviewEncodedBytes+bytes>overviewEncodedLimit)return false;
+  overviewEncodedBytes+=bytes;entry.encodedBytes+=bytes;return true;
+ });
+ representation.attach(value);
+ entry.representation=representation;
+ overviews.set(key,entry);
+ while(overviews.size>overviewLimit)dropOverview(overviews.keys().next().value);
+}
 const readersBusy=()=>waiting.length>0||size>idle.length;
 const noticeOverview=createOverviewWarmup({busy:readersBusy,read:(filename,params)=>readTopics(filename,'overview',params,{background:true})});
 export function warmTopicOverviews(store){
@@ -63,9 +91,10 @@ export function readTopics(filename,view,params,{pressFilename,background=false,
   if(background&&readersBusy()){reject(busy());return;}
   const cacheKey=view==='overview'?overviewCacheKey(filename,params):null,cached=cacheKey?overviews.get(cacheKey):undefined;
   const hit=cached&&store?.filename===filename?cachedOverviewHit(store,cached):null;
-  if(hit){resolve(cached.value);if(!background)noticeOverview(filename,{token:hit.token,ready:cached.value.ready});return;}
+  if(hit){overviews.delete(cacheKey);overviews.set(cacheKey,cached);resolve(cached.value);if(!background)noticeOverview(filename,{token:hit.token,ready:cached.value.ready});return;}
   const job={id:++sequence,request:{filename,view,pressFilename,params:[...params],...(cached?{cachedToken:cached.token}:{})},resolve,reject,cached,background,
-   remember:cacheKey?(token,value)=>{if(!token)return;overviews.delete(cacheKey);overviews.set(cacheKey,{token,value});if(overviews.size>overviewLimit)overviews.delete(overviews.keys().next().value);}:null};
+   touch:cacheKey&&cached?()=>{if(overviews.get(cacheKey)===cached){overviews.delete(cacheKey);overviews.set(cacheKey,cached);}}:null,
+   remember:cacheKey?(token,value)=>rememberOverview(cacheKey,token,value):null};
   const slot=idle.pop();if(slot){start(slot,job);return;}
   if(size<topicReaderSettings.workers){start(spawn(),job);return;}
   if(waiting.length>=topicReaderSettings.queue){reject(busy());return;}
