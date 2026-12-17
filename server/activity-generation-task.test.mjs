@@ -260,3 +260,25 @@ test('a build that would exceed the index disk limit is skipped with backoff',as
  const state=store.get('topicBuildState');assert.equal(state.skipped,true);assert.equal(state.failures,1);assert.match(state.error,/disk limit/);assert.equal(warnings[0][0],'[topics-build]');assert.equal(JSON.parse(warnings[0][1]).reason,'disk-limit');store.assertWriter();
  store.set('topicBuildState',null);t.mock.method(console,'info',()=>{});assert.equal(await run(t,store,'topics',{generation:store.get('active'),diskLimit:8*1024**3,createWorker:completing()}).promise,'built');
 });
+
+test('the real topic worker reports phase timings and thread reads in the build summary',async t=>{
+ const {store}=fixture(t),generation=store.get('active'),logs=[];
+ t.mock.method(console,'info',(...args)=>logs.push(args));
+ const result=await run(t,store,'topics',{generation}).promise;
+ assert.equal(result.generation,generation);
+ assert.equal(result.dataGeneration,store.get('recordTopicProjection').dataGeneration);
+ assert.equal(Object.hasOwn(result,'steps'),false);
+ assert.equal(Object.hasOwn(result,'readMiB'),false);
+ const [,json]=logs.find(([label])=>label==='[topics-build]');
+ const report=JSON.parse(json);
+ assert.equal(report.outcome,'complete');
+ assert.deepEqual(Object.keys(report.steps),[
+  'publication-prep','sources','cache','observations','question-items','nodes','assignments','records','speech-sources','speeches',
+  'story-inputs','story-documents','story-speakers','story-facts','story-places','totals','published','prune',
+ ]);
+ for(const phase of Object.keys(report.steps)){
+  assert(Number.isInteger(report.steps[phase])&&report.steps[phase]>=0,phase);
+  const read=report.readMiB[phase];
+  assert(read===null ? process.platform!=='linux' : Number.isFinite(read)&&read>=0,phase);
+ }
+});

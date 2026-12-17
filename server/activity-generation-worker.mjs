@@ -4,7 +4,7 @@ import {getHeapStatistics} from 'node:v8';
 import {existsSync} from 'node:fs';
 import path from 'node:path';
 import {ActivityStore} from './activity-index-store.mjs';
-import {flushThreadProfile} from './sqlite-observability.mjs';
+import {flushThreadProfile,threadReadBytes} from './sqlite-observability.mjs';
 
 // Keep this entry module synchronous: top-level await makes V8 evaluate it as an
 // async module, and terminating a worker mid-evaluation can abort the process.
@@ -17,6 +17,7 @@ const pause=elapsedMs=>Atomics.wait(beginPause,0,0,Math.min(BEGIN_PAUSE_MAX_MS,e
 // Graph builds report their own heap high-water mark to size the thread limit.
 const sampleHeap=()=>{peakHeap=Math.max(peakHeap,getHeapStatistics().used_heap_size);},heapTimer=['topics','stories'].includes(workerData.operation)?setInterval(sampleHeap,250):null;heapTimer?.unref();
 async function run() {
+  let onProgress;
   try {
     const {directory,owner,operation,generation}=workerData;
     if(!existsSync(path.join(directory,'activities-v1.sqlite')))throw new Error('Prepared activity database is unavailable.');
@@ -26,9 +27,22 @@ async function run() {
     // No acquisition or collector starts here. The caller remains the sole
     // logical owner; begin/publish check it after obtaining BEGIN IMMEDIATE.
     store.owner=owner;
-    let value;if(operation==='begin')value=store.beginCycle({pause,memoryTemp:true});else if(operation==='publish')value=store.finalize(generation);else value=await rebuildTopicProjection(store,{generation});
+    if(heapTimer){
+      let started=performance.now(),before=threadReadBytes();
+      onProgress=phase=>{
+        const now=performance.now(),after=threadReadBytes();
+        const readMiB=before===null||after===null?null:Math.round(Math.max(0,after-before)/10485.76)/100;
+        parentPort.postMessage({type:'topic-phase',phase,durationMs:Math.round(now-started),readMiB});
+        started=now;before=after;
+      };
+    }
+    let value;if(operation==='begin')value=store.beginCycle({pause,memoryTemp:true});else if(operation==='publish')value=store.finalize(generation);else value=await rebuildTopicProjection(store,{generation,onProgress});
+    onProgress?.('prune'); // The publication callback precedes old-row cleanup.
     message={type:'complete',value,...(heapTimer?{peakHeapMiB:(sampleHeap(),Math.round(peakHeap/10485.76)/100)}:{})};
-  } catch(error){message={type:'failed',error:error.message,...(heapTimer?{peakHeapMiB:(sampleHeap(),Math.round(peakHeap/10485.76)/100)}:{})};}
+  } catch(error){
+    onProgress?.('failed');
+    message={type:'failed',error:error.message,...(heapTimer?{peakHeapMiB:(sampleHeap(),Math.round(peakHeap/10485.76)/100)}:{})};
+  }
   finally {
     clearInterval(heapTimer);
     // close() would release the caller's lease. Only this connection is closed;

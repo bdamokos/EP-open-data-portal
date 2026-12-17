@@ -49,6 +49,10 @@ export async function activityGenerationTask(store,operation,{generation,signal,
       const abort=()=>{failure=signal.reason||new Error('Activity generation operation aborted.');void thread.terminate();};
       thread.on('message',message=>{
         if(Number.isFinite(message?.peakHeapMiB))details.peakHeapMiB=message.peakHeapMiB;
+        if(graph&&message?.type==='topic-phase'){
+          (details.steps??={})[message.phase]=message.durationMs;
+          (details.readMiB??={})[message.phase]=message.readMiB;
+        }
         if(message?.type==='complete'){result=message.value;complete=true;}
         if(message?.type==='failed')failure=new Error(message.error);
       });

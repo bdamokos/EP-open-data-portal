@@ -59,3 +59,30 @@ test('a live worker switches search results when a projection is republished',as
  assert.equal((await read('Portugal')).results[0].id,'PRT');
  await assert.rejects(read('x'.repeat(121)),error=>error.status===400&&error.code==='invalid_query');
 });
+
+test('a live worker invalidates warm detail on a new publication of the same source generation',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'topics-reader-')),store=new ActivityStore(dir,{initializeIndexes:true});
+ t.after(async()=>{store.close();await rm(dir,{recursive:true,force:true});});
+ const {rebuildTopicProjection}=await import('./topic-publication.mjs');
+ assert(store.acquire());store.set('active',1);
+ const id='E-10-2026-000001';
+ const insert=store.db.prepare("INSERT INTO items VALUES (1,?,?,'42','written-questions','2026-10-07',?)");
+ const put=title=>insert.run('/parliamentary-questions/'+id,id,JSON.stringify({titles:{en:title}}));
+ put('Greece');
+ await rebuildTopicProjection(store,{cache:null});
+ const read=()=>readTopics(store.filename,'detail',new URLSearchParams({key:'place:GRC'}));
+ const first=await read(),state=store.get('recordTopicProjection');
+ assert.equal(first.total,1);
+ assert.deepEqual(await read(),first);
+ store.db.prepare('DELETE FROM items').run();
+ put('Portugal');
+ await rebuildTopicProjection(store,{cache:null});
+ const next=store.get('recordTopicProjection');
+ assert.equal(next.generation,state.generation);
+ assert.notEqual(next.dataGeneration,state.dataGeneration);
+ store.set('recordTopicProjection',{...next,builtAt:state.builtAt});
+ const updated=await read();
+ assert.equal(updated.total,0);
+ assert.equal(updated.chart.total,0);
+ assert.deepEqual(updated.facets.places,[]);
+});
