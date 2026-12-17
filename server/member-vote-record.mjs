@@ -136,10 +136,10 @@ export class MemberVoteRecordReader {
         comparison={all:pair('all'),final:pair('final')};
       }
       // The breakdown reads only this member's marks and the tags kept on the sittings.
-      let breakdown=null,decisionTags=new Map();
+      let breakdown=null,decisionTags=null;
       if(vectors.length) {
         const tagRows=new Map(db.prepare('SELECT t.sitting_id,t.tags FROM member_vote_record_tags t JOIN member_vote_record_members m ON m.sitting_id=t.sitting_id WHERE m.member_id=?').all(id).map(row=>[row.sitting_id,row.tags]));
-        const calculated=memberBreakdown(vectors.map(({sittingId,vector})=>({vector,tags:JSON.parse(tagRows.get(sittingId)||'[]')})),query.scope);
+        const calculated=memberBreakdown(vectors.map(({sittingId,vector})=>({vector,tags:JSON.parse(tagRows.get(sittingId)||'[]')})),query.scope,Boolean(query.tag));
         decisionTags=calculated.decisionTags;
         const named=(list,label)=>list.rows.flatMap(row=>{const text=label(row.key.slice(row.key.indexOf(':')+1),query.language);return text?[{key:row.key,label:text.text,language:text.language,comparable:row.comparable,withGroup:row.withGroup,share:row.share}]:[];});
         const topics=named(calculated.topics,topicLabel),countries=named(calculated.countries,countryLabel);
@@ -147,7 +147,7 @@ export class MemberVoteRecordReader {
       }
       const sorted=departures.sort((a,b)=>(b.wholeText?1:0)-(a.wholeText?1:0)||b.date.localeCompare(a.date)||b.decisionId.localeCompare(a.decisionId))
         .filter(item=>query.scope==='all'||item.wholeText)
-        .filter(item=>!query.tag||decisionTags.get(item.decisionId)?.includes(query.tag));
+        .filter(item=>!query.tag||decisionTags?.get(item.decisionId)?.includes(query.tag));
       const filterLabel=query.tag?(query.tag.startsWith('topic:')?topicLabel:countryLabel)(query.tag.slice(query.tag.indexOf(':')+1),query.language):null;
       // Wording is large, so only the sittings on the requested page are read.
       const wording=new Map();
