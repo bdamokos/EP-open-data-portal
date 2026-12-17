@@ -91,6 +91,7 @@ export const writerCacheMiB=()=>integerFromEnvironment('ACTIVITY_INDEX_WRITER_CA
 const deepFreeze=value=>{if(value&&typeof value==='object'&&!Object.isFrozen(value)){Object.freeze(value);for(const child of Object.values(value))deepFreeze(child);}return value;};
 export class ActivityStore {
   #generationLeaseOwner;
+  #statusCache;
   constructor(directory, { clock = Date.now, initializeIndexes=false, prepareLog=()=>{}, preparedOnly=false, readOnly=false, observation=undefined } = {}) {
     if(readOnly)preparedOnly=true;
     this.readOnly=readOnly;
@@ -598,7 +599,18 @@ export class ActivityStore {
     if(low!==high)this.db.prepare(`DELETE FROM ${table} WHERE generation>? AND generation<?`).run(low,high);
   }
   status() {
-    return this.readSnapshot(()=>this.statusSnapshot());
+    // data_version only tracks other connections. A caller-owned snapshot
+    // must also stay independent of the cache, even on a read-only store.
+    const db=this.db;
+    if(this.readOnly!==true||db.isTransaction)return this.readSnapshot(()=>this.statusSnapshot());
+    return this.readSnapshot(()=>{
+      // Read the version inside BEGIN so it pins the same snapshot as the counts.
+      const dataVersion=db.prepare('PRAGMA data_version').get().data_version;
+      if(this.#statusCache?.db!==db||this.#statusCache.dataVersion!==dataVersion) {
+        this.#statusCache={db,dataVersion,facts:this.#statusFacts()};
+      }
+      return this.#formatStatus(structuredClone(this.#statusCache.facts));
+    });
   }
   sourceCounts(generation) {
     // Both layouts keep the source kind in the physical row.
@@ -618,28 +630,42 @@ export class ActivityStore {
     });
   }
   statusSnapshot() {
+    return this.#formatStatus(this.#statusFacts());
+  }
+  #formatStatus({status,lease}) {
+    // Fill the clock-dependent fields on the caller's copy, in the original
+    // property positions. A recovery without a scheduled retry is due now.
+    for(const example of status.pendingSpeechRecoveries.examples) {
+      example.nextRetryAt=new Date(example.nextRetryAt||this.clock()).toISOString();
+    }
+    status.stale=!status.lastSuccessfulRefresh||this.clock()-Date.parse(status.lastSuccessfulRefresh)>26*60*60_000;
+    status.exclusiveWriterActive=Boolean(lease&&lease.expires>this.clock());
+    return status;
+  }
+  #statusFacts() {
     const cycle=this.get('working'), active=this.get('active'), generation=active || cycle?.generation || 0;
     const lease=this.db.prepare('SELECT expires FROM lease WHERE id=1').get();
     const recoveryGeneration=cycle?.generation || generation;
     const recoveryCount=this.db.prepare('SELECT COUNT(*) AS n FROM tasks WHERE '+speechRecoveryWhere).get(recoveryGeneration).n;
-    const recoveryExamples=this.db.prepare('SELECT body,attempts,retry_at,error FROM tasks WHERE '+speechRecoveryWhere+' ORDER BY key LIMIT 20').all(recoveryGeneration).map(task=>{const body=parse(task.body);return {sourceId:body.recoveryId,detectedAt:body.detectedAt,searchWindow:body.searchWindow,attempts:task.attempts,nextRetryAt:new Date(task.retry_at || this.clock()).toISOString(),lastError:task.error};});
+    const recoveryExamples=this.db.prepare('SELECT body,attempts,retry_at,error FROM tasks WHERE '+speechRecoveryWhere+' ORDER BY key LIMIT 20').all(recoveryGeneration).map(task=>{const body=parse(task.body);return {sourceId:body.recoveryId,detectedAt:body.detectedAt,searchWindow:body.searchWindow,attempts:task.attempts,nextRetryAt:task.retry_at,lastError:task.error};});
     const gapCount=this.db.prepare('SELECT COUNT(*) AS n FROM refresh_gaps WHERE generation=?').get(generation).n;
     const gapExamples=this.db.prepare("SELECT key,kind,error,attempts,failed_at AS failedAt,CASE WHEN kind='coverage' THEN NULL ELSE retry_at END AS retryAt,sitting_id AS sittingId,json_extract(body,'$.endpoint') AS endpoint,json_extract(body,'$.recoveryId') AS sourceId,json_extract(body,'$.start') AS start,json_extract(body,'$.end') AS end FROM refresh_gaps WHERE generation=? ORDER BY key LIMIT 20").all(generation).map(gap=>({...gap,retryAt:gap.retryAt===null?null:new Date(gap.retryAt).toISOString()}));
     const refreshSnapshotReady=refreshSnapshotMatches(this),amendmentsGeneration=amendmentGeneration(this);
-    return { schemaVersion:2, enabled:true, term:10, complete:Boolean(active)&&gapCount===0&&refreshSnapshotReady, servingGeneration:generation,
+    const status={ schemaVersion:2, enabled:true, term:10, complete:Boolean(active)&&gapCount===0&&refreshSnapshotReady, servingGeneration:generation,
       history:historyReadiness(this,generation),
       refreshSnapshotReady,officialContext:this.get('officialContextCapacity')?{version:OFFICIAL_CONTEXT_STATUS_VERSION,...this.get('officialContextCapacity')}:null,documentBodies:this.get('documentBodyCapacity')||null,
       availabilityRevision:this.get('availabilityRevision')||0,availabilityHistory:historyStatus(this),
       coverageGaps:{count:gapCount,examples:gapExamples},
       phase:cycle?.phase || (active?'ready':'waiting'), lastSuccessfulRefresh:this.get('lastSuccess'), refreshStartedAt:cycle?.startedAt || null,
-      stale:!this.get('lastSuccess') || this.clock()-Date.parse(this.get('lastSuccess'))>26*60*60_000,
+      stale:null,
       refreshInProgress:Boolean(cycle), progress:cycle?this.taskCounts(cycle.generation):null, backgroundRequests:cycle?.requests || 0, lastRefreshRequests:this.get('lastRefreshRequests') || 0,
       amendments:{indexed:this.db.prepare(`SELECT COUNT(*) AS n FROM ${amendmentStorage(this.db).table} WHERE generation=?`).get(amendmentsGeneration).n,servingGeneration:amendmentsGeneration,failures:amendmentFailureSummary(this)},
       pendingSpeechRecoveries:{count:recoveryCount,examples:recoveryExamples},
       sourceCounts:this.sourceCounts(generation), currentMeps:this.db.prepare('SELECT COUNT(*) AS n FROM members').get().n,
-      rosterFetchedAt:this.get('rosterFetchedAt'), rosterGap:rosterGapStatus(this.db), lastError:cycle?.phase==='paused' ? cycle.error : cycle ? this.db.prepare('SELECT error FROM tasks WHERE generation=? AND (done IN (-1,0) OR done IS NULL) AND error IS NOT NULL ORDER BY retry_at DESC LIMIT 1').get(cycle.generation)?.error || null : null, exclusiveWriterActive:Boolean(lease && lease.expires>this.clock()),
+      rosterFetchedAt:this.get('rosterFetchedAt'), rosterGap:rosterGapStatus(this.db), lastError:cycle?.phase==='paused' ? cycle.error : cycle ? this.db.prepare('SELECT error FROM tasks WHERE generation=? AND (done IN (-1,0) OR done IS NULL) AND error IS NOT NULL ORDER BY retry_at DESC LIMIT 1').get(cycle.generation)?.error || null : null, exclusiveWriterActive:null,
       unresolvedJoinCount:(this.get('unresolved') || []).length, unresolvedJoins:(this.get('unresolved') || []).slice(0,100), unresolvedCategories:[...new Set((this.get('unresolved') || []).map(join=>join.category || 'reports-shadow'))], unsupportedCategories:Object.entries(CATEGORY_GAPS).map(([category,reason])=>({category,label:CATEGORIES[category],reason})),
       dataSource:'European Parliament Open Data API v2', attribution:'European Parliament, CC BY 4.0', schedule:'Daily after 03:00 Europe/Brussels; interrupted initial loads resume automatically.' };
+    return {status,lease};
   }
   page(mep,options={}) {return this.readSnapshot(()=>this.activityPage(mep,options));}
   activityPage(mep,{language='en',category=null,limit=10,offset=0,sourceId=null}={}) {
@@ -727,5 +753,5 @@ export class ActivityStore {
     return { mepId:Number(mep), member:memberData, term:10, requestedLanguage:language, category, total:exactTotal?total:null, indexedTotal:total, offset, limit, nextOffset:offset+items.length<total?offset+items.length:null,
       order:'MEP activity/question date descending; answers remain attached to their question; source ID and category break ties', availability,cache:status, categories:CATEGORIES, categoryGroups:CATEGORY_GROUPS, categoryCoverage, unclassifiedMotionCount:counts['unclassified-motions'] || 0, selectedItems, items };
   }
-  close() { if(!this.readOnly)this.release();this.db.close(); }
+  close() { this.#statusCache=undefined;if(!this.readOnly)this.release();this.db.close(); }
 }

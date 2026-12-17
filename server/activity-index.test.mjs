@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { activitySourceId } from './activity-links.mjs';
 import { ActivityStore } from './activity-index-store.mjs';
+import {amendmentRowWriter} from './amendment-storage.mjs';
 import { ActivityWorker, feedDocuments } from './activity-index-worker.mjs';
 import { CATEGORY_GROUPS, CATEGORIES, localize, documentRows, projectDocument, projectProcedure, speechRows } from './activity-index-model.mjs';
 
@@ -595,4 +596,118 @@ test('questionCoverage matches status across working, published, gap, recovery a
   store.enqueue(second.generation,'speech-rec','speeches',{recoveryId:'MTG-PL-2026-10-07-OTH-1',detectedAt:fetchedAt,searchWindow:{start:'2026-10-07',end:'2026-10-07'}},80);
   assert.equal(store.questionCoverage().pendingSpeechRecoveries.count,1);
   assertParity();
+});
+
+function statusStores(t,clock=instant) {
+  const dir=temp(),writer=new ActivityStore(dir,{clock});
+  assert(writer.acquire());
+  const reader=new ActivityStore(dir,{clock,readOnly:true});
+  t.after(()=>{reader.close();writer.close();rmSync(dir,{recursive:true,force:true});});
+  const parity=()=>{
+    const result=reader.status();
+    assert.equal(JSON.stringify(result),JSON.stringify(writer.status()));
+    return result;
+  };
+  return {writer,reader,parity};
+}
+
+test('read-only status reuses counts but isolates callers and advances recovery, lease and freshness clocks',t=>{
+  let now=instant();
+  const {writer,reader,parity}=statusStores(t,()=>now);
+  writer.publish(writer.beginCycle().generation);
+  const {generation}=writer.beginCycle();
+  for(const key of ['due','scheduled'])writer.enqueue(generation,key,'speeches',{recoveryId:key,detectedAt:fetchedAt,searchWindow:{start:date,end:date}});
+  const scheduled=now+60_000;
+  writer.db.prepare("UPDATE tasks SET retry_at=? WHERE key='scheduled'").run(scheduled);
+  assert(writer.renew(1_000));
+  const counts=t.mock.method(reader,'sourceCounts');
+  const first=parity();
+  assert.equal(first.exclusiveWriterActive,true);
+  first.history.groups.ready=false;
+  first.pendingSpeechRecoveries.examples[0].searchWindow.start='changed';
+  first.sourceCounts.document=999;
+  first.stale=true;
+  const hit=parity();
+  hit.amendments.failures.total=999;
+  hit.pendingSpeechRecoveries.examples.length=0;
+  now+=1_000;
+  const expired=parity();
+  assert.equal(expired.exclusiveWriterActive,false);
+  assert.equal(expired.pendingSpeechRecoveries.examples[0].nextRetryAt,new Date(now).toISOString());
+  now=instant()+26*60*60_000;
+  assert.equal(parity().stale,false);
+  now++;
+  const stale=parity();
+  assert.equal(stale.stale,true);
+  assert.equal(stale.pendingSpeechRecoveries.examples[1].nextRetryAt,new Date(scheduled).toISOString());
+  assert.equal(counts.mock.callCount(),1);
+});
+
+test('read-only status observes each external source, amendment, task, publication and lease commit',t=>{
+  const {writer,parity}=statusStores(t);
+  const {generation}=writer.beginCycle();
+  assert.equal(parity().refreshInProgress,true);
+  writer.putSource(generation,'/q','document',projectDocument(question),fetchedAt,[]);
+  assert.equal(parity().sourceCounts.document,1);
+  writer.transaction(()=>amendmentRowWriter(writer.db)(generation,'AM-1','target',date,'unavailable','{}'));
+  assert.equal(parity().amendments.indexed,1);
+  writer.enqueue(generation,'recovery','speeches',{recoveryId:'speech'});
+  assert.equal(parity().pendingSpeechRecoveries.count,1);
+  writer.finishTask(writer.nextTask(generation));
+  assert.equal(parity().pendingSpeechRecoveries.count,0);
+  writer.publish(generation);
+  assert.equal(parity().refreshInProgress,false);
+  const second=writer.beginCycle();
+  assert.equal(parity().servingGeneration,generation);
+  writer.publish(second.generation);
+  assert.equal(parity().servingGeneration,second.generation);
+  writer.release();
+  assert.equal(parity().exclusiveWriterActive,false);
+});
+
+test('a commit after the status version read appears on the next snapshot',t=>{
+  const {writer,reader,parity}=statusStores(t);
+  const prepare=reader.db.prepare.bind(reader.db);
+  t.mock.method(reader.db,'prepare',sql=>{
+    const statement=prepare(sql);
+    if(/PRAGMA data_version/i.test(sql)) {
+      const get=statement.get.bind(statement);
+      statement.get=()=>{
+        const version=get();
+        writer.setMembers([{id:'42'}]);
+        return version;
+      };
+    }
+    return statement;
+  });
+  assert.equal(reader.status().currentMeps,0);
+  reader.db.prepare.mock.restore();
+  assert.equal(parity().currentMeps,1);
+});
+
+test('read-only status bypasses cached counts inside a caller snapshot pinned across a commit',t=>{
+  const {writer,reader,parity}=statusStores(t);
+  const counts=t.mock.method(reader,'sourceCounts');
+  const original=parity();
+  reader.readSnapshot(()=>{
+    assert.equal(reader.hasRoster(),false);
+    writer.setMembers([{id:'42'}]);
+    assert.deepEqual(reader.status(),original);
+    assert.equal(counts.mock.callCount(),2);
+    assert(reader.db.isTransaction);
+  });
+  assert.equal(parity().currentMeps,1);
+});
+
+test('writable status reflects local commits and uncommitted changes without leaking a rollback',t=>{
+  const {writer}=statusStores(t);
+  assert.equal(writer.status().currentMeps,0);
+  writer.setMembers([{id:'42'}]);
+  assert.equal(writer.status().currentMeps,1);
+  assert.throws(()=>writer.transaction(()=>{
+    writer.db.exec('DELETE FROM members');
+    assert.equal(writer.status().currentMeps,0);
+    throw Error('abort roster change');
+  }),/abort roster change/);
+  assert.equal(writer.status().currentMeps,1);
 });
