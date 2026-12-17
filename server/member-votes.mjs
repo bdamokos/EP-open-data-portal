@@ -73,7 +73,7 @@ const sourceStreams=['decisions','namedDecisions','results','agenda'];
 const sittingSources=['decisions','results','agenda'];
 export const sittingRefreshFailure=day=>{
   const errors=sourceStreams.map(key=>day.coverage[key].error).filter(Boolean);
-  return errors.every(retryableSnapshotRefresh)?errors[0]:null;
+  return errors.length&&errors.every(retryableSnapshotRefresh)?errors[0]:null;
 };
 
 export function matchesRetainedSitting(saved,id,node,day){
@@ -89,9 +89,18 @@ export function matchesRetainedSitting(saved,id,node,day){
   if(!day)return true;
   if(day.coverage.completeness.invalidSourceIds.length||day.coverage.completeness.conflictingDecisionIds.length||day.conflictingResults.length)return false;
   const results=new Map(saved.day.results.map(result=>[relative(result.id),result]));
-  return (day.coverage.results.state!=='complete'||day.results.length===results.size)&&day.results.every(result=>{
+  if((day.coverage.results.state==='complete'&&day.results.length!==results.size)||!day.results.every(result=>{
     const previous=results.get(relative(result.id));
-    return previous&&sameSnapshotDeclarations(previous,result);
+    if(!previous||!sameSnapshotDeclarations(previous,result)||mergeSourceNodes(previous,result).fields.length)return false;
+    return Object.keys(result).every(key=>key.startsWith('_')||Object.hasOwn(previous,key))&&Object.keys(previous).every(key=>key.startsWith('_')||Object.hasOwn(result,key));
+  }))return false;
+  const decisions=new Map(saved.day.decisions.map(decision=>[relative(decision.id),decision]));
+  const fullNamed=day.coverage.namedDecisions.state==='complete';
+  return (day.coverage.decisions.state!=='complete'||day.decisions.length===decisions.size)&&day.decisions.every(decision=>{
+    const previous=decisions.get(relative(decision.id));
+    if(!previous||mergeSourceNodes(previous,decision).fields.length)return false;
+    if(!Object.keys(decision).every(key=>key.startsWith('_')||Object.hasOwn(previous,key)))return false;
+    return !fullNamed||Object.keys(previous).every(key=>key.startsWith('_')||Object.hasOwn(decision,key));
   });
 }
 
@@ -201,8 +210,11 @@ export class MemberVotes extends VoteSourceReader {
         coverage={...coverage,state:coverage.pages?'partial':'unavailable',stopReason:'error',error:{code:'vote_snapshot_size',message:error.message}};
         break;
       }
-      nodes.push(...result.nodes);coverage={...result.coverage,pages:coverage.pages+result.coverage.pages,rows:nodes.length,sources:[...coverage.sources,...result.coverage.sources]};
-      if(coverage.state!=='complete')break;
+      nodes.push(...result.nodes);
+      const priorPartial=coverage.state==='partial',retainedCompleteYear=result.coverage.state==='partial'&&result.coverage.sources.length>0&&result.coverage.sources.every(source=>source.stale);
+      const state=priorPartial||result.coverage.state!=='complete'?(coverage.pages||result.coverage.pages?'partial':'unavailable'):'complete';
+      coverage={...result.coverage,state,stopReason:priorPartial?coverage.stopReason:result.coverage.stopReason,error:priorPartial?coverage.error:result.coverage.error,pages:coverage.pages+result.coverage.pages,rows:nodes.length,sources:[...coverage.sources,...result.coverage.sources]};
+      if(result.coverage.state!=='complete'&&!retainedCompleteYear)break;
       if(query.week==='latest'&&nodes.some(n=>tail(n.had_activity_type)==='PLENARY_SITTING'&&validDate(n.activity_date)&&n.activity_date>=CURRENT_TERM_START&&n.activity_date<=today))break;
     }
     if(nodes.some(n=>isPlenarySitting(n)&&!identifiedPlenarySitting(n))){coverage.state='partial';coverage.error={code:'vote_sitting_identity',message:'Some listed plenary sittings have inconsistent identifiers or dates.'};}
@@ -224,7 +236,11 @@ export class MemberVotes extends VoteSourceReader {
       throw error;
     }
     const failure=sittingRefreshFailure(day);
-    const fallback=!changedDeclarations&&failure&&this.readLastGoodSitting(sittingId,budget,failure,node,day);
+    let fallback=null;
+    if(!changedDeclarations&&failure) {
+      try{fallback=this.readLastGoodSitting(sittingId,budget,failure,node,day);}
+      catch(error){if(!(error instanceof SnapshotDecodeBudgetError))throw error;}
+    }
     return fallback?fallback.day:day;
   }
 

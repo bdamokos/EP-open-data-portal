@@ -121,3 +121,11 @@ test('earlier years cannot consume a later year’s byte budget',async()=>{
  const result=await service.query();
  assert.deepEqual(result.weeks[0].sittings.map(s=>s.location),['Strasbourg','Brussels',null]);
  });
+
+test('calendarYearWithFallback preserves live partial dates when retained fallback exceeds decode budget',async()=>{
+ const {calendarYearWithFallback}=await import('./vote-periods.mjs');
+ const {SnapshotDecodeBudgetError}=await import('./sitting-snapshot-store.mjs');
+ const live={nodes:[meeting('2026-10-06')],coverage:{year:2026,state:'partial',pages:1,rows:1,stopReason:'error',error:{code:'odp_unavailable',message:'500'},sources:[]},bytes:100};
+ const result=await calendarYearWithFallback(2026,async()=>live,{readLastGood:()=>{throw new SnapshotDecodeBudgetError('over budget');}});
+ assert.deepEqual(result,live);
+});

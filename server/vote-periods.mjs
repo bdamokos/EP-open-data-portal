@@ -4,7 +4,7 @@ import {currentTermSittings,calendarWeeks,calendarYears,identifiedPlenarySitting
 import {HttpError} from './http-utils.mjs';
 import {requestSignal} from './request-budget.mjs';
 import {sourceError} from './vote-source-reader.mjs';
-import {SITTING_CALENDAR_VERSION,retryableSnapshotRefresh,sameSnapshotDeclarations,staleSnapshotSources,validSnapshotSources} from './sitting-snapshot-store.mjs';
+import {SITTING_CALENDAR_VERSION,SnapshotDecodeBudgetError,retryableSnapshotRefresh,sameSnapshotDeclarations,staleSnapshotSources,validSnapshotSources} from './sitting-snapshot-store.mjs';
 export const VOTE_PERIODS_VERSION=4;
 const places=new Map([
   ['http://publications.europa.eu/resource/authority/place/FRA_SXB','Strasbourg'],
@@ -31,8 +31,12 @@ export async function calendarYearWithFallback(year,load,{readLastGood,account})
   catch(failure){error=failure;failed=true;}
   requestSignal()?.throwIfAborted();
   if(retryableSnapshotRefresh(error)){
-    const saved=readLastGood();
-    if(matchesRetainedCalendar(saved,year,live))return {...saved,coverage:staleCalendarCoverage(saved.coverage,error)};
+    try{
+      const saved=readLastGood();
+      if(matchesRetainedCalendar(saved,year,live))return {...saved,coverage:staleCalendarCoverage(saved.coverage,error)};
+    }catch(budgetError){
+      if(failed||!(budgetError instanceof SnapshotDecodeBudgetError))throw budgetError;
+    }
   }
   if(failed)throw error;
   return live;

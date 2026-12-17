@@ -858,3 +858,24 @@ test('projection-only snapshot steps yield to timers and respect disk limits and
   h.worker.controller.abort(new Error('test stop'));
   await assert.rejects(h.collector.step(h.worker),/test stop|aborted/i);
 });
+
+test('collector retains corrected voting records when only the agenda stream fails',async t=>{
+  const h=setup(t);await drain(h);
+  const before=h.reader.read('votes',MEMBER_VOTE_SNAPSHOT_VERSION,SNAPSHOT_SITTING,{lastGood:true});
+  assert(before?.day?.decisions?.length);
+  h.store.db.prepare('UPDATE sitting_snapshots SET next_check=?').run(Number.MAX_SAFE_INTEGER);
+  h.store.db.prepare("UPDATE sitting_snapshots SET next_check=0 WHERE kind='votes' AND id=?").run(SNAPSHOT_SITTING);
+  const origFetch=h.worker.fetchRecord.bind(h.worker);
+  h.worker.fetchRecord=async(endpoint,params)=>{
+    if(endpoint.endsWith('/foreseen-activities'))throw Object.assign(new Error('Agenda 500'),{status:500});
+    const record=structuredClone(await origFetch(endpoint,params));
+    if(endpoint.endsWith('/decisions')&&record.payload.data[0])record.payload.data[0].number_of_votes_favor=999;
+    return record;
+  };
+  assert.equal(await h.collector.step(h.worker),true);
+  const {gunzipSync}=await import('node:zlib');
+  const rawRow=h.store.db.prepare("SELECT complete,body FROM sitting_snapshots WHERE kind='votes' AND id=?").get(SNAPSHOT_SITTING);
+  const after=JSON.parse(gunzipSync(rawRow.body).toString('utf8'));
+  assert.equal(rawRow.complete,0,'partial agenda leaves snapshot incomplete while retaining corrected voting records');
+  assert.equal(after.day.decisions.some(d=>d.number_of_votes_favor===999),true,'corrected voting record is retained rather than discarded');
+});

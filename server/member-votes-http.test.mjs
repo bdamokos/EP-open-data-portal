@@ -248,7 +248,7 @@ test('member-votes HTTP contract retains actual positions, bounded snapshot pagi
       assert.equal(response.status,200);
       const fallback=await response.json();
       assert(calls.length>before,'the expired observation triggers live acquisition first');
-      assert.equal(fallback.snapshotId,fresh.snapshotId);
+      assert.equal(fallback.snapshotId,fresh.snapshotId,error?.code||error?.message||'oversized');
       assert.equal(fallback.coverage.collectionComplete,true);
       assert.deepEqual(fallback.coverage.scannedSittingIds,[sittingId]);
       assert.equal(fallback.pagination.recordedTotal,2);
@@ -303,5 +303,79 @@ test('member-votes HTTP contract retains actual positions, bounded snapshot pagi
     retain('votes',MEMBER_VOTE_SNAPSHOT_VERSION,sittingId,body,clock()+1);
     const recovered=await (await fetch(week)).json();
     assert.deepEqual(recovered.sittingSources[sittingId].results[0],source);
+  });
+
+  await t.test('live voting corrections, new decisions, decode-limited fallbacks and early-January latest weeks are preserved',async t=>{
+    const db=new DatabaseSync(':memory:');
+    t.after(()=>db.close());
+    prepareSittingSnapshots({db,assertWriter(){},set(){}});
+    const hints=new SittingSnapshotHints(),snapshots=new SittingSnapshotReader({db,clock,hints});
+    const catalogue=await fixture.service.catalogue({sitting:sittingId},{bytes:0}),node=catalogue.nodes[0];
+    const day=await fixture.service.sitting(node,{bytes:0});
+    const body=JSON.stringify({node,catalogue,day}),calendar={nodes:[node],coverage:{...catalogue.coverage,year:2026}};
+    const calendarBody=JSON.stringify(calendar);
+    const retain=(kind,version,id,json,next=clock())=>db.prepare('INSERT OR REPLACE INTO sitting_snapshots (kind,version,id,complete,next_check,body) VALUES (?,?,?,1,?,?)').run(kind,version,id,next,gzipSync(json));
+    retain('calendar',SITTING_CALENDAR_VERSION,'2026',calendarBody,clock()+1);
+    retain('votes',MEMBER_VOTE_SNAPSHOT_VERSION,sittingId,body);
+    const week=route+'?v='+API_VERSION+'&week=2026-10-05';
+    const originError=Object.assign(new HttpError(502,'odp_unavailable','Origin 500'),{upstreamStatus:500});
+    const busy=Object.assign(new HttpError(503,'upstream_busy','Rate limited'),{retryAfter:34});
+    let mode='corrected-agenda-500';
+    const bind=(limits={},nowClock=clock)=>{
+      const service=new MemberVotes({clock:nowClock,snapshots,limits:{cacheMs:0,...limits},readChairs:async()=>null,request:async(endpoint,params)=>{
+        if(mode==='corrected-agenda-500'){
+          if(endpoint.endsWith('/foreseen-activities'))throw originError;
+          const record=structuredClone(await fixture.service.request(endpoint,params));
+          if(endpoint.endsWith('/decisions')&&record.payload.data[0])record.payload.data[0].number_of_votes_favor=999;
+          return record;
+        }
+        if(mode==='new-decision-results-500'){
+          if(endpoint.endsWith('/vote-results'))throw originError;
+          const record=structuredClone(await fixture.service.request(endpoint,params));
+          if(endpoint.endsWith('/decisions')&&!params['vote-method']&&record.payload.data[0]){
+            const extra=structuredClone(record.payload.data[0]);
+            extra.id='eli/dl/event/'+sittingId+'-DEC-999999';extra.activity_id=sittingId+'-DEC-999999';
+            record.payload.data.push(extra);
+          }
+          return record;
+        }
+        if(mode==='results-500-same-decisions'){
+          if(endpoint.endsWith('/vote-results'))throw originError;
+          return fixture.service.request(endpoint,params);
+        }
+        if(mode==='jan-busy')throw busy;
+        return fixture.service.request(endpoint,params);
+      }});
+      memberVotes.query=service.query.bind(service);
+    };
+    bind();
+    const corrected=await (await fetch(week)).json();
+    assert.equal(corrected.items.find(v=>v.totals?.for===999)?.totals.for,999,'live corrected vote wins over stale snapshot when only agenda fails');
+    assert.equal(corrected.sittingSources[sittingId].decisions[0].stale,false);
+
+    mode='new-decision-results-500';
+    const added=await (await fetch(week)).json();
+    assert(added.items.some(v=>v.id===sittingId+'-DEC-999999'),'newly published decision is not hidden behind old retained snapshot');
+    assert.equal(added.coverage.collectionComplete,false);
+
+    mode='results-500-same-decisions';
+    bind({retainedBytes:Buffer.byteLength(calendarBody)+Buffer.byteLength(body)-1});
+    const liveOverBudget=await (await fetch(week)).json();
+    assert.deepEqual(liveOverBudget.coverage.failedSittingIds,[],'decode budget exhaustion on fallback preserves usable live sitting');
+    assert.equal(liveOverBudget.pagination.recordedTotal,2);
+
+    mode='jan-busy';
+    const janClock=()=>Date.parse('2027-01-05T12:00:00Z');
+    const jan2027={nodes:[],coverage:{...catalogue.coverage,year:2027,rows:0}};
+    retain('calendar',SITTING_CALENDAR_VERSION,'2027',JSON.stringify(jan2027),clock());
+    retain('calendar',SITTING_CALENDAR_VERSION,'2026',calendarBody,janClock()+86400_000);
+    retain('votes',MEMBER_VOTE_SNAPSHOT_VERSION,sittingId,body,janClock()+86400_000);
+    const janSnapshots=new SittingSnapshotReader({db,clock:janClock,hints});
+    const janService=new MemberVotes({clock:janClock,snapshots:janSnapshots,limits:{cacheMs:0},readChairs:async()=>null,request:async()=>{throw busy;}});
+    memberVotes.query=janService.query.bind(janService);
+    const janLatest=await (await fetch(route+'?v='+API_VERSION+'&week=latest')).json();
+    assert.equal(janLatest.period.week,'2026-10-05','early January latest week continues past complete stale empty current-year calendar');
+    assert.equal(janLatest.coverage.catalogue.state,'partial');
+    assert.equal(janLatest.pagination.recordedTotal,2);
   });
 });
