@@ -1,5 +1,6 @@
 import {defaultUi} from './uiDefault.mjs';
-export const MEMBER_VOTES_PAGE_SIZE=50;
+import {MEMBER_VOTES_PAGE_SIZE,date,decisionDate,integer,monday,validAlignment,validSitting,validSnapshot} from './memberVotesRoute.mjs';
+export {MEMBER_VOTES_PAGE_SIZE,memberVotesRoute} from './memberVotesRoute.mjs';
 
 const pendingDay=day=>isObject(day)&&isObject(day.pendingVotes)&&validSitting(day.sittingId);
 export function pendingVotesLabel(day,ui=defaultUi,now=Date.now()) {
@@ -33,40 +34,14 @@ export function memberVotesCoverageNotice(data,{decisionId=null,context=null}={}
   if(notices.length&&!days.length&&!calendarGap&&coverage.status!=='unavailable')return notices.join('. ');
   return [...notices,days.length?label+' · '+days.join(', ')+(calendarGap?' · '+ui.t('membervotespresentation.sitting_dates_incomplete'):''):coverage.status==='unavailable'?label:calendarGap?ui.t("membervotespresentation.sitting_dates_incomplete"):label].join('. ');
 }
-const alignments=new Set(['all','with','against','abstained']);
-const positions=new Set(['recorded','all']);
-const languages=new Set('bg es cs da de et el en fr ga hr it lv lt hu mt nl pl pt ro sk sl fi sv'.split(' '));
 const topLevelDocument=/^(?:A|B|RC)-10-\d{4}-\d{4,6}$/;
 const amendmentDocument=/^((?:A|B|RC)-10-\d{4}-\d{4,6})-AM-\d+(?:-\d+)?$/;
-const decision=/^MTG-PL-(\d{4}-\d{2}-\d{2})-DEC-\d+$/;
-const sitting=/^MTG-PL-(\d{4}-\d{2}-\d{2})$/;
-const snapshot=/^[a-f0-9]{64}$/;
 const isObject=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 const stringArray=value=>Array.isArray(value)&&value.every(item=>typeof item==='string');
 const stringMap=value=>isObject(value)&&Object.values(value).every(item=>typeof item==='string');
 const nullableString=value=>value===null||typeof value==='string';
-const integer=value=>Number.isSafeInteger(value)&&value>=0;
-const date=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&Number.isFinite(Date.parse(value+'T12:00:00Z'))&&new Date(value+'T12:00:00Z').toISOString().slice(0,10)===value;
 const dateOffset=(value,days)=>new Date(Date.parse(value+'T12:00:00Z')+days*86400000).toISOString().slice(0,10);
-const monday=value=>date(value)&&new Date(value+'T12:00:00Z').getUTCDay()===1;
-const validDecision=value=>typeof value==='string'&&decision.test(value)&&date(value.match(decision)[1]);
-const validSitting=value=>typeof value==='string'&&sitting.test(value)&&date(value.match(sitting)[1]);
 const unique=values=>[...new Set(values)];
-
-export function memberVotesRoute(memberId,state={},language='en',{view='page'}={}) {
-  if(!/^[1-9]\d*$/.test(String(memberId))||!Number.isSafeInteger(Number(memberId)))throw new RangeError('Invalid member identifier.');
-  const {week='latest',sittingId=null,positions:filter='all',alignment='all',offset=0,decisionId=null,snapshotId=null}=state;
-  if(!positions.has(filter)||!alignments.has(alignment)||!integer(offset)||offset>10000||!languages.has(language))throw new RangeError('Invalid member-vote request.');
-  if(sittingId!==null&&!validSitting(sittingId)||sittingId===null&&week!=='latest'&&!monday(week))throw new RangeError('Invalid vote period.');
-  if(decisionId!==null&&!validDecision(decisionId)||snapshotId!==null&&!snapshot.test(snapshotId))throw new RangeError('Invalid member-vote selection.');
-  const params=new URLSearchParams(sittingId?{sitting:sittingId}:{week});
-  if(view==='period')params.set('view','period');
-  params.set('positions',filter);params.set('lang',language);params.set('offset',String(offset));params.set('limit',String(MEMBER_VOTES_PAGE_SIZE));
-  if(alignment!=='all')params.set('alignment',alignment);
-  if(decisionId!==null)params.set('decision',decisionId);
-  if(snapshotId!==null)params.set('snapshot',snapshotId);
-  return 'member-votes/'+memberId+'?'+params;
-}
 
 function matchesPeriod(period,state,unavailable) {
   if(!isObject(period))return false;
@@ -76,7 +51,7 @@ function matchesPeriod(period,state,unavailable) {
   return monday(period.week)&&period.from===period.week&&period.to===dateOffset(period.week,6)&&((state.week??'latest')==='latest'||state.week===period.week);
 }
 function withinPeriod(item,period,withSitting=true) {
-  if(!isObject(item)||!validDecision(item.id)||!date(item.date)||item.id.match(decision)[1]!==item.date)return false;
+  if(!isObject(item)||!date(item.date)||decisionDate(item.id)!==item.date)return false;
   if(!period.from||!period.to||item.date<period.from||item.date>period.to)return false;
   if(withSitting&&(!validSitting(item.sittingId)||item.sittingId.slice(7)!==item.date||period.sittingId&&item.sittingId!==period.sittingId))return false;
   return true;
@@ -101,8 +76,8 @@ function usableRow(item,period) {
 }
 export function validateMemberVotesResponse(data,{memberId,state={}}) {
   if(!isObject(data)||data.version!==16||!isObject(data.member)||data.member.id!==String(memberId)||!/^\d+$/.test(data.member.id))return false;
-  if(!alignments.has(data.alignment)||data.alignment!==(state.alignment??'all')||data.positions!==(state.positions??'all')||!isObject(data.coverage)||!['complete','partial','unavailable'].includes(data.coverage.status)||data.coverage.termWide!==false)return false;
-  if(!matchesPeriod(data.period,state,data.coverage.status==='unavailable')||typeof data.snapshotId!=='string'||!snapshot.test(data.snapshotId)||state.snapshotId&&data.snapshotId!==state.snapshotId)return false;
+  if(!validAlignment(data.alignment)||data.alignment!==(state.alignment??'all')||data.positions!==(state.positions??'all')||!isObject(data.coverage)||!['complete','partial','unavailable'].includes(data.coverage.status)||data.coverage.termWide!==false)return false;
+  if(!matchesPeriod(data.period,state,data.coverage.status==='unavailable')||typeof data.snapshotId!=='string'||!validSnapshot(data.snapshotId)||state.snapshotId&&data.snapshotId!==state.snapshotId)return false;
   const page=data.pagination;
   if(!isObject(page)||page.offset!==(page.mode==='period'?0:state.offset??0)||page.limit!==MEMBER_VOTES_PAGE_SIZE||!['offset','limit','returned','observedTotal','filteredTotal'].every(key=>integer(page[key])))return false;
   if(page.omittedWhileChairingTotal!==undefined&&!integer(page.omittedWhileChairingTotal))return false;
