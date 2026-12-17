@@ -170,7 +170,9 @@ export function sendJson(request, response, status, payload, options = {}) {
         && response.statusCode !== 304 && request.method !== "HEAD"
         && !representation.compressed.size && !representation.pending.size) {
       representation.warmedIdentity = true;
-      void representation.encode(zstdSupported ? "zstd" : "gzip", identity, length).catch(() => {});
+      void representation.encode(zstdSupported ? "zstd" : "gzip", identity, length)
+        .then(compressed => { if (!compressed || !representation.compressed.size) representation.warmedIdentity = false; })
+        .catch(() => { representation.warmedIdentity = false; });
     }
     return;
   }

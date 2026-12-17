@@ -132,25 +132,42 @@ test('prepared bytes follow stale, refreshing, failed and republished views',asy
   assert.deepEqual(await encoded(next),await encoded(plain(next)));
 });
 
-test('wire buffers respect both byte budgets and are released when the shared budget evicts a view',async t=>{
+test('wire buffers evict older shared-budget entries while still refusing views over the cap',async t=>{
   const original=memoryBudgetStatus().limit;
   t.after(()=>setMemoryBudgetForTest(original));
   const cache=await fixture(t),query=['questions'],key=cache.key(query);
   await cache.save(key,plain(view));
   const get=()=>cache.get(query,noLoad,{prepareJson:true}),baseBytes=cache.bytes;
   const value=await get();
-  setMemoryBudgetForTest(memoryBudgetStatus().bytes);
   const expected=await reply(plain(value),{encoding:'br'});
-  assert.deepEqual(await reply(value,{encoding:'br'}),expected);
-  assert.equal(cache.bytes,baseBytes,'shared byte cap prevents retention');
-  setMemoryBudgetForTest(original);
-  cache.maxBytes=baseBytes;
-  assert.deepEqual(await reply(value,{encoding:'br'}),expected);
-  assert.equal(cache.bytes,baseBytes,'per-cache byte cap prevents retention');
 
-  cache.maxBytes=baseBytes*2;
-  await reply(value,{encoding:'br'});
+  // When a single view plus its wire buffer exceeds the whole shared budget, keep only the view.
+  setMemoryBudgetForTest(baseBytes);
+  assert.deepEqual(await reply(value,{encoding:'br'}),expected);
+  assert.equal(cache.bytes,baseBytes,'view larger than shared budget prevents wire retention');
+
+  // When another owner fills the shared budget, wire retention evicts the older LRU entry.
+  setMemoryBudgetForTest(original);
+  const filler=await fixture(t),fillerKey=filler.key('filler');
+  await filler.save(fillerKey,plain(view));
+  const refreshed=await get();
+  setMemoryBudgetForTest(filler.bytes+baseBytes);
+  assert.deepEqual(await reply(refreshed,{encoding:'br'}),expected);
+  assert.equal(filler.bytes,0,'older shared-budget owner is evicted to admit wire bytes');
+  assert(!filler.cache.has(fillerKey));
   assert.equal(cache.bytes,baseBytes+expected.body.byteLength);
+
+  // Per-cache byte cap still refuses wire retention.
+  setMemoryBudgetForTest(original);
+  const capped=await fixture(t),cappedKey=capped.key(query);
+  await capped.save(cappedKey,plain(view));
+  const cappedValue=await capped.get(query,noLoad,{prepareJson:true});
+  const cappedBase=capped.bytes;
+  capped.maxBytes=cappedBase;
+  assert.deepEqual(await reply(cappedValue,{encoding:'br'}),await reply(plain(cappedValue),{encoding:'br'}));
+  assert.equal(capped.bytes,cappedBase,'per-cache byte cap prevents retention');
+
+  // Evicting this view from the shared budget releases both parsed and wire bytes.
   setMemoryBudgetForTest(cache.bytes);
   const other=await fixture(t),otherKey=other.key('another');
   await other.save(otherKey,plain(view));
@@ -159,4 +176,24 @@ test('wire buffers respect both byte budgets and are released when the shared bu
   assert.equal(other.budgetRefs.get(otherKey).bytes,other.bytes);
   setMemoryBudgetForTest(original);
   assert.deepEqual(await reply(await get(),{encoding:'br'}),expected,'the disk copy survives eviction');
+});
+
+test('a rejected compression falls back to identity and later requests still cache wire bytes',async t=>{
+  const cache=await fixture(t),query=['questions'],key=cache.key(query);
+  await cache.save(key,plain(view));
+  const get=()=>cache.get(query,noLoad,{prepareJson:true}),baseBytes=cache.bytes;
+  const value=await get();
+  const expectedBr=await reply(plain(value),{encoding:'br'});
+  const expectedIdentity=await reply(plain(value),{});
+  const rep=cache.cache.get(key).wire.representation;
+  const originalEncode=rep.encode.bind(rep);
+  let failOnce=true;
+  rep.encode=(enc,body,length)=>{
+    if(failOnce){failOnce=false;return Promise.reject(new Error('transient compression error'));}
+    return originalEncode(enc,body,length);
+  };
+  assert.deepEqual(await reply(value,{encoding:'br'}),expectedIdentity,'failed compression serves identity');
+  assert.equal(cache.bytes,baseBytes);
+  assert.deepEqual(await reply(value,{encoding:'br'}),expectedBr,'subsequent request compresses and caches');
+  assert.equal(cache.bytes,baseBytes+expectedBr.body.byteLength);
 });

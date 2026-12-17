@@ -149,7 +149,7 @@ export class InsightViewCache {
       const wire={state,bytes:0,representation:new JsonRepresentation(bytes=>{
         if(this.cache.get(key)!==held||held.wire!==wire||!this.budgetRefs.has(key))return false;
         const budget=memoryBudgetStatus();
-        if(this.bytes+bytes>this.maxBytes||budget.bytes+bytes>budget.limit)return false;
+        if(this.bytes+bytes>this.maxBytes||held.bytes+bytes>budget.limit)return false;
         held.bytes+=bytes;wire.bytes+=bytes;this.bytes+=bytes;
         admitMemory(this,key,held.bytes);
         return true;
