@@ -25,7 +25,7 @@ function selectPerson(store,generation,now) {
  // A historical backfill changes the count even when the latest appearance stays put.
  return db.prepare(`WITH appearances AS (
    ${appearancesSql(store,generation)}
- ), people AS (SELECT o.person,o.inputs,COALESCE(json_extract(s.body,'$.nextRead'),0) nextRead,
+ ), people AS MATERIALIZED (SELECT o.person,o.inputs,COALESCE(json_extract(s.body,'$.nextRead'),0) nextRead,
    COALESCE(json_extract(s.body,'$.nextRead'),0)<=?
     OR COALESCE(json_extract(s.body,'$.policy'),'')<>?
     OR COALESCE(o.latest>substr(${row}.fetched_at,1,10),0)
