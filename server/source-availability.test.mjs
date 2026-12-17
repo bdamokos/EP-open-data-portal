@@ -1,6 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {sourceAvailability,periodAvailability,availabilitySummary} from './source-availability.mjs';
+import {sourceAvailability,periodAvailability,availabilitySummary,validDay} from './source-availability.mjs';
+
+test('calendar days require exact four-digit ISO dates and Gregorian month lengths',()=>{
+  for(const date of ['0000-01-01','0000-02-29','2000-02-29','2024-02-29','2026-04-30','2400-02-29','9999-12-31']) {
+    assert.equal(validDay(date),true,date);
+  }
+  for(const date of [
+    null,undefined,20240229,{},new String('2024-02-29'),'',' ',' 2024-02-29','2024-02-29 ',
+    '2024-02-29\n','2024-02-29T12:00Z','024-02-29','02024-02-29','+002024-02-29','2024-2-29','２０２４-02-29',
+    '0000-02-30','0001-02-29','1900-02-29','2026-02-29','2100-02-29',
+    '2024-00-01','2024-13-01','2024-01-00','2024-01-32','2024-04-31',
+  ]) {
+    assert.equal(validDay(date),false);
+  }
+});
 
 const scope={start:'2026-10-01',end:'2026-10-24',today:'2026-10-24'};
 const source=extra=>sourceAvailability({sourceKey:'questions',...scope,latestObservedDate:'2026-10-16',...extra});
