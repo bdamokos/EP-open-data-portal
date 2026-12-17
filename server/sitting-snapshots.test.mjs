@@ -8,7 +8,7 @@ import path from 'node:path';
 import {ActivityStore} from './activity-index-store.mjs';
 import {ActivityWorker} from './activity-index-worker.mjs';
 import {SittingSnapshotCollector,sittingSnapshotNextCheck,sittingSourcesConfirmed,pastSittingRecheckDelay} from './sitting-snapshot-collector.mjs';
-import {SittingSnapshotReader,SittingSnapshotHints,SnapshotDecodeBudgetError} from './sitting-snapshot-store.mjs';
+import {SittingSnapshotReader,SittingSnapshotHints,SnapshotDecodeBudgetError,SITTING_CALENDAR_VERSION} from './sitting-snapshot-store.mjs';
 import {decisionVotes} from './decision-votes.mjs';
 import {MemberVotes,memberVotesQuery,MEMBER_VOTE_SNAPSHOT_VERSION} from './member-votes.mjs';
 import {sittingConfirmationDay,DAY} from './refresh-policy.mjs';
@@ -67,6 +67,29 @@ test('lastGood reads keep a complete body after a failed or overdue refresh; ord
   assert(h.reader.read(...args,{lastGood:true}));
   h.store.db.prepare("UPDATE sitting_snapshots SET complete=0 WHERE kind='votes' AND id=?").run(SNAPSHOT_SITTING);
   assert.equal(h.reader.read(...args,{lastGood:true}),null);
+});
+
+test('background transient refresh failures keep complete vote and calendar bodies and apply backoff',async t=>{
+  let failing=false;
+  const h=setup(t,{fail(endpoint){
+    if(failing&&(endpoint==='/meetings'||endpoint.endsWith('/decisions')))
+      throw Object.assign(new Error('Parliament data is unavailable (500). Please try again.'),{code:'odp_unavailable',upstreamStatus:500});
+  }});
+  await drain(h);
+  const args=[['votes',MEMBER_VOTE_SNAPSHOT_VERSION,SNAPSHOT_SITTING],['calendar',SITTING_CALENDAR_VERSION,'2026']];
+  const get=h.store.db.prepare('SELECT body,checked_at,next_check,error FROM sitting_snapshots WHERE kind=? AND version=? AND id=?');
+  const original=args.map(key=>get.get(...key));
+  failing=true;h.advance(6*60*60_000);
+  await drain(h);
+  for(const [index,key] of args.entries()){
+    const row=get.get(...key);
+    assert.deepEqual(row.body,original[index].body);
+    assert.equal(row.checked_at,original[index].checked_at);
+    assert(row.next_check>h.clock());
+    assert.match(row.error,/\(500\)/);
+    assert.equal(h.reader.read(...key),null);
+    assert(h.reader.read(...key,{lastGood:true}));
+  }
 });
 
 test('the decoded allowance limits inflation before parsing and is only spent on successful reads',async t=>{
@@ -834,4 +857,25 @@ test('projection-only snapshot steps yield to timers and respect disk limits and
   assert.equal(await h.collector.step(h.worker),false,'disk limit applies even without snapshot jobs');
   h.worker.controller.abort(new Error('test stop'));
   await assert.rejects(h.collector.step(h.worker),/test stop|aborted/i);
+});
+
+test('collector retains corrected voting records when only the agenda stream fails',async t=>{
+  const h=setup(t);await drain(h);
+  const before=h.reader.read('votes',MEMBER_VOTE_SNAPSHOT_VERSION,SNAPSHOT_SITTING,{lastGood:true});
+  assert(before?.day?.decisions?.length);
+  h.store.db.prepare('UPDATE sitting_snapshots SET next_check=?').run(Number.MAX_SAFE_INTEGER);
+  h.store.db.prepare("UPDATE sitting_snapshots SET next_check=0 WHERE kind='votes' AND id=?").run(SNAPSHOT_SITTING);
+  const origFetch=h.worker.fetchRecord.bind(h.worker);
+  h.worker.fetchRecord=async(endpoint,params)=>{
+    if(endpoint.endsWith('/foreseen-activities'))throw Object.assign(new Error('Agenda 500'),{status:500});
+    const record=structuredClone(await origFetch(endpoint,params));
+    if(endpoint.endsWith('/decisions')&&record.payload.data[0])record.payload.data[0].number_of_votes_favor=999;
+    return record;
+  };
+  assert.equal(await h.collector.step(h.worker),true);
+  const {gunzipSync}=await import('node:zlib');
+  const rawRow=h.store.db.prepare("SELECT complete,body FROM sitting_snapshots WHERE kind='votes' AND id=?").get(SNAPSHOT_SITTING);
+  const after=JSON.parse(gunzipSync(rawRow.body).toString('utf8'));
+  assert.equal(rawRow.complete,0,'partial agenda leaves snapshot incomplete while retaining corrected voting records');
+  assert.equal(after.day.decisions.some(d=>d.number_of_votes_favor===999),true,'corrected voting record is retained rather than discarded');
 });

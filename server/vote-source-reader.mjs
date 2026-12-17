@@ -15,7 +15,7 @@ export function sourceEvidence(record,payload){
 }
 
 export class VoteSourceReader {
-  async pages(endpoint,params,kind,budget,{heldSitting=false}={}) {
+  async pages(endpoint,params,kind,budget,{heldSitting=false,onPartial=null}={}) {
     const coverage=pageCoverage(),nodes=new Map(),evidence=Object.create(null),nodeEvidence=Object.create(null),conflicts=[],size=kind==='decisions'?this.limits.decisionPageSize:this.limits.pageSize;
     const maxPages=this.limits[kind==='catalogue'?'cataloguePages':kind==='decisions'?'decisionPages':kind==='results'?'resultsPages':'agendaPages'];
     let firstPageRows=null;
@@ -40,12 +40,19 @@ export class VoteSourceReader {
         if(changed)throw new HttpError(502,'vote_source_changed','Parliament changed a repeated source identity during pagination.');
         for(const [key,node] of pageNodes){if(!nodes.has(key)){if(nodes.size>=this.limits.maxRows){coverage.stopReason='row-budget';break;}nodes.set(key,node);added++;}}
         coverage.rows=nodes.size;
+        onPartial?.({nodes:[...nodes.values()],coverage:{...coverage,state:'partial',stopReason:'error'},evidence,nodeEvidence,conflicts,firstPageRows});
         if(coverage.stopReason==='row-budget'){coverage.state='partial';break;}
         if(data.length&&!added){coverage.state='partial';coverage.stopReason='repeated-page';break;}
         if(!data.length||data.length<size){coverage.state='complete';coverage.stopReason='end';break;}
         coverage.state='partial';coverage.stopReason='page-budget';
       } catch(error){
-        if(isLocalRequestFailure(error))throw error;
+        if(isLocalRequestFailure(error)){
+          if(onPartial&&coverage.pages){
+            coverage.rows=nodes.size;
+            onPartial({nodes:[...nodes.values()],coverage:{...coverage,state:'partial',stopReason:'error',error:sourceError(error)},evidence,nodeEvidence,conflicts,firstPageRows});
+          }
+          throw error;
+        }
         if(heldSitting&&page===0&&error.code==='odp_unavailable'&&error.upstreamStatus===404&&error.source?.httpStatus===404){
           const source=error.source,bytes=error.responseBytes;
           const expected=new URL(API+endpoint);for(const [key,value] of Object.entries({...params,limit:size,offset:0,format:'application/ld+json'}))expected.searchParams.set(key,String(value));

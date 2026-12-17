@@ -1,6 +1,9 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {VotePeriods} from './vote-periods.mjs';
 import {runWithRequestSignal} from './request-budget.mjs';
+import {DatabaseSync} from 'node:sqlite';
+import {gzipSync} from 'node:zlib';
+import {prepareSittingSnapshots,SittingSnapshotReader,SittingSnapshotHints,SITTING_CALENDAR_VERSION} from './sitting-snapshot-store.mjs';
 const NOW=Date.parse('2026-10-19T12:00:00Z');
 const meeting=(date,patch={})=>({id:'https://data.europarl.europa.eu/eli/dl/event/MTG-PL-'+date,activity_id:'MTG-PL-'+date,activity_date:date,had_activity_type:'def/ep-activities/PLENARY_SITTING',...patch});
 // Locations are resolved from the sitting locality reference.
@@ -41,6 +44,37 @@ test('a calendar fallback cannot hide cold, partial, stale, timed-out or cancell
  const controller=new AbortController(),cancelled=Object.assign(new Error('Cancelled'),{code:'request_cancelled'});
  service.reader.catalogue=async()=>{controller.abort(cancelled);throw busy;};
  await assert.rejects(runWithRequestSignal(controller.signal,()=>service.query()),error=>error===cancelled);
+});
+
+test('a cold process can use an expired complete calendar on disk during a rate limit or upstream failure',async t=>{
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ prepareSittingSnapshots({db,assertWriter(){},set(){}});
+ const hints=new SittingSnapshotHints(),snapshots=new SittingSnapshotReader({db,clock:()=>NOW,hints});
+ const {service}=setup({rows:{2026:[meeting('2026-10-06'),meeting('2026-10-20')]}});
+ const rows=await Promise.all([2024,2025,2026].map(year=>service.reader.year(year)));
+ const insert=db.prepare('INSERT OR REPLACE INTO sitting_snapshots (kind,version,id,complete,next_check,body) VALUES (?,?,?,?,?,?)');
+ for(const row of rows)insert.run('calendar',SITTING_CALENDAR_VERSION,String(row.coverage.year),1,row.coverage.year===2026?NOW:NOW+1,gzipSync(JSON.stringify(row)));
+ const busy=Object.assign(new Error('Rate limited'),{code:'upstream_busy',status:503});
+ const upstream=Object.assign(new Error('Parliament data is unavailable (500). Please try again.'),{code:'odp_unavailable',upstreamStatus:500,status:502});
+ function cold(error){
+   const service=new VotePeriods({clock:()=>NOW,request:async()=>{throw error;}});
+   service.reader.snapshots=snapshots;
+   return service;
+ }
+ for(const error of [busy,upstream]){
+   const retained=await cold(error).query();
+   assert.equal(retained.coverage.status,'partial');
+   assert.equal(retained.coverage.years[2].error.code,error.code);
+   assert.deepEqual(retained.coverage.years[2].sources,[{...rows[2].coverage.sources[0],stale:true,refreshError:error.message}]);
+   assert.equal(retained.weeks[0].sittings[0].sittingId,'MTG-PL-2026-10-06');
+   assert.equal(retained.upcoming[0].sittings[0].sittingId,'MTG-PL-2026-10-20');
+ }
+ assert(hints.drain().some(hint=>hint.kind==='calendar'&&hint.id==='2026'));
+ const wrongYear={...rows[2],nodes:[meeting('2025-10-06')]};
+ insert.run('calendar',SITTING_CALENDAR_VERSION,'2026',1,NOW,gzipSync(JSON.stringify(wrongYear)));
+ await assert.rejects(cold(busy).query(),error=>error===busy);
+ db.prepare("DELETE FROM sitting_snapshots WHERE kind='calendar' AND id='2026'").run();
+ await assert.rejects(cold(busy).query(),error=>error===busy&&error.status===503);
 });
 function setup({rows={},fail={},extra={},limits={}}={}){const calls=[];const service=new VotePeriods({clock:()=>NOW,limits,request:async(endpoint,params)=>{assert.equal(endpoint,'/meetings');calls.push({...params});if(fail[params.year])throw new Error('Calendar source unavailable');return {url:'https://data.europarl.europa.eu/api/v2/meetings?'+new URLSearchParams(params),fetchedAt:NOW,payload:{data:(rows[params.year]||[]).slice(params.offset,params.offset+params.limit)},...extra};}});return {service,calls};}
 test('calendar explicitly scans every current-term year and groups only exact held sitting identities',async()=>{
@@ -87,3 +121,33 @@ test('earlier years cannot consume a later year’s byte budget',async()=>{
  const result=await service.query();
  assert.deepEqual(result.weeks[0].sittings.map(s=>s.location),['Strasbourg','Brussels',null]);
  });
+
+test('calendarYearWithFallback preserves live partial dates when retained fallback exceeds decode budget',async()=>{
+ const {calendarYearWithFallback}=await import('./vote-periods.mjs');
+ const {SnapshotDecodeBudgetError}=await import('./sitting-snapshot-store.mjs');
+ const live={nodes:[meeting('2026-10-06')],coverage:{year:2026,state:'partial',pages:1,rows:1,stopReason:'error',error:{code:'odp_unavailable',message:'500'},sources:[]},bytes:100};
+ const result=await calendarYearWithFallback(2026,async()=>live,{readLastGood:()=>{throw new SnapshotDecodeBudgetError('over budget');}});
+ assert.deepEqual(result,live);
+});
+
+test('calendar fallback rejects stale retained year when page 1 changed before page 2 hit upstream_busy',async()=>{
+ const {calendarYearWithFallback}=await import('./vote-periods.mjs');
+ const {MeetingsReader}=await import('./meetings-reader.mjs');
+ const {HttpError}=await import('./http-utils.mjs');
+ const busy=Object.assign(new HttpError(503,'upstream_busy','Rate limited'),{retryAfter:30});
+ const original=meeting('2026-10-06',{consists_of:['eli/dl/event/MTG-PL-2026-10-06-VOT-ITM-1']});
+ const changed=meeting('2026-10-06',{consists_of:['eli/dl/event/MTG-PL-2026-10-06-VOT-ITM-2']});
+ const saved={nodes:[original],coverage:{year:2026,state:'complete',pages:1,rows:1,stopReason:'end',error:null,sources:[{url:'https://data.europarl.europa.eu/api/v2/meetings?year=2026',fetchedAt:'2026-10-06T12:00:00Z',contentHash:'a'.repeat(64),stale:false,refreshInProgress:false,refreshError:null}]}};
+ const reader=new MeetingsReader({clock:()=>Date.parse('2026-10-07T12:00:00Z'),snapshots:null,limits:{pageSize:1,cacheMs:0},request:async(_endpoint,params)=>{
+  if(params.offset>0)throw busy;
+  return {url:'https://data.europarl.europa.eu/api/v2/meetings?year=2026&limit=1&offset=0',fetchedAt:'2026-10-07T12:00:00Z',payload:{data:[changed]}};
+ }});
+ await assert.rejects(()=>calendarYearWithFallback(2026,onPartial=>reader.year(2026,{onPartial}),{readLastGood:()=>saved}),err=>err.code==='upstream_busy');
+
+ const badIdentity={...original,activity_date:'2026-10-09'};
+ const badReader=new MeetingsReader({clock:()=>Date.parse('2026-10-07T12:00:00Z'),snapshots:null,limits:{pageSize:1,cacheMs:0},request:async(_endpoint,params)=>{
+  if(params.offset>0)throw busy;
+  return {url:'https://data.europarl.europa.eu/api/v2/meetings?year=2026&limit=1&offset=0',fetchedAt:'2026-10-07T12:00:00Z',payload:{data:[badIdentity]}};
+ }});
+ await assert.rejects(()=>calendarYearWithFallback(2026,onPartial=>badReader.year(2026,{onPartial}),{readLastGood:()=>saved}),err=>err.code==='upstream_busy');
+});
