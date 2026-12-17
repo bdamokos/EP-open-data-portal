@@ -58,7 +58,16 @@ export function prepareSittingSnapshots(store) {
 
 export {SittingSnapshotHints,sittingSnapshotHints,SITTING_HINT_LIMIT};
 
+// Only days decoded here for immutable use can shortcut period hashing.
+// An alternate reader may return the same mutable object after a correction.
+const reusableDays=new WeakSet();
+export const isReusableVoteDay=day=>reusableDays.has(day);
+
 export class SittingSnapshotReader {
+  // Opt-in immutable bodies only. The reader owns this LRU, including when
+  // several services share it. A new connection starts with an empty cache.
+  #decoded=new Map();
+  #decodedSize=0;
   constructor({db=null,directory=()=>absolutePathFromEnvironment('ACTIVITY_INDEX_DIR'),clock=Date.now,hints=sittingSnapshotHints}={}){this.db=db;this.directory=directory;this.clock=clock;this.hints=hints;this.owned=false;}
   connection(){
     if(this.db)return this.db;
@@ -78,19 +87,46 @@ export class SittingSnapshotReader {
   // latest refresh failed, for readers of final records such as past votes.
   // partial: with lastGood, also a body that never became complete (its voting records may be).
   // decodedBudget: share the remaining uncompressed JSON bytes across reads.
-  read(kind,version,id,{retained=false,lastGood=false,partial=false,decodedBudget,onStamp}={}){
+  // reuse: the caller treats this record and all nested fields as immutable.
+  read(kind,version,id,{retained=false,lastGood=false,partial=false,decodedBudget,onStamp,reuse=false}={}){
     const maxOutputLength=Math.min(SNAPSHOT_MAX_BYTES,decodedBudget?.remainingBytes??SNAPSHOT_MAX_BYTES);
     try {
-      // Filter on metadata before reading or decompressing any payload.
-      const row=this.connection()?.prepare(`SELECT body${onStamp?",checked_at||':'||length(body)||':'||hex(substr(body,-8)) AS stamp":''} FROM sitting_snapshots WHERE kind=? AND version=? AND id=?${lastGood&&partial?'':' AND complete=1'}${lastGood?'':' AND error IS NULL AND next_check>?'}`).get(...[kind,version,id,...lastGood?[]:[retained?0:this.clock()]]);
+      // Always recheck eligibility and read the stamp atomically with the
+      // payload. Even a failed refresh can change eligibility without a new body.
+      const db=this.connection();
+      if(!db)return null;
+      const row=db.prepare(`SELECT body${onStamp||reuse?",checked_at||':'||length(body)||':'||hex(substr(body,-8)) AS stamp":''} FROM sitting_snapshots WHERE kind=? AND version=? AND id=?${lastGood&&partial?'':' AND complete=1'}${lastGood?'':' AND error IS NULL AND next_check>?'}`).get(...[kind,version,id,...lastGood?[]:[retained?0:this.clock()]]);
       if(!row?.body)return null;
-      if(!decodedBudget){const value=decode(row.body);onStamp?.(row.stamp);return value;}
+      if(!reuse&&!decodedBudget){const value=decode(row.body);onStamp?.(row.stamp);return value;}
       if(maxOutputLength===0)throw new SnapshotDecodeBudgetError();
-      const json=gunzipSync(row.body,{maxOutputLength});
-      const value=JSON.parse(json.toString('utf8'));
-      decodedBudget.remainingBytes-=json.length;
+      const key=reuse&&row.stamp?JSON.stringify([kind,version,id]):null;
+      let entry=key&&this.#decoded.get(key);
+      // The gzip footer is a useful stamp, not a proof of equality. Reject
+      // corruption or a collision even when the time and length also match.
+      if(entry&&entry.db===db&&entry.stamp===row.stamp&&Buffer.compare(entry.body,row.body)===0){
+        if(entry.decodedBytes>maxOutputLength)throw new SnapshotDecodeBudgetError();
+        this.#decoded.delete(key);
+        this.#decoded.set(key,entry);
+      }else{
+        const json=gunzipSync(row.body,{maxOutputLength});
+        const value=JSON.parse(json.toString('utf8'));
+        const size=json.length+row.body.length;
+        if(entry){this.#decoded.delete(key);this.#decodedSize-=entry.size;}
+        entry={db,stamp:row.stamp,body:row.body,value,decodedBytes:json.length,size};
+        if(key&&size<=SNAPSHOT_MAX_BYTES){
+          if(kind==='votes'&&value?.day&&typeof value.day==='object')reusableDays.add(value.day);
+          this.#decoded.set(key,entry);
+          this.#decodedSize+=size;
+          while(this.#decoded.size>8||this.#decodedSize>SNAPSHOT_MAX_BYTES){
+            const oldest=this.#decoded.keys().next().value;
+            this.#decodedSize-=this.#decoded.get(oldest).size;
+            this.#decoded.delete(oldest);
+          }
+        }
+      }
+      if(decodedBudget)decodedBudget.remainingBytes-=entry.decodedBytes;
       onStamp?.(row.stamp);
-      return value;
+      return entry.value;
     }catch(error){
       if(error instanceof SnapshotDecodeBudgetError)throw error;
       if(decodedBudget&&error.code==='ERR_BUFFER_TOO_LARGE')throw new SnapshotDecodeBudgetError();
@@ -99,7 +135,7 @@ export class SittingSnapshotReader {
     return null;
   }
   enqueue(kind,version,id,options){this.hints.enqueue(kind,version,id,options);}
-  close(){if(this.owned)this.db.close();this.db=null;}
+  close(){if(this.owned)this.db.close();this.db=null;this.#decoded.clear();this.#decodedSize=0;}
 }
 export const sittingSnapshots=new SittingSnapshotReader();
 

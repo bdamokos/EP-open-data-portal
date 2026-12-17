@@ -10,7 +10,7 @@ import {requestSignal,runWithRequestSignal,sharedRequest,waitForRequest,isLocalR
 import {holdMemberSitting,projectMemberSitting,memberVoteAlignment,memberVotePeriodRow,memberVotePeriodSubject,memberVotePageRow,memberVotePageSubject} from './member-votes-model.mjs';
 import {mergeSourceNodes,sourceNodeKey,decisionSourceConflicts} from './vote-evidence.mjs';
 import {collectVoteChairs} from './vote-chairs.mjs';
-import {sittingSnapshots,SITTING_CALENDAR_VERSION,SnapshotDecodeBudgetError,retryableSnapshotRefresh,sameSnapshotDeclarations,staleSnapshotSources,validSnapshotSources} from './sitting-snapshot-store.mjs';
+import {sittingSnapshots,isReusableVoteDay,SITTING_CALENDAR_VERSION,SnapshotDecodeBudgetError,retryableSnapshotRefresh,sameSnapshotDeclarations,staleSnapshotSources,validSnapshotSources} from './sitting-snapshot-store.mjs';
 import {calendarYearWithFallback} from './vote-periods.mjs';
 import {sittingConfirmationDay} from './refresh-policy.mjs';
 
@@ -141,7 +141,7 @@ export class MemberVotes extends VoteSourceReader {
     if(!this.diskSnapshots)return null;
     const decodedBudget=budget.decodedBudget??={remainingBytes:this.limits.retainedBytes};
     const remaining=decodedBudget.remainingBytes;
-    const saved=this.diskSnapshots.read(kind,version,id,{...options,decodedBudget});
+    const saved=this.diskSnapshots.read(kind,version,id,{...options,decodedBudget,reuse:kind==='votes'});
     // Alternate readers can supply already-decoded records.
     if(saved&&decodedBudget.remainingBytes===remaining){
       const bytes=Buffer.byteLength(JSON.stringify(saved));
@@ -411,7 +411,14 @@ export class MemberVotes extends VoteSourceReader {
     if(this.pending.has(key))return waitForRequest(this.pending.get(key));
     const job=sharedRequest(async()=>{
       const value=await this.collect(query);requestSignal()?.throwIfAborted();
-      const {id,bytes}=periodIdentity(value);
+      // Only immutable retained days recur by identity. Require the exact
+      // same envelope too, including catalogue freshness and coverage.
+      const prior=old&&this.snapshots.get(old.id);
+      const unchanged=prior&&value.days.length===prior.value.days.length&&
+        value.days.every((day,i)=>isReusableVoteDay(day)&&day===prior.value.days[i])&&
+        JSON.stringify(value.period)===JSON.stringify(prior.value.period)&&
+        JSON.stringify(value.coverage)===JSON.stringify(prior.value.coverage);
+      const {id,bytes}=unchanged?{id:old.id,bytes:prior.bytes}:periodIdentity(value);
       if(bytes>this.limits.cacheBytes)throw new HttpError(503,'vote_snapshot_size','The bounded period snapshot is too large to retain. Choose a single sitting.');
       requestSignal()?.throwIfAborted();
       for(const day of value.days)holdMemberSitting(day);
@@ -447,7 +454,12 @@ export class MemberVotes extends VoteSourceReader {
     const filtered=items.filter(item=>(positions!=='recorded'||item.actualPosition.status==='recorded')&&(alignment==='all'||item.alignment===alignment));
     const periodView=query.view==='period',offset=periodView?0:query.offset;
     const page=periodView?filtered:filtered.slice(offset,offset+query.limit),selected=query.decision?everyItem.find(item=>item.id===query.decision)||null:null;
-    const subjects=projected.flatMap(day=>day.subjects).map(subject=>({...subject,wholeTextDecisions:subject.wholeTextDecisions.filter(decision=>decision.ballotStatus!=='not-conducted'),counts:{observed:items.filter(item=>item.subjectId===subject.id).length,filtered:filtered.filter(item=>item.subjectId===subject.id).length,page:page.filter(item=>item.subjectId===subject.id).length}}));
+    const counts=new Map();
+    for(const [key,rows] of [['observed',items],['filtered',filtered],['page',page]])for(const {subjectId} of rows){
+      if(!counts.has(subjectId))counts.set(subjectId,{observed:0,filtered:0,page:0});
+      counts.get(subjectId)[key]++;
+    }
+    const subjects=projected.flatMap(day=>day.subjects).map(subject=>({...subject,wholeTextDecisions:subject.wholeTextDecisions.filter(decision=>decision.ballotStatus!=='not-conducted'),counts:counts.get(subject.id)||{observed:0,filtered:0,page:0}}));
     const requestIds=new Set(selected?.parts.map(part=>part.requestId)||[]);
     const siblings=selected?page.filter(item=>item.id!==selected.id&&item.subjectId===selected.subjectId&&item.parts.some(part=>requestIds.has(part.requestId))):[];
     return {response:{version:MEMBER_VOTES_VERSION,member:{id,uri:'https://data.europarl.europa.eu/person/'+id,mandateStatus:'not-assessed',historicalGroupStatus:'not-collected'},period,snapshotId:snapshot.id,positions,alignment,alignmentCounts,subjects:periodView?subjects.map(subject=>memberVotePeriodSubject(subject,query.language)):subjects.map(subject=>memberVotePageSubject(subject,query.language)),...(periodView?{}:{sittingSources:Object.fromEntries(snapshot.days.map(day=>[day.sittingId,{decisions:day.sources?.decisions||[],results:day.sources?.results||[],agenda:day.sources?.agenda||[]}]))}),pagination:{...(periodView?{mode:'period'}:{}),offset,limit:query.limit,returned:page.length,observedTotal:items.length,...(omitted.size?{omittedWhileChairingTotal:omitted.size}:{}),recordedTotal:coverage.status==='unavailable'?null:items.filter(item=>item.actualPosition.status==='recorded').length,filteredTotal:filtered.length,nextOffset:offset+page.length<filtered.length?offset+page.length:null},items:page.map(item=>periodView?memberVotePeriodRow(item,query.language):memberVotePageRow(item,query.language)),selected:{status:query.decision?(selected?'found':omitted.has(query.decision)?'chairing':coverage.status==='unavailable'?'unavailable':'not-found-in-scanned-data'):'not-requested',item:selected,...(periodView?{siblings}:{})},coverage,attribution:'European Parliament Open Data API v2, CC BY 4.0'}};
