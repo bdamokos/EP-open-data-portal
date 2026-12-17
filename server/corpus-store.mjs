@@ -514,7 +514,9 @@ export class CorpusStore {
   }
   speechMetadata(sourceId) {
     if(!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='speech_metadata'").get())return null;
-    const row=this.db.prepare('SELECT * FROM speech_metadata WHERE source_id=?').get(sourceId);
+    return this.decodeSpeechMetadata(sourceId,this.db.prepare('SELECT * FROM speech_metadata WHERE source_id=?').get(sourceId));
+  }
+  decodeSpeechMetadata(sourceId,row) {
     if(!row)return null;
     const saved=JSON.parse(zstdDecompressSync(row.body,{maxOutputLength:2*1024*1024}));
     if(saved.version!==1||saved.activity?.activity_id!==sourceId||saved.summary?.id!==sourceId||saved.activity.activity_date!==sourceId.slice(7,17)||saved.summary.date!==saved.activity.activity_date||
@@ -522,12 +524,19 @@ export class CorpusStore {
       !Array.isArray(saved.summary.intervention.parentIds)||!Array.isArray(saved.summary.intervention.onBehalfOf))throw new Error('Retained speech metadata identity mismatch.');
     return {...saved,sourceUrl:row.source_url,fetchedAt:row.fetched_at};
   }
+  speechRoleEvidence() {
+    if(!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='speech_catalog'").get())return {catalogue:false};
+    return {catalogue:true,evidenceRevision:this.get('speechReadRevision'),
+      historyComplete:this.get('resourceIndexes')===1&&!this.db.prepare('SELECT 1 FROM speech_catalog_dirty LIMIT 1').get()&&
+        !this.db.prepare('SELECT 1 FROM speech_catalog WHERE kind IS NULL LIMIT 1').get()};
+  }
   // Optional read-time enrichment; never fetch or write history from a page read.
+  // A budget belongs to one read snapshot, so its evidence is read only once.
   speechRoleTranslations(metadata,language='en',budget={remaining:8}) {
     language ||= 'en';
-    if(!metadata||!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='speech_catalog'").get())return metadata;
-    const historyComplete=this.get('resourceIndexes')===1&&!this.db.prepare('SELECT 1 FROM speech_catalog_dirty LIMIT 1').get()&&
-      !this.db.prepare('SELECT 1 FROM speech_catalog WHERE kind IS NULL LIMIT 1').get();
+    if(!metadata)return metadata;
+    const {catalogue,historyComplete,evidenceRevision}=budget.evidence??=this.speechRoleEvidence();
+    if(!catalogue)return metadata;
     const speakers=metadata.speakers.map(person=>{
       if(!historyComplete||person.sittingRole==='chair'||person.role==='Chairing the sitting'||!Object.keys(person.roleLabels||{}).length)return person;
       const missing=[...new Set([language,'en'])].filter(lang=>!speakerRoleLabel(person,lang));
@@ -558,7 +567,6 @@ export class CorpusStore {
       }
       return result;
     });
-    const evidenceRevision=this.get('speechReadRevision');
     return {...metadata,speakers:speakers.map(person=>({...person,roleSource:{speechId:metadata.summary.id,date:metadata.summary.date,
       url:metadata.sourceUrl,fetchedAt:metadata.fetchedAt,historyComplete,...(Number.isSafeInteger(evidenceRevision)?{evidenceRevision}:{})}}))};
   }
@@ -583,7 +591,7 @@ export class CorpusStore {
   weekCloud(params){return this.snapshot(()=>readWeekCloud(this,params));}
   speechData(params){return this.snapshot(()=>this.speechDataSnapshot(params));}
   speechDataSnapshot(params,cloudOnly=false) {
-    let {sourceIds,language=null,metadataOnly=false,websiteSitting=null}=params;
+    let {sourceIds,language=null,metadataOnly=false,websiteSitting=null,walk=null}=params;
     if(!Array.isArray(sourceIds)||sourceIds.length>100||sourceIds.some(id=>!/^MTG-PL-\d{4}-\d{2}-\d{2}-[A-Z0-9-]+$/.test(id)))throw new Error('Invalid retained speech selection.');
     // An imported speech can be missing from its debate's own child list, so a sitting also names its imports.
     if(websiteSitting!==null) {
@@ -591,39 +599,69 @@ export class CorpusStore {
       const prefix='MTG-PL-'+websiteSitting+'-';
       sourceIds=[...sourceIds,...this.db.prepare("SELECT source_id FROM speech_metadata WHERE source_id>=? AND source_id<? AND source_url GLOB 'https://www.europarl.europa.eu/doceo/*'").all(prefix,prefix+'~').map(row=>row.source_id)];
     }
-    const variantsSql=(preferred=false)=>`SELECT t.id,t.document_id,t.language,t.source_key,t.translation_type,t.source_url,t.fetched_at,t.checked_at,t.chars
-      FROM documents d JOIN texts t ON t.document_id=d.id WHERE d.source_id=? AND d.kind='speech' AND t.source_format='xml-fragment'
-      ${preferred?'AND t.language=?':''}
-      ORDER BY (t.translation_type='original') DESC,(t.source_key=?) DESC,t.source_key ${preferred?'LIMIT 1':''}`;
-    const preferred=cloudOnly&&language&&!metadataOnly?this.db.prepare(variantsSql(true)):null;
-    let allVariants,readBody,bytes=0;
-    const variantsOf=id=>{
-      allVariants??=this.db.prepare(variantsSql());
-      return allVariants.all(id,language);
+    const ids=[...new Set(sourceIds)],cloudLanguage=cloudOnly&&Boolean(language)&&!metadataOnly;
+    const hasMetadata=Boolean(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='speech_metadata'").get());
+    const columns='t.id,t.document_id,t.language,t.source_key,t.translation_type,t.source_url,t.fetched_at,t.checked_at,t.chars';
+    const preference="(t.translation_type='original') DESC,(t.source_key=?) DESC,t.source_key";
+    const variantsOf=batch=>{
+      const found=new Map(batch.map(id=>[id,[]]));
+      for(const row of this.db.prepare(`SELECT i.value source_id,${columns} FROM json_each(?) i CROSS JOIN documents d ON d.source_id=i.value
+        CROSS JOIN texts t ON t.document_id=d.id WHERE d.kind='speech' AND t.source_format='xml-fragment' ORDER BY i.key,${preference}`).all(JSON.stringify(batch),language))found.get(row.source_id).push(row);
+      return found;
     };
-    const records=[],roleBudget={remaining:8},omitted=[];
-    const pageLimit=4*1024*1024;
-    for(const id of new Set(sourceIds)) {
+    // text_language holds one compact entry per speech and language; the other
+    // index on document_id steps over every translation of each speech.
+    const preferredOf=batch=>new Map(this.db.prepare(`SELECT i.value source_id,${columns} FROM json_each(?) i CROSS JOIN texts t ON t.id=(
+      SELECT t.id FROM documents d CROSS JOIN texts t INDEXED BY text_language ON t.document_id=d.id WHERE d.source_id=i.value AND d.kind='speech' AND t.source_format='xml-fragment' AND t.language=?
+      ORDER BY ${preference} LIMIT 1)`).all(JSON.stringify(batch),language,language).map(row=>[row.source_id,row]));
+    const readable=row=>Boolean(row)&&row.chars<=2*1024*1024;
+    const records=[],roleBudget={remaining:8,history:walk?.history},omitted=[];
+    const pageLimit=4*1024*1024;let bytes=0,batch=[],saved,selections,variants;
+    // Read bodies for the next few speeches together, about 512 Ki characters
+    // at a time, so a page cut at its byte limit has read little beyond it.
+    let bodies=new Map();
+    const bodyOf=(selected,position)=>{
+      if(!bodies.has(selected.id)) {
+        const wanted=[];let chars=0;
+        for(const id of batch.slice(position)) {
+          const row=selections.get(id);if(!readable(row))continue;
+          if(wanted.length&&chars+row.chars>512*1024)break;
+          wanted.push(row.id);chars+=row.chars;
+        }
+        bodies=new Map(this.db.prepare('SELECT t.id,t.body FROM json_each(?) i CROSS JOIN texts t ON t.id=i.value').all(JSON.stringify(wanted)).map(row=>[row.id,row.body]));
+      }
+      return bodies.get(selected.id);
+    };
+    for(const [index,id] of ids.entries()) {
+      const position=index%100;
+      if(!position) {
+        batch=ids.slice(index,index+100);
+        saved=new Map(hasMetadata?this.db.prepare('SELECT m.* FROM json_each(?) i CROSS JOIN speech_metadata m ON m.source_id=i.value').all(JSON.stringify(batch)).map(row=>[row.source_id,row]):[]);
+        // Choose the preferred fragment before the size check. An oversized
+        // original must not promote a smaller translation of the same language.
+        if(cloudLanguage) {
+          selections=preferredOf(batch);
+          // Clouds consume alternatives only for missing or unreadable text.
+          variants=variantsOf(batch.filter(id=>!readable(selections.get(id))));
+        }else {
+          variants=metadataOnly?new Map():variantsOf(batch);
+          selections=new Map([...variants].map(([id,rows])=>[id,rows.find(row=>row.language===language)]));
+        }
+        if(walk)for(const [id,row] of selections)if(row)walk.unproven.delete(id);
+      }
       let metadata=null,metadataUnavailable=false;
-      try {metadata=this.speechMetadata(id);}catch {metadataUnavailable=true;}
+      try {metadata=this.decodeSpeechMetadata(id,saved.get(id));}catch {metadataUnavailable=true;}
       if(metadata)try{metadata=this.speechRoleTranslations(metadata,language,roleBudget);}catch { /* Optional translation evidence must not hide retained metadata. */ }
-      // Choose the preferred fragment before the size check. An oversized
-      // original must not promote a smaller translation of the same language.
-      let variants=metadataOnly||preferred?[]:variantsOf(id);
-      const selected=preferred?preferred.get(id,language,language):variants.find(row=>row.language===language);
+      const selected=selections.get(id);
       let text=null;
-      if(selected&&selected.chars<=2*1024*1024) {
-        readBody??=this.db.prepare('SELECT body FROM texts WHERE id=?');
-        const body=readBody.get(selected.id).body;
-        text={body,language:selected.language,sourceFragmentKey:selected.source_key,translationType:selected.translation_type,
-          sourceUrl:selected.source_url,fetchedAt:selected.fetched_at,checkedAt:selected.checked_at};
+      if(readable(selected))text={body:bodyOf(selected,position),language:selected.language,sourceFragmentKey:selected.source_key,translationType:selected.translation_type,
+        sourceUrl:selected.source_url,fetchedAt:selected.fetched_at,checkedAt:selected.checked_at};
+      let available=variants.get(id)||[];
+      if(cloudLanguage&&text) {
+        if(text.body.trim())omitted.push(selected.document_id);
+        else available=variantsOf([id]).get(id);
       }
-      // Clouds consume alternatives only for missing or unreadable text.
-      if(preferred) {
-        if(text?.body.trim())omitted.push(selected.document_id);
-        else variants=variantsOf(id);
-      }
-      const record={id,metadata,metadataUnavailable,text,availableLanguages:[...new Set(variants.filter(row=>row.chars>0&&row.chars<=2*1024*1024).map(row=>row.language))]};
+      const record={id,metadata,metadataUnavailable,text,availableLanguages:[...new Set(available.filter(row=>row.chars>0&&row.chars<=2*1024*1024).map(row=>row.language))]};
       const size=Buffer.byteLength(JSON.stringify(record));
       if(bytes+size>pageLimit)return omitted.length?this.speechDataSnapshot(params):{records,truncated:true};
       bytes+=size;records.push(record);
@@ -632,9 +670,12 @@ export class CorpusStore {
     // costs at most six escaped bytes per byte plus quotes and a comma.
     // Near the cutoff replay the ordinary page in this same snapshot.
     if(omitted.length) {
-      const bound=this.db.prepare(`SELECT TOTAL(6*length(CAST(language AS BLOB))+3) bytes
-        FROM texts WHERE document_id IN (SELECT value FROM json_each(?)) AND chars BETWEEN 1 AND 2097152`).get(JSON.stringify(omitted));
-      if(bytes+bound.bytes>pageLimit)return this.speechDataSnapshot(params);
+      const languageBytes=(documents,value)=>this.db.prepare(`SELECT TOTAL(6*length(CAST(language AS BLOB))+3) bytes
+        FROM texts WHERE document_id IN (${documents}) AND chars BETWEEN 1 AND 2097152`).get(JSON.stringify(value)).bytes;
+      // A walk's revision fences these rows too, so a bound for the whole week
+      // settles every page that stays clear of the cutoff with one index read.
+      if(walk)walk.languageBytes??=languageBytes('SELECT d.id FROM json_each(?) i CROSS JOIN documents d ON d.source_id=i.value',walk.ids);
+      if(!(walk&&bytes+walk.languageBytes<=pageLimit)&&bytes+languageBytes('SELECT value FROM json_each(?)',omitted)>pageLimit)return this.speechDataSnapshot(params);
     }
     return {records,truncated:false};
   }
@@ -648,6 +689,7 @@ export class CorpusStore {
     if(!Number.isSafeInteger(offset)||offset<0||offset>10000||!Number.isSafeInteger(limit)||limit<1||limit>100||
       !Array.isArray(kinds)||!kinds.length||kinds.some(kind=>!['PLENARY_DEBATE_SPEECH','PLENARY_DEBATE_WRITTEN_STATEMENT'].includes(kind))||
       sourceIds!==null&&(!Array.isArray(sourceIds)||sourceIds.length>1000))throw new Error('Invalid retained speech page.');
+    if(params.walk)return this.weekWalkPage(params);
     const where=['kind IN ('+kinds.map(()=>'?').join(',')+')','date BETWEEN ? AND ?'],args=[...kinds,from,to];
     if(dates!==null){if(!Array.isArray(dates)||dates.length>5)throw new Error('Invalid retained sitting selection.');where.push('date IN ('+dates.map(()=>'?').join(',')+')');args.push(...dates);}
     const selectionName=member!==null?'speech_member_catalog':'speech_catalog';
@@ -675,22 +717,59 @@ export class CorpusStore {
     const result=this.speechDataSnapshot({...params,sourceIds:ids},params.cloudOnly);
     const nextOffset=offset+ids.length<total?offset+ids.length:null;
     if(!coverage)return {...result,total,offset,revision,missingRetainedLanguage,nextOffset,coverage:null};
+    return {...result,total,offset,revision,missingRetainedLanguage,nextOffset,coverage:this.speechCoverage({kinds,from,to,language:params.language,metadataOnly:params.metadataOnly})};
+  }
+  // Current availability evidence for a page's kinds, window and language.
+  speechCoverage({kinds=['PLENARY_DEBATE_SPEECH'],from,to,language,metadataOnly=false}) {
     const today=brusselsDay(this.clock());
     const latestDataDate=this.db.prepare("SELECT MAX(date) date FROM speech_catalog WHERE kind IN ('PLENARY_DEBATE_SPEECH','PLENARY_DEBATE_WRITTEN_STATEMENT') AND date<=?").get(today).date||null;
     const latestKindDate=this.db.prepare('SELECT MAX(date) date FROM speech_catalog WHERE kind IN ('+kinds.map(()=>'?').join(',')+') AND date<=?').get(...kinds,today).date||null;
     let availability=null;
     {
       // Start at the language index: an absent language is an empty index lookup.
-      const latestTextDate=params.metadataOnly||!params.language?null:this.db.prepare(`SELECT MAX(d.date) date FROM texts t INDEXED BY text_language JOIN documents d ON d.id=t.document_id JOIN speech_catalog c ON c.source_id=d.source_id WHERE t.language=? AND t.source_format='xml-fragment' AND t.chars>0 AND d.kind='speech' AND d.date<=? AND c.kind IN (${kinds.map(()=>'?').join(',')})`).get(params.language,today,...kinds)?.date||null;
+      const latestTextDate=metadataOnly||!language?null:this.db.prepare(`SELECT MAX(d.date) date FROM texts t INDEXED BY text_language JOIN documents d ON d.id=t.document_id JOIN speech_catalog c ON c.source_id=d.source_id WHERE t.language=? AND t.source_format='xml-fragment' AND t.chars>0 AND d.kind='speech' AND d.date<=? AND c.kind IN (${kinds.map(()=>'?').join(',')})`).get(language,today,...kinds)?.date||null;
       const pending=Boolean(this.db.prepare("SELECT 1 FROM tasks WHERE done=0 AND kind IN ('speeches','speech','speech-metadata','speech-metadata-detail') LIMIT 1").get());
       const failed=this.db.prepare("SELECT key,body FROM tasks WHERE done=0 AND error IS NOT NULL AND kind IN ('speeches','speech','speech-metadata','speech-metadata-detail') LIMIT 501").all();
       const gaps=failed.length>500?[{reason:'source-gap'}]:failed.map(row=>availabilityGap(parse(row.body),row.key));
       const args={family:'speeches',start:from,end:to>today?today:to,today,gaps,limited:pending,snapshot:{revision:this.get('availabilityRevision')||0},retention:{policy:this.get('speechLanguages')||null,history:historyStatus(this)}};
       const latestKind=this.db.prepare('SELECT MAX(date) date FROM speech_catalog WHERE kind=? AND date<=?');
       const dates=new Map(kinds.map(kind=>[kind,latestKind.get(kind,today).date]));
-      availability={metadata:sourceAvailability({...args,sourceKey:'speech-metadata',latestObservedDate:latestKindDate}),metadataSources:kinds.map(kind=>sourceAvailability({...args,sourceKey:kind,subtype:kind,latestObservedDate:dates.get(kind)||null})),text:params.metadataOnly?null:sourceAvailability({...args,sourceKey:'speech-text',subtype:kinds.length===1?kinds[0]:null,stage:'text',language:params.language,latestObservedDate:latestTextDate})};
+      availability={metadata:sourceAvailability({...args,sourceKey:'speech-metadata',latestObservedDate:latestKindDate}),metadataSources:kinds.map(kind=>sourceAvailability({...args,sourceKey:kind,subtype:kind,latestObservedDate:dates.get(kind)||null})),text:metadataOnly?null:sourceAvailability({...args,sourceKey:'speech-text',subtype:kinds.length===1?kinds[0]:null,stage:'text',language,latestObservedDate:latestTextDate})};
     }
-    return {...result,total,offset,revision,missingRetainedLanguage,nextOffset,coverage:{basis:'retained-corpus',authoritativeComplete:false,backfillComplete:Boolean(this.get('backfilledAt')),latestDataDate,availability}};
+    return {basis:'retained-corpus',authoritativeComplete:false,backfillComplete:Boolean(this.get('backfilledAt')),latestDataDate,availability};
+  }
+  // One page of the cloud writer's walk over a sitting week. Every change to a
+  // week's catalogue rows, documents, texts or role evidence moves its
+  // week_cloud_revisions row, so that row fences later pages in place of the
+  // selection aggregate, and the first page's ordered IDs stay valid.
+  // `unproven` keeps the speeches whose catalogue lists the language until the
+  // walk has selected a fragment in it.
+  weekWalkPage({walk,dates,language,offset=0,limit=50,expectedRevision,coverage=true}) {
+    const weekRevision=this.db.prepare('SELECT revision FROM week_cloud_revisions WHERE week=?').get(walk.week)?.revision;
+    if(weekRevision===undefined)throw new Error('Unknown sitting week.');
+    if(offset) {
+      if(weekRevision!==walk.weekRevision||expectedRevision!==walk.revision)return {changed:true};
+    }else {
+      const rows=this.db.prepare(`SELECT source_id,revision,EXISTS (SELECT 1 FROM json_each(available_languages) WHERE value=?) listed FROM speech_catalog
+        WHERE kind='PLENARY_DEBATE_SPEECH' AND date BETWEEN ? AND date(?,'+6 days') AND date IN (SELECT value FROM json_each(?))
+        ORDER BY date,start,numbering,source_id`).all(language,walk.week,walk.week,JSON.stringify(dates));
+      Object.assign(walk,{weekRevision,revision:rows.length+':'+rows.reduce((sum,row)=>sum+row.revision,0),ids:rows.map(row=>row.source_id),
+        unproven:new Set(rows.filter(row=>row.listed).map(row=>row.source_id)),history:new Map(),languageBytes:null});
+    }
+    const total=walk.ids.length,ids=walk.ids.slice(offset,offset+limit);
+    const page={total,offset,revision:walk.revision,nextOffset:offset+ids.length<total?offset+ids.length:null};
+    // A listed speech without any row in the language index settles the week
+    // before a body is read. The index cannot tell the source format.
+    if(!offset&&this.db.prepare(`SELECT 1 FROM json_each(?) i WHERE NOT EXISTS (SELECT 1 FROM documents d CROSS JOIN texts t INDEXED BY text_language
+      ON t.language=? AND t.document_id=d.id WHERE d.source_id=i.value) LIMIT 1`).get(JSON.stringify([...walk.unproven]),language))return {...page,records:[],truncated:false,missingRetainedLanguage:1,coverage:null};
+    return {...this.speechDataSnapshot({sourceIds:ids,language,walk},true),...page,missingRetainedLanguage:coverage?0:null,
+      coverage:coverage?this.speechCoverage({from:dates[0],to:dates.at(-1),language}):null};
+  }
+  // A complete walk has proved every listed speech. One cut short leaves the
+  // rest to the exact check that public pages make.
+  weekWalkMissingLanguage(walk,language) {
+    return walk.unproven.size>0&&Boolean(this.db.prepare(`SELECT 1 FROM json_each(?) i WHERE NOT EXISTS (
+      SELECT 1 FROM documents d JOIN texts t ON t.document_id=d.id WHERE d.source_id=i.value AND t.source_format='xml-fragment' AND t.language=?) LIMIT 1`).get(JSON.stringify([...walk.unproven]),language));
   }
 
   speechTranscript({sourceId,language,allowFallback=false}) {

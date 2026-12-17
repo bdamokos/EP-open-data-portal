@@ -24,21 +24,21 @@ export async function fillWeekCloud(store,checkpoint) {
   const facade={db:{prepare:sql=>store.db.prepare(sql.replace('FROM members','FROM idx.members'))},status:()=>({servingGeneration:identity.generation}),get:()=>identity.demographics};
   const scope={kind:'week',dates:dates.map(start=>({start,end:start})),ids:null,phase:'past',title:null,titleLanguage:null};
   const query=speechCloudQuery(new URLSearchParams({week:pending.week,lang:language}),{now:store.clock()});
-  const readPage=params=>store.speechPage({...params,cloudOnly:true,coverage:params.offset===0});
+  const walk={week:pending.week},abandoned=new Error('The week changed while its cloud was being read.');
+  const readPage=params=>store.speechPage({...params,walk,coverage:params.offset===0});
   const readCorpusPage=async params=>{
     await checkpoint();
     // Consume the preflight once. A revision restart must read a fresh first page.
     if(first&&params.offset===0&&params.expectedRevision===undefined) {
       const page=first;first=null;return page;
     }
-    return readPage(params);
+    const page=readPage(params);
+    // The week moved and now lacks this language, so nothing can be published.
+    if(page?.missingRetainedLanguage)throw abandoned;
+    return page;
   };
-  const resolve=store.db.prepare(`SELECT body FROM texts WHERE chars<=2097152 AND id=(
-    SELECT t.id FROM documents d JOIN texts t ON t.document_id=d.id
-    WHERE d.source_id=? AND d.kind='speech' AND t.source_format='xml-fragment' AND t.language=?
-    ORDER BY (t.translation_type='original') DESC,(t.source_key=?) DESC,t.source_key LIMIT 1)`);
   const cloud=new SpeechCloudInsights(facade,{clock:store.clock,readWeekCloud:null,request:async()=>{throw new Error('Projection must use retained data only.');},
-    readCorpusPage,textResolver:id=>resolve.get(id,language,language)?.body||'',deferAnalysis:true,walkMs:{first:0,next:0}});
+    readCorpusPage,deferAnalysis:true,walkMs:{first:0,next:0}});
   cloud.scope=async()=>scope;
   let first=readPage(cloud.corpusSelection(scope,query,0));
   if(!first||first.missingRetainedLanguage) {
@@ -46,14 +46,22 @@ export async function fillWeekCloud(store,checkpoint) {
     markReadyIfFinished(store,today,identity);
     return true;
   }
-  let result=await cloud.query(query);
-  while(result.nextPage!==null){await checkpoint();result=await cloud.query({...query,page:result.nextPage});}
+  let result;
+  try {
+    result=await cloud.query(query);
+    while(result.nextPage!==null){await checkpoint();result=await cloud.query({...query,page:result.nextPage});}
+  }catch(error) {
+    if(error!==abandoned)throw error;
+    // The week stays pending; the next fill settles its new revision.
+    return true;
+  }
   await checkpoint();
+  const body=store.weekWalkMissingLanguage(walk,language)?null:zstdCompressSync(Buffer.from(JSON.stringify(result)));
   // Recheck ownership/content before publishing the ready row atomically.
   store.transaction(()=>{store.assertWriter();if(store.db.prepare('SELECT revision FROM week_cloud_revisions WHERE week=?').get(pending.week)?.revision!==pending.revision)return;
     const currentIdentity=indexIdentity(store);
     if(inputs!==weekCloudInputs(store,currentIdentity.members)||JSON.stringify(identity)!==JSON.stringify(currentIdentity))return;
-    store.db.prepare('INSERT OR REPLACE INTO week_clouds VALUES (?,?,?,?,?,?,?,?,?)').run(pending.week,language,pending.revision,WEEK_CLOUD_VERSION,JSON.stringify(dates),identity.generation,identity.demographics,zstdCompressSync(Buffer.from(JSON.stringify(result))),inputs);});
+    store.db.prepare('INSERT OR REPLACE INTO week_clouds VALUES (?,?,?,?,?,?,?,?,?)').run(pending.week,language,pending.revision,WEEK_CLOUD_VERSION,JSON.stringify(dates),identity.generation,identity.demographics,body,inputs);});
   markReadyIfFinished(store,today,identity);
   return true;
 }

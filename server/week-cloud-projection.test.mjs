@@ -341,3 +341,129 @@ test('a week fill consumes preflight once and refreshes it on a revision restart
   assert.equal(calls[3].expected,calls[2].revision);
   assert.equal(f.store.weekCloud(params(f)).coverage.transcripts,51);
 });
+
+test('cloud pages replay exactly when a middle record crosses the cutoff',t=>{
+  const f=weekCloudFixture(5);t.after(()=>f.close());
+  const selection={language:'en',limit:3},page=f.store.speechPage(selection);
+  const pad=f.store.db.prepare('UPDATE texts SET body=?,chars=? WHERE document_id=(SELECT id FROM documents WHERE source_id=?)');
+  const remaining=4*1024*1024-page.records.reduce((n,r)=>n+Buffer.byteLength(JSON.stringify(r)),0);
+  // Two padded bodies fill the page; the third record fits or crosses by one byte.
+  const bodies=page.records.slice(0,2).map((r,i)=>r.text.body+' '.repeat(i?Math.ceil(remaining/2):Math.floor(remaining/2)));
+  const replays=[];const read=f.store.speechDataSnapshot.bind(f.store);
+  f.store.speechDataSnapshot=(params,cloudOnly)=>{replays.push(Boolean(cloudOnly));return read(params,cloudOnly);};
+  for(const extra of [0,1]) {
+    bodies.forEach((body,i)=>{const value=body+' '.repeat(i*extra);pad.run(value,value.length,page.records[i].id);});
+    const ordinary=f.store.speechPage(selection);
+    assert.equal(ordinary.truncated,Boolean(extra));
+    assert.equal(ordinary.records.length,3-extra);
+    replays.length=0;
+    assert.deepEqual(f.store.speechPage({...selection,cloudOnly:true}),ordinary);
+    assert.deepEqual(replays,[true,false],'the ordinary selection decides the cutoff');
+    const week={...selection,dates:f.dates,from:f.dates[0],to:f.dates.at(-1)};
+    assert.deepEqual(f.store.speechPage({...week,walk:{week:'2026-10-19'}}),f.store.speechPage(week),'a week-wide language bound keeps the same cutoff');
+  }
+});
+
+// Statements prepared while `run` executes, with the rows they returned.
+async function observed(store,run) {
+  const statements=[],prepare=store.db.prepare;
+  store.db.prepare=sql=>{
+    const statement=prepare.call(store.db,sql);
+    for(const method of ['get','all']) {
+      const execute=statement[method].bind(statement);
+      statement[method]=(...args)=>{const rows=execute(...args);statements.push({sql,rows:method==='all'?rows:rows?[rows]:[]});return rows;};
+    }
+    return statement;
+  };
+  try {return {result:await run(),statements};}finally {store.db.prepare=prepare;}
+}
+const exactMissing=/NOT EXISTS[\s\S]*xml-fragment/,selectionAggregate=/COUNT\(\*\) n,COALESCE\(SUM\(revision\)/;
+
+test('walk pages match public pages, with coverage only on the first',t=>{
+  const f=weekCloudFixture(120);t.after(()=>f.close());f.add(121,'hu');
+  const walk={week:'2026-10-19'},selection={dates:f.dates,from:f.dates[0],to:f.dates.at(-1),language:'en',limit:50};
+  let expectedRevision;
+  for(const offset of [0,50,100]) {
+    const params={...selection,offset,expectedRevision,coverage:offset===0};
+    const page=f.store.speechPage({...params,walk}),ordinary=f.store.speechPage({...params,cloudOnly:true});
+    assert.deepEqual(page,ordinary);
+    assert.equal(page.coverage===null,offset>0,'continuation pages carry no coverage');
+    if(!offset)assert.equal(page.coverage.availability.text.language,'en');
+    expectedRevision=page.revision;
+  }
+  assert.equal(walk.unproven.size,0);
+});
+
+test('a full fill reads each body once and needs neither a selection aggregate nor a separate language scan',async t=>{
+  const f=weekCloudFixture(120);t.after(()=>f.close());
+  const {statements}=await observed(f.store,()=>fillWeekCloud(f.store,async()=>f.store.assertWriter()));
+  const bodies=statements.filter(s=>/SELECT t\.id,t\.body/.test(s.sql)).flatMap(s=>s.rows.map(row=>row.id));
+  assert.equal(bodies.length,120);assert.equal(new Set(bodies).size,120);
+  assert(!statements.some(s=>selectionAggregate.test(s.sql)));
+  assert(!statements.some(s=>exactMissing.test(s.sql)));
+  assert.equal(f.store.weekCloud(params(f)).coverage.transcripts,120);
+});
+
+test('week changes that leave the catalogue alone restart the walk and withhold publication',async t=>{
+  const f=weekCloudFixture(120);t.after(()=>f.close());
+  const read=f.store.speechPage.bind(f.store),pages=[];
+  f.store.speechPage=p=>{const page=read(p);pages.push([p.offset,Boolean(page.changed)]);return page;};
+  let calls=0;
+  await fillWeekCloud(f.store,async()=>{f.store.assertWriter();
+    // After the second page: neither the count nor the summed revision moves.
+    if(++calls===5)f.store.db.prepare("UPDATE texts SET body='Ocean ocean.',chars=12 WHERE id=(SELECT MIN(id) FROM texts)").run();});
+  assert.deepEqual(pages,[[0,false],[50,false],[100,true],[0,false],[50,false],[100,false]]);
+  assert.equal(f.store.weekCloud(params(f)),null);assert.equal(weekCloudWorkDue(f.store),true);
+  f.store.speechPage=read;
+  await fillWeekCloud(f.store,async()=>f.store.assertWriter());
+  assert.equal(f.store.weekCloud(params(f)).words.find(w=>w.word==='ocean').occurrences,2);
+});
+
+test('a text deleted during the walk leaves the week pending without failing the writer',async t=>{
+  const f=weekCloudFixture(120);t.after(()=>f.close());let calls=0;
+  assert.equal(await fillWeekCloud(f.store,async()=>{f.store.assertWriter();
+    if(++calls===3)f.store.db.prepare('DELETE FROM texts WHERE id=(SELECT MAX(id) FROM texts)').run();}),true);
+  assert.equal(f.store.db.prepare('SELECT COUNT(*) n FROM week_clouds').get().n,0);assert.equal(weekCloudWorkDue(f.store),true);
+  await fillWeekCloud(f.store,async()=>f.store.assertWriter());
+  assert.equal(storedBody(f).body,null);assert.equal(weekCloudWorkDue(f.store),false);
+});
+
+const storedBody=f=>f.store.db.prepare("SELECT body FROM week_clouds WHERE language='en'").get();
+test('a listed language without retained text publishes no cloud and reads no body',async t=>{
+  const f=weekCloudFixture(120);t.after(()=>f.close());
+  f.store.db.prepare('DELETE FROM texts WHERE id=(SELECT MAX(id) FROM texts)').run();
+  const {statements}=await observed(f.store,()=>fillWeekCloud(f.store,async()=>f.store.assertWriter()));
+  assert.equal(storedBody(f).body,null);
+  assert(!statements.some(s=>/t\.body/.test(s.sql)));
+});
+test('the walk checks the source format that the language index cannot show',async t=>{
+  const f=weekCloudFixture(120);t.after(()=>f.close());
+  f.store.db.prepare("UPDATE texts SET source_format='docx' WHERE id=(SELECT MAX(id) FROM texts)").run();
+  await fillWeekCloud(f.store,async()=>f.store.assertWriter());
+  assert.equal(storedBody(f).body,null);
+  assert.equal(f.store.speechPage({language:'en'}).missingRetainedLanguage,1);
+});
+test('a truncated walk falls back to the exact language check for the speeches it never reached',async t=>{
+  for(const missing of [false,true]) {
+    const f=weekCloudFixture(120);t.after(()=>f.close());
+    const ids=f.store.speechPage({language:'en',limit:100}).records.map(r=>r.id),large='Water energy. '.repeat(100_000);
+    for(const id of ids.slice(0,4))f.store.db.prepare('UPDATE texts SET body=?,chars=? WHERE document_id=(SELECT id FROM documents WHERE source_id=?)').run(large,large.length,id);
+    if(missing)f.store.db.prepare("UPDATE texts SET source_format='docx' WHERE document_id=(SELECT id FROM documents WHERE source_id=?)").run(ids[99]);
+    const {statements}=await observed(f.store,()=>fillWeekCloud(f.store,async()=>f.store.assertWriter()));
+    assert.equal(statements.filter(s=>exactMissing.test(s.sql)).length,1);
+    if(missing){assert.equal(storedBody(f).body,null);continue;}
+    const expected=await localCloud(f).query(query());
+    assert.equal(expected.coverage.truncated,true);assert.equal(expected.nextPage,null);
+    assert.deepEqual(f.store.weekCloud(params(f)),expected);
+  }
+});
+test('a published cloud refreshes availability without reading speeches again',async t=>{
+  const f=weekCloudFixture(8);t.after(()=>f.close());await fillWeekCloud(f.store,async()=>f.store.assertWriter());
+  const before=f.store.weekCloud(params(f)).availability;
+  f.store.enqueue('speeches:2026-10','speeches',{start:'2026-10-01',end:'2026-10-31',offset:0,limit:100},1);
+  const fresh=f.store.speechPage({dates:f.dates,from:f.dates[0],to:f.dates.at(-1),language:'en',limit:1}).coverage.availability.text;
+  assert.notDeepEqual(fresh,before);
+  const {result,statements}=await observed(f.store,()=>f.store.weekCloud(params(f)));
+  assert.deepEqual(result.availability,fresh);
+  assert(!statements.some(s=>exactMissing.test(s.sql)||selectionAggregate.test(s.sql)||/speech_metadata/.test(s.sql)));
+});
