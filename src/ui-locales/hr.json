@@ -2549,8 +2549,8 @@
   "votepage.centre.amendment": "Amandman {n}",
   "votepage.centre.part_row": "Amandman {n}, dio {p}",
   "votepage.centre.referral": "Povratak u odbor radi pregovora s Vijećem",
-  "votepage.votes_cast.one": "{count} predani glas",
-  "votepage.votes_cast": "{count} predanih glasova",
+  "votepage.votes_cast.one": "{count} glasač",
+  "votepage.votes_cast": "{count} glasača",
   "votepage.no_vote_recorded": "Nema zabilježenog glasa {count}",
   "votepage.no_vote": "Nema zabilježenog glasa",
   "votepage.member.no_record": "{name}: nema zabilježenog glasa",
@@ -2776,9 +2776,8 @@
   "votepage.corrections.intended": "Namjera",
   "votepage.later": "naknadno: {position}",
   "votepage.higher_majority": "Potrebna veća većina",
-  "votepage.margin_needed": "{count} za usvajanje",
   "votepage.margin_decided": "{count} za ili protiv",
-  "votepage.margin_aria": "{for} za, {needed} za usvajanje od {decided} za ili protiv",
+  "votepage.margin_aria": "{for} za, {against} protiv ({decided} za ili protiv)",
   "votepage.differs_toggle": "Različito od kluba ({count})",
   "votepage.differs_group_meta": "{count} — većina kluba: {position} ({majority})",
   "votepage.country_summary": "{for} za, {against} protiv, {abstaining} suzdržanih",
@@ -2786,5 +2785,6 @@
   "votepage.vote_of": "Glasovanje {index} od {total}",
   "votepage.vote_of_short": "{index} / {total}",
   "votepage.filter_all": "Svi",
-  "votepage.countries_missing": "Bez zabilježene države: {count}"
+  "votepage.countries_missing": "Bez zabilježene države: {count}",
+  "votepage.margin_half": "Polovica glasova za ili protiv"
 }

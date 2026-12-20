@@ -2549,8 +2549,8 @@
   "votepage.centre.amendment": "Alteração {n}",
   "votepage.centre.part_row": "Alteração {n}, parte {p}",
   "votepage.centre.referral": "De volta à comissão parlamentar para negociações com o Conselho",
-  "votepage.votes_cast.one": "{count} voto expresso",
-  "votepage.votes_cast": "{count} votos expressos",
+  "votepage.votes_cast.one": "{count} votante",
+  "votepage.votes_cast": "{count} votantes",
   "votepage.no_vote_recorded": "Sem voto registado {count}",
   "votepage.no_vote": "Sem voto registado",
   "votepage.member.no_record": "{name}: sem voto registado",
@@ -2776,9 +2776,8 @@
   "votepage.corrections.intended": "Intenção",
   "votepage.later": "depois: {position}",
   "votepage.higher_majority": "Maioria mais elevada necessária",
-  "votepage.margin_needed": "{count} para aprovar",
   "votepage.margin_decided": "{count} a favor ou contra",
-  "votepage.margin_aria": "{for} a favor, {needed} para aprovar de {decided} a favor ou contra",
+  "votepage.margin_aria": "{for} a favor, {against} contra ({decided} a favor ou contra)",
   "votepage.differs_toggle": "Difere do grupo ({count})",
   "votepage.differs_group_meta": "{count} — maioria do grupo: {position} ({majority})",
   "votepage.country_summary": "{for} a favor, {against} contra, {abstaining} abstenções",
@@ -2786,5 +2785,6 @@
   "votepage.vote_of": "Votação {index} de {total}",
   "votepage.vote_of_short": "{index} / {total}",
   "votepage.filter_all": "Todos",
-  "votepage.countries_missing": "Sem país registado: {count}"
+  "votepage.countries_missing": "Sem país registado: {count}",
+  "votepage.margin_half": "Metade de a favor ou contra"
 }

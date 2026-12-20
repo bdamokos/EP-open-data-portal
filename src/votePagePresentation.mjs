@@ -171,15 +171,20 @@ export function differingByGroup(rows,differIds,order,first=null) {
     return people.length?[{code,count:people.length,majority:group?.majority??null,majorityCount:group?.majority?group.counts[group.majority]:0,countries,positions:[...positions].sort((a,b)=>(b===lead)-(a===lead)).map(position=>({position,people:people.filter(row=>row.position===position).sort((a,b)=>leading(b)-leading(a)||byName(a,b))})).filter(entry=>entry.people.length)}]:[];
   });
 }
-/** Declared corrections paired with each member's recorded ballot, group and country. */
+/** Declared corrections paired with each member's recorded ballot, group and country.
+ * Absence from `rows` counts as no recorded vote only on a complete roll call when the
+ * member has no conflicting voter entry; partial or conflicting records stay unavailable. */
 export function voteCorrections(data,rows,directory=new Map(),nameOf=()=>null) {
   if(!data?.corrections)return [];
   const byId=new Map(rows.map(row=>[row.id,row]));
+  const conflictingIds=new Set((data.voters||[]).filter(voter=>voter.status!=='recorded').map(voter=>voter.personId));
+  const completeRollCall=data.integrity==='complete'&&Boolean(data.decision?.namedVoters?.available);
   const absentGroup=new Map((data.noRecord?.ids||[]).map((id,index)=>[id,data.noRecord.groups?.[index]??null]));
   const list=[];
   for(const intended of positions)for(const id of data.corrections[intended]||[]) {
     const actual=byId.get(id),person=actual?{name:actual.name,country:actual.country}:decisionPerson(data,id,directory,nameOf);
-    list.push({id,name:person.name,country:person.country,group:actual?.group??absentGroup.get(id)??null,recorded:actual?.position??null,intended});
+    const recordedStatus=actual?'recorded':completeRollCall&&!conflictingIds.has(id)?'no_record':'unavailable';
+    list.push({id,name:person.name,country:person.country,group:actual?.group??absentGroup.get(id)??null,recorded:actual?.position??null,recordedStatus,intended});
   }
   return list.sort((a,b)=>byName(a,b)||positions.indexOf(a.intended)-positions.indexOf(b.intended));
 }
@@ -187,23 +192,25 @@ export function voteCorrections(data,rows,directory=new Map(),nameOf=()=>null) {
 export function correctionsByPerson(corrections) {
   const map=new Map();
   for(const row of corrections) {
-    if(row.recorded===row.intended)continue;
+    if(row.recordedStatus==='recorded'&&row.recorded===row.intended)continue;
     const list=map.get(row.id)||[];
     if(!list.includes(row.intended))list.push(row.intended);
     map.set(row.id,list);
   }
   return map;
 }
-/** Adoption-threshold bar model for conducted votes with full official totals.
- * Abstentions sit outside the simple-majority denominator (for + against). When For exceeds
- * Against on a rejected vote, a higher majority applied and no 50% bar is drawn. */
+/** For-vs-against balance bar model for conducted votes with full official totals.
+ * Abstentions sit outside the for/against comparison. Because the API does not carry the
+ * required majority rule, the bar marks half of for + against without claiming it was the
+ * legal adoption threshold. When For exceeds Against on a rejected vote, a higher majority
+ * applied and no 50% bar is drawn. */
 export function voteMarginBar(vote) {
   const totals=memberVoteTotals(vote);
   if(!totals||vote.ballotStatus!=='conducted'||!['ADOPTED','REJECTED'].includes(vote.outcome))return null;
   const decided=totals.for+totals.against;
   if(vote.outcome==='REJECTED'&&totals.for>totals.against)return {kind:'higher-majority',for:totals.for,against:totals.against,abstaining:totals.abstaining,decided};
   if(!decided)return null;
-  return {kind:'majority',for:totals.for,against:totals.against,abstaining:totals.abstaining,decided,share:totals.for/decided,needed:Math.floor(decided/2)+1,adopted:vote.outcome==='ADOPTED'};
+  return {kind:'balance',for:totals.for,against:totals.against,abstaining:totals.abstaining,decided,share:totals.for/decided};
 }
 /** Tally for one country across the named ballots, or null when no ballot matches. */
 export function countrySummary(rows,countryCode) {

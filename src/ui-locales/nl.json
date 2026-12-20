@@ -2549,8 +2549,8 @@
   "votepage.centre.amendment": "Amendement {n}",
   "votepage.centre.part_row": "Amendement {n}, onderdeel {p}",
   "votepage.centre.referral": "Terug naar de commissie voor onderhandelingen met de Raad",
-  "votepage.votes_cast.one": "{count} stem uitgebracht",
-  "votepage.votes_cast": "{count} stemmen uitgebracht",
+  "votepage.votes_cast.one": "{count} stemmer",
+  "votepage.votes_cast": "{count} stemmers",
   "votepage.no_vote_recorded": "Geen stem geregistreerd {count}",
   "votepage.no_vote": "Geen stem geregistreerd",
   "votepage.member.no_record": "{name}: geen stem geregistreerd",
@@ -2776,9 +2776,8 @@
   "votepage.corrections.intended": "Bedoeld",
   "votepage.later": "achteraf: {position}",
   "votepage.higher_majority": "Grotere meerderheid vereist",
-  "votepage.margin_needed": "{count} voor aanneming",
   "votepage.margin_decided": "{count} voor of tegen",
-  "votepage.margin_aria": "{for} voor, {needed} voor aanneming van {decided} voor of tegen",
+  "votepage.margin_aria": "{for} voor, {against} tegen ({decided} voor of tegen)",
   "votepage.differs_toggle": "Wijkt af van fractie ({count})",
   "votepage.differs_group_meta": "{count} — fractiemeerderheid: {position} ({majority})",
   "votepage.country_summary": "{for} voor, {against} tegen, {abstaining} onthoudingen",
@@ -2786,5 +2785,6 @@
   "votepage.vote_of": "Stemming {index} van {total}",
   "votepage.vote_of_short": "{index} / {total}",
   "votepage.filter_all": "Alle",
-  "votepage.countries_missing": "Zonder vermeld land: {count}"
+  "votepage.countries_missing": "Zonder vermeld land: {count}",
+  "votepage.margin_half": "Helft van voor of tegen"
 }

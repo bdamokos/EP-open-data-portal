@@ -2549,8 +2549,8 @@
   "votepage.centre.amendment": "Pakeitimas {n}",
   "votepage.centre.part_row": "Pakeitimas {n}, dalis {p}",
   "votepage.centre.referral": "Grąžinta komitetui deryboms su Taryba",
-  "votepage.votes_cast.one": "{count} paduotas balsas",
-  "votepage.votes_cast": "{count} paduotų balsų",
+  "votepage.votes_cast.one": "{count} balsavęs",
+  "votepage.votes_cast": "{count} balsavusių",
   "votepage.no_vote_recorded": "Balsas neužregistruotas: {count}",
   "votepage.no_vote": "Balsas neužregistruotas",
   "votepage.member.no_record": "{name}: balsas neužregistruotas",
@@ -2776,9 +2776,8 @@
   "votepage.corrections.intended": "Ketinta",
   "votepage.later": "vėliau: {position}",
   "votepage.higher_majority": "Reikalinga didesnė dauguma",
-  "votepage.margin_needed": "{count} priėmimui",
   "votepage.margin_decided": "{count} už arba prieš",
-  "votepage.margin_aria": "{for} už, {needed} priėmimui iš {decided} už arba prieš",
+  "votepage.margin_aria": "{for} už, {against} prieš ({decided} už arba prieš)",
   "votepage.differs_toggle": "Skiriasi nuo frakcijos ({count})",
   "votepage.differs_group_meta": "{count} — frakcijos dauguma: {position} ({majority})",
   "votepage.country_summary": "{for} už, {against} prieš, {abstaining} susilaikė",
@@ -2786,5 +2785,6 @@
   "votepage.vote_of": "Balsavimas {index} iš {total}",
   "votepage.vote_of_short": "{index} / {total}",
   "votepage.filter_all": "Visi",
-  "votepage.countries_missing": "Be nurodytos šalies: {count}"
+  "votepage.countries_missing": "Be nurodytos šalies: {count}",
+  "votepage.margin_half": "Pusė už arba prieš"
 }

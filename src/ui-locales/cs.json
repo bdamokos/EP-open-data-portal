@@ -2549,8 +2549,8 @@
   "votepage.centre.amendment": "Pozměňovací návrh {n}",
   "votepage.centre.part_row": "Pozměňovací návrh {n}, část {p}",
   "votepage.centre.referral": "Zpět do výboru k jednání s Radou",
-  "votepage.votes_cast.one": "{count} odevzdaný hlas",
-  "votepage.votes_cast": "{count} odevzdaných hlasů",
+  "votepage.votes_cast.one": "{count} hlasující",
+  "votepage.votes_cast": "{count} hlasujících",
   "votepage.no_vote_recorded": "Bez zaznamenaného hlasu {count}",
   "votepage.no_vote": "Bez zaznamenaného hlasu",
   "votepage.member.no_record": "{name}: bez zaznamenaného hlasu",
@@ -2776,9 +2776,8 @@
   "votepage.corrections.intended": "Zamýšleno",
   "votepage.later": "dodatečně: {position}",
   "votepage.higher_majority": "Vyžadována vyšší většina",
-  "votepage.margin_needed": "{count} pro přijetí",
   "votepage.margin_decided": "{count} pro nebo proti",
-  "votepage.margin_aria": "{for} pro, {needed} pro přijetí z {decided} pro nebo proti",
+  "votepage.margin_aria": "{for} pro, {against} proti ({decided} pro nebo proti)",
   "votepage.differs_toggle": "Odlišně od skupiny ({count})",
   "votepage.differs_group_meta": "{count} — většina skupiny: {position} ({majority})",
   "votepage.country_summary": "{for} pro, {against} proti, {abstaining} zdrželo se",
@@ -2786,5 +2785,6 @@
   "votepage.vote_of": "Hlasování {index} z {total}",
   "votepage.vote_of_short": "{index} / {total}",
   "votepage.filter_all": "Vše",
-  "votepage.countries_missing": "Bez uvedené země: {count}"
+  "votepage.countries_missing": "Bez uvedené země: {count}",
+  "votepage.margin_half": "Polovina hlasů pro nebo proti"
 }

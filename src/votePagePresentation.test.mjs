@@ -350,23 +350,30 @@ test('word marks need most words to stay; a rewrite gets none',()=>{
   assert(placeRedline('aa bb cc dd','aa bb ee ff','en'),'half the text shared is enough');
   assert.equal(placeRedline('aa bb cc dd','aa ee ff gg','en'),null,'less than half is not');
 });
-test('voteCorrections pairs recorded and intended ballots and omits unchanged positions from inline map',()=>{
-  const data={corrections:{for:['3'],against:['1','2'],abstaining:[]},noRecord:{ids:['3'],groups:['PPE']},people:{'3':{name:'Absent Zoe',country:'SE'}}};
+test('voteCorrections pairs recorded and intended ballots, keeps conflicting or partial records unavailable, and omits unchanged positions from inline map',()=>{
+  const complete={integrity:'complete',decision:{namedVoters:{available:true}},voters:[{personId:'1',status:'recorded'},{personId:'2',status:'recorded'},{personId:'4',status:'conflicting'}],corrections:{for:['3'],against:['1','2','4'],abstaining:[]},noRecord:{ids:['3'],groups:['PPE']},people:{'3':{name:'Absent Zoe',country:'SE'},'4':{name:'Conflict Sam',country:'NL'}}};
   const voterRows=[{id:'1',name:'Ada One',country:'FR',group:'ECR',position:'for'},{id:'2',name:'Ben Two',country:'DE',group:'S&D',position:'against'}];
-  const list=voteCorrections(data,voterRows);
-  assert.deepEqual(list.map(row=>[row.id,row.recorded,row.intended,row.group]),[['1','for','against','ECR'],['2','against','against','S&D'],['3',null,'for','PPE']]);
+  const list=voteCorrections(complete,voterRows);
+  assert.deepEqual(list.map(row=>[row.id,row.recorded,row.recordedStatus,row.intended,row.group]),[['1','for','recorded','against','ECR'],['4',null,'unavailable','against',null],['2','against','recorded','against','S&D'],['3',null,'no_record','for','PPE']]);
   const map=correctionsByPerson(list);
   assert.deepEqual(map.get('1'),['against']);
   assert.equal(map.has('2'),false,'unchanged intention is omitted from inline marker');
   assert.deepEqual(map.get('3'),['for']);
+  assert.deepEqual(map.get('4'),['against']);
+  const partial=voteCorrections({...complete,integrity:'partial'},voterRows);
+  assert.equal(partial.find(row=>row.id==='3').recordedStatus,'unavailable','missing from a partial roll call is unavailable, not absent');
+  const conflicting=voteCorrections({...complete,integrity:'conflicting',voters:[]},[]);
+  assert(conflicting.every(row=>row.recordedStatus==='unavailable'),'a conflicting decision never claims no vote recorded');
 });
-test('voteMarginBar scales to for + against and flags higher-majority rejections',()=>{
+test('voteMarginBar scales to for + against without claiming a legal threshold, and flags higher-majority rejections',()=>{
   const rejected=voteMarginBar({outcome:'REJECTED',ballotStatus:'conducted',totals:{for:194,against:264,abstaining:111}});
-  assert.equal(rejected.kind,'majority');
+  assert.equal(rejected.kind,'balance');
   assert.equal(rejected.decided,458);
-  assert.equal(rejected.needed,230);
   assert(Math.abs(rejected.share-194/458)<1e-9);
-  assert.equal(voteMarginBar({outcome:'ADOPTED',ballotStatus:'conducted',totals:{for:229,against:228,abstaining:50}}).needed,229,'odd decided count');
+  assert.equal('needed' in rejected,false,'does not claim an unproven adoption threshold');
+  const passed=voteMarginBar({outcome:'ADOPTED',ballotStatus:'conducted',totals:{for:450,against:100,abstaining:50}});
+  assert.equal(passed.kind,'balance');
+  assert.equal(passed.decided,550);
   const higher=voteMarginBar({outcome:'REJECTED',ballotStatus:'conducted',totals:{for:310,against:250,abstaining:40}});
   assert.equal(higher.kind,'higher-majority');
   assert.equal(voteMarginBar({outcome:'REJECTED',ballotStatus:'conducted',totals:{for:0,against:0,abstaining:10}}),null);

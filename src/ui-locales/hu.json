@@ -2549,8 +2549,8 @@
   "votepage.centre.amendment": "{n}. módosítás",
   "votepage.centre.part_row": "{n}. módosítás, {p}. rész",
   "votepage.centre.referral": "Vissza a bizottsághoz a Tanáccsal folytatandó tárgyalásokra",
-  "votepage.votes_cast.one": "{count} leadott szavazat",
-  "votepage.votes_cast": "{count} leadott szavazat",
+  "votepage.votes_cast.one": "{count} szavazó",
+  "votepage.votes_cast": "{count} szavazó",
   "votepage.no_vote_recorded": "Nincs rögzített szavazat {count}",
   "votepage.no_vote": "Nincs rögzített szavazat",
   "votepage.member.no_record": "{name}: nincs rögzített szavazat",
@@ -2776,9 +2776,8 @@
   "votepage.corrections.intended": "Szándék",
   "votepage.later": "utólag: {position}",
   "votepage.higher_majority": "Nagyobb többség szükséges",
-  "votepage.margin_needed": "{count} az elfogadáshoz",
   "votepage.margin_decided": "{count} mellette vagy ellene",
-  "votepage.margin_aria": "{for} mellette, {needed} szükséges az elfogadáshoz a {decided} mellette vagy ellene szavazatból",
+  "votepage.margin_aria": "{for} mellette, {against} ellene ({decided} mellette vagy ellene)",
   "votepage.differs_toggle": "Eltér a képviselőcsoportjától ({count})",
   "votepage.differs_group_meta": "{count} — frakciótöbbség: {position} ({majority})",
   "votepage.country_summary": "{for} mellette, {against} ellene, {abstaining} tartózkodott",
@@ -2786,5 +2785,6 @@
   "votepage.vote_of": "{index}. szavazás / {total}",
   "votepage.vote_of_short": "{index} / {total}",
   "votepage.filter_all": "Mind",
-  "votepage.countries_missing": "Ország nélkül rögzítve: {count}"
+  "votepage.countries_missing": "Ország nélkül rögzítve: {count}",
+  "votepage.margin_half": "A mellette vagy ellene szavazatok fele"
 }

@@ -2549,8 +2549,8 @@
   "votepage.centre.amendment": "Leasú {n}",
   "votepage.centre.part_row": "Leasú {n}, cuid {p}",
   "votepage.centre.referral": "Ar ais chuig an gcoiste le haghaidh caibidlíochta leis an gComhairle",
-  "votepage.votes_cast.one": "{count} vóta caite",
-  "votepage.votes_cast": "{count} de vótaí caite",
+  "votepage.votes_cast.one": "{count} ballóid",
+  "votepage.votes_cast": "{count} ballóidí",
   "votepage.no_vote_recorded": "Gan vóta taifeadta {count}",
   "votepage.no_vote": "Gan vóta taifeadta",
   "votepage.member.no_record": "{name}: gan vóta taifeadta",
@@ -2776,9 +2776,8 @@
   "votepage.corrections.intended": "Beartaithe",
   "votepage.later": "ina dhiaidh sin: {position}",
   "votepage.higher_majority": "Tromlach níos airde de dhíth",
-  "votepage.margin_needed": "{count} le glacadh",
   "votepage.margin_decided": "{count} ar son nó i gcoinne",
-  "votepage.margin_aria": "{for} ar son, {needed} le glacadh as {decided} ar son nó i gcoinne",
+  "votepage.margin_aria": "{for} ar son, {against} i gcoinne ({decided} ar son nó i gcoinne)",
   "votepage.differs_toggle": "Éagsúil ón ngrúpa ({count})",
   "votepage.differs_group_meta": "{count} — tromlach an ghrúpa: {position} ({majority})",
   "votepage.country_summary": "{for} ar son, {against} i gcoinne, {abstaining} staonadh",
@@ -2786,5 +2785,6 @@
   "votepage.vote_of": "Vóta {index} as {total}",
   "votepage.vote_of_short": "{index} / {total}",
   "votepage.filter_all": "Uile",
-  "votepage.countries_missing": "Gan tír ar taifead: {count}"
+  "votepage.countries_missing": "Gan tír ar taifead: {count}",
+  "votepage.margin_half": "Leath ar son nó i gcoinne"
 }

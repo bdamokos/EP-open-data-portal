@@ -2549,8 +2549,8 @@
   "votepage.centre.amendment": "Ændringsforslag {n}",
   "votepage.centre.part_row": "Ændringsforslag {n}, del {p}",
   "votepage.centre.referral": "Tilbage til udvalget til forhandlinger med Rådet",
-  "votepage.votes_cast.one": "{count} afgivet stemme",
-  "votepage.votes_cast": "{count} afgivne stemmer",
+  "votepage.votes_cast.one": "{count} stemmeseddel",
+  "votepage.votes_cast": "{count} stemmesedler",
   "votepage.no_vote_recorded": "Ingen registreret stemme {count}",
   "votepage.no_vote": "Ingen registreret stemme",
   "votepage.member.no_record": "{name}: ingen registreret stemme",
@@ -2776,9 +2776,8 @@
   "votepage.corrections.intended": "Tilsigtet",
   "votepage.later": "senere: {position}",
   "votepage.higher_majority": "Større flertal påkrævet",
-  "votepage.margin_needed": "{count} for vedtagelse",
   "votepage.margin_decided": "{count} for eller imod",
-  "votepage.margin_aria": "{for} for, {needed} for vedtagelse ud af {decided} for eller imod",
+  "votepage.margin_aria": "{for} for, {against} imod ({decided} for eller imod)",
   "votepage.differs_toggle": "Afviger fra gruppen ({count})",
   "votepage.differs_group_meta": "{count} — gruppeflertal: {position} ({majority})",
   "votepage.country_summary": "{for} for, {against} imod, {abstaining} hverken/eller",
@@ -2786,5 +2785,6 @@
   "votepage.vote_of": "Afstemning {index} af {total}",
   "votepage.vote_of_short": "{index} / {total}",
   "votepage.filter_all": "Alle",
-  "votepage.countries_missing": "Intet land registreret: {count}"
+  "votepage.countries_missing": "Intet land registreret: {count}",
+  "votepage.margin_half": "Halvdelen af for eller imod"
 }

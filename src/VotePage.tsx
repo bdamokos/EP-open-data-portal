@@ -65,12 +65,12 @@ function MarginBar({bar}:{bar:VoteMarginBar}) {
   const ui=useUiI18n();
   if(bar.kind==='higher-majority')return <p className="margin-higher"><UiMessage id="votepage.higher_majority"/></p>;
   return <div className="margin-bar">
-    <div className="margin-track" role="img" aria-label={ui.t('votepage.margin_aria',{for:bar.for,needed:bar.needed,decided:bar.decided})}>
+    <div className="margin-track" role="img" aria-label={ui.t('votepage.margin_aria',{for:bar.for,against:bar.against,decided:bar.decided})}>
       <span className="margin-fill" style={{width:`${(bar.share*100).toFixed(2)}%`}}/>
       <span className="margin-mid" aria-hidden="true"/>
     </div>
     <div className="margin-scale">
-      <span className="margin-needed"><UiMessage id="votepage.margin_needed" values={{count:bar.needed}}/></span>
+      <span className="margin-half"><UiMessage id="votepage.margin_half"/></span>
       <span className="margin-decided"><UiMessage id="votepage.margin_decided" values={{count:bar.decided}}/></span>
     </div>
   </div>;
@@ -135,7 +135,7 @@ function CorrectionsBlock({rows,language}:{rows:CorrectionRow[];language:string}
         const meta=[row.group?groupName(row.group,ui):null,row.country?countryName(row.country,language):null].filter(Boolean).join(' · ');
         return <tr key={row.id+':'+row.intended}>
           <th scope="row"><a href={insightMemberHref(row.id,language)} lang="">{row.name||ui.t('insightshared.mep')}</a>{meta&&<span className="corr-sub">{meta}</span>}</th>
-          <td className="corr-pos">{row.recorded?<><VoteMark position={row.recorded}/>{words(row.recorded)}</>:<span className="muted"><UiMessage id="votepage.no_vote"/></span>}</td>
+          <td className="corr-pos">{row.recordedStatus==='recorded'&&row.recorded?<><VoteMark position={row.recorded}/>{words(row.recorded)}</>:row.recordedStatus==='no_record'?<span className="muted"><UiMessage id="votepage.no_vote"/></span>:<span className="muted" aria-label={ui.t('activityvote.position_unavailable')}>–</span>}</td>
           <td className="corr-arr" aria-hidden="true">→</td>
           <td className="corr-pos"><VoteMark position={row.intended}/>{words(row.intended)}</td>
         </tr>;

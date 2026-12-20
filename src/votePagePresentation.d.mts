@@ -29,8 +29,8 @@ export function findMember<T extends {name:string|null}>(people:T[],query:string
 export function groupCountsOf(rows:{group:string|null;position:Position}[]):Map<string,GroupCounts>;
 export function groupLead(counts:Record<Position,number>):Position|null;
 export function wayLine(rows:{group:string|null;position:Position|null}[],order:string[]):Record<Position|'split',string[]>;
-export type CorrectionRow={id:string;name:string|null;country:string|null;group:string|null;recorded:Position|null;intended:Position};
-export type VoteMarginBar={kind:'higher-majority';for:number;against:number;abstaining:number;decided:number}|{kind:'majority';for:number;against:number;abstaining:number;decided:number;share:number;needed:number;adopted:boolean};
+export type CorrectionRow={id:string;name:string|null;country:string|null;group:string|null;recorded:Position|null;recordedStatus:'recorded'|'no_record'|'unavailable';intended:Position};
+export type VoteMarginBar={kind:'higher-majority';for:number;against:number;abstaining:number;decided:number}|{kind:'balance';for:number;against:number;abstaining:number;decided:number;share:number};
 export function membersByGroup(rows:VoterRow[],order:string[]):{code:string;positions:Line[]}[];
 export function differingByGroup(rows:VoterRow[],differIds:Set<string>,order:string[],first?:string|null):{code:string;count:number;majority:Position|null;majorityCount:number;countries:{code:string;count:number}[];positions:Line[]}[];
 export function voteCorrections(data:DecisionVotesResponse,rows:VoterRow[],directory?:Map<string,{countryCode?:string|null}>,nameOf?:(id:string)=>string|null|undefined):CorrectionRow[];

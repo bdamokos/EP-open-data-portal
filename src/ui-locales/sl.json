@@ -2549,8 +2549,8 @@
   "votepage.centre.amendment": "Predlog spremembe {n}",
   "votepage.centre.part_row": "Predlog spremembe {n}, del {p}",
   "votepage.centre.referral": "Nazaj odboru za pogajanja s Svetom",
-  "votepage.votes_cast.one": "{count} oddan glas",
-  "votepage.votes_cast": "{count} oddanih glasov",
+  "votepage.votes_cast.one": "{count} glasujoči",
+  "votepage.votes_cast": "{count} glasujočih",
   "votepage.no_vote_recorded": "Glas ni zabeležen {count}",
   "votepage.no_vote": "Glas ni zabeležen",
   "votepage.member.no_record": "{name}: glas ni zabeležen",
@@ -2776,9 +2776,8 @@
   "votepage.corrections.intended": "Namen",
   "votepage.later": "naknadno: {position}",
   "votepage.higher_majority": "Zahtevana višja večina",
-  "votepage.margin_needed": "{count} za sprejetje",
   "votepage.margin_decided": "{count} za ali proti",
-  "votepage.margin_aria": "{for} za, {needed} za sprejetje od {decided} za ali proti",
+  "votepage.margin_aria": "{for} za, {against} proti ({decided} za ali proti)",
   "votepage.differs_toggle": "Drugače od skupine ({count})",
   "votepage.differs_group_meta": "{count} — večina skupine: {position} ({majority})",
   "votepage.country_summary": "{for} za, {against} proti, {abstaining} vzdržanih",
@@ -2786,5 +2785,6 @@
   "votepage.vote_of": "Glasovanje {index} od {total}",
   "votepage.vote_of_short": "{index} / {total}",
   "votepage.filter_all": "Vsi",
-  "votepage.countries_missing": "Brez zabeležene države: {count}"
+  "votepage.countries_missing": "Brez zabeležene države: {count}",
+  "votepage.margin_half": "Polovica glasov za ali proti"
 }

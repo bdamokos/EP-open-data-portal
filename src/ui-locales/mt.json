@@ -2549,8 +2549,8 @@
   "votepage.centre.amendment": "Emenda {n}",
   "votepage.centre.part_row": "Emenda {n}, parti {p}",
   "votepage.centre.referral": "Reġa’ ntbagħat lill-kumitat għal taħditiet mal-Kunsill",
-  "votepage.votes_cast.one": "{count} vot mitfugħ",
-  "votepage.votes_cast": "{count} vot mitfugħ",
+  "votepage.votes_cast.one": "{count} votant",
+  "votepage.votes_cast": "{count} votant",
   "votepage.no_vote_recorded": "L-ebda vot irreġistrat: {count}",
   "votepage.no_vote": "L-ebda vot irreġistrat",
   "votepage.member.no_record": "{name}: l-ebda vot irreġistrat",
@@ -2776,9 +2776,8 @@
   "votepage.corrections.intended": "Intenzjoni",
   "votepage.later": "wara: {position}",
   "votepage.higher_majority": "Meħtieġa maġġoranza ogħla",
-  "votepage.margin_needed": "{count} għall-adozzjoni",
   "votepage.margin_decided": "{count} favur jew kontra",
-  "votepage.margin_aria": "{for} favur, {needed} għall-adozzjoni minn {decided} favur jew kontra",
+  "votepage.margin_aria": "{for} favur, {against} kontra ({decided} favur jew kontra)",
   "votepage.differs_toggle": "Differenti mill-grupp ({count})",
   "votepage.differs_group_meta": "{count} — maġġoranza tal-grupp: {position} ({majority})",
   "votepage.country_summary": "{for} favur, {against} kontra, {abstaining} astjenew",
@@ -2786,5 +2785,6 @@
   "votepage.vote_of": "Vot {index} minn {total}",
   "votepage.vote_of_short": "{index} / {total}",
   "votepage.filter_all": "Kulħadd",
-  "votepage.countries_missing": "Mingħajr pajjiż irreġistrat: {count}"
+  "votepage.countries_missing": "Mingħajr pajjiż irreġistrat: {count}",
+  "votepage.margin_half": "Nofs dawk favur jew kontra"
 }

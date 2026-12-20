@@ -2549,8 +2549,8 @@
   "votepage.centre.amendment": "Τροπολογία {n}",
   "votepage.centre.part_row": "Τροπολογία {n}, μέρος {p}",
   "votepage.centre.referral": "Επιστροφή στην επιτροπή για διαπραγματεύσεις με το Συμβούλιο",
-  "votepage.votes_cast.one": "{count} ψήφος που δόθηκε",
-  "votepage.votes_cast": "{count} ψήφοι που δόθηκαν",
+  "votepage.votes_cast.one": "{count} ψηφίσας",
+  "votepage.votes_cast": "{count} ψηφίσαντες",
   "votepage.no_vote_recorded": "Δεν καταγράφηκε ψήφος: {count}",
   "votepage.no_vote": "Δεν καταγράφηκε ψήφος",
   "votepage.member.no_record": "{name}: δεν καταγράφηκε ψήφος",
@@ -2776,9 +2776,8 @@
   "votepage.corrections.intended": "Πρόθεση",
   "votepage.later": "εκ των υστέρων: {position}",
   "votepage.higher_majority": "Απαιτείται αυξημένη πλειοψηφία",
-  "votepage.margin_needed": "{count} για έγκριση",
   "votepage.margin_decided": "{count} υπέρ ή κατά",
-  "votepage.margin_aria": "{for} υπέρ, {needed} για έγκριση από {decided} υπέρ ή κατά",
+  "votepage.margin_aria": "{for} υπέρ, {against} κατά ({decided} υπέρ ή κατά)",
   "votepage.differs_toggle": "Διαφορετικά από την ομάδα ({count})",
   "votepage.differs_group_meta": "{count} — πλειοψηφία ομάδας: {position} ({majority})",
   "votepage.country_summary": "{for} υπέρ, {against} κατά, {abstaining} αποχή",
@@ -2786,5 +2785,6 @@
   "votepage.vote_of": "Ψηφοφορία {index} από {total}",
   "votepage.vote_of_short": "{index} / {total}",
   "votepage.filter_all": "Όλοι",
-  "votepage.countries_missing": "Χωρίς καταγεγραμμένη χώρα: {count}"
+  "votepage.countries_missing": "Χωρίς καταγεγραμμένη χώρα: {count}",
+  "votepage.margin_half": "Το ήμισυ των υπέρ ή κατά"
 }

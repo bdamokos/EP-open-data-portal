@@ -2549,8 +2549,8 @@
   "votepage.centre.amendment": "Amendement {n}",
   "votepage.centre.part_row": "Amendement {n}, partie {p}",
   "votepage.centre.referral": "Renvoi en commission pour des négociations avec le Conseil",
-  "votepage.votes_cast.one": "{count} vote exprimé",
-  "votepage.votes_cast": "{count} votes exprimés",
+  "votepage.votes_cast.one": "{count} votant",
+  "votepage.votes_cast": "{count} votants",
   "votepage.no_vote_recorded": "Aucun vote enregistré {count}",
   "votepage.no_vote": "Aucun vote enregistré",
   "votepage.member.no_record": "{name} : aucun vote enregistré",
@@ -2776,9 +2776,8 @@
   "votepage.corrections.intended": "Intention",
   "votepage.later": "ensuite : {position}",
   "votepage.higher_majority": "Majorité renforcée requise",
-  "votepage.margin_needed": "{count} pour adopter",
   "votepage.margin_decided": "{count} pour ou contre",
-  "votepage.margin_aria": "{for} pour, {needed} pour adopter sur {decided} pour ou contre",
+  "votepage.margin_aria": "{for} pour, {against} contre ({decided} pour ou contre)",
   "votepage.differs_toggle": "Diffère du groupe ({count})",
   "votepage.differs_group_meta": "{count} — majorité du groupe : {position} ({majority})",
   "votepage.country_summary": "{for} pour, {against} contre, {abstaining} abstentions",
@@ -2786,5 +2785,6 @@
   "votepage.vote_of": "Vote {index} sur {total}",
   "votepage.vote_of_short": "{index} / {total}",
   "votepage.filter_all": "Tous",
-  "votepage.countries_missing": "Sans pays enregistré : {count}"
+  "votepage.countries_missing": "Sans pays enregistré : {count}",
+  "votepage.margin_half": "Moitié des pour ou contre"
 }

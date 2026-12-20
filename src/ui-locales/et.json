@@ -2549,8 +2549,8 @@
   "votepage.centre.amendment": "Muudatusettepanek {n}",
   "votepage.centre.part_row": "Muudatusettepanek {n}, osa {p}",
   "votepage.centre.referral": "Tagasi komisjoni nõukoguga peetavateks läbirääkimisteks",
-  "votepage.votes_cast.one": "{count} antud hääl",
-  "votepage.votes_cast": "{count} antud häält",
+  "votepage.votes_cast.one": "{count} hääletaja",
+  "votepage.votes_cast": "{count} hääletajat",
   "votepage.no_vote_recorded": "Hääl registreerimata: {count}",
   "votepage.no_vote": "Hääl registreerimata",
   "votepage.member.no_record": "{name}: hääl registreerimata",
@@ -2776,9 +2776,8 @@
   "votepage.corrections.intended": "Kavandatud",
   "votepage.later": "hiljem: {position}",
   "votepage.higher_majority": "Vajalik suurem häälteenamus",
-  "votepage.margin_needed": "{count} vastuvõtmiseks",
   "votepage.margin_decided": "{count} poolt või vastu",
-  "votepage.margin_aria": "{for} poolt, {needed} vastuvõtmiseks {decided} poolt- või vastuhäälest",
+  "votepage.margin_aria": "{for} poolt, {against} vastu ({decided} poolt või vastu)",
   "votepage.differs_toggle": "Erineb fraktsioonist ({count})",
   "votepage.differs_group_meta": "{count} — fraktsiooni enamus: {position} ({majority})",
   "votepage.country_summary": "{for} poolt, {against} vastu, {abstaining} erapooletu",
@@ -2786,5 +2785,6 @@
   "votepage.vote_of": "Hääletus {index} / {total}",
   "votepage.vote_of_short": "{index} / {total}",
   "votepage.filter_all": "Kõik",
-  "votepage.countries_missing": "Riik puudub: {count}"
+  "votepage.countries_missing": "Riik puudub: {count}",
+  "votepage.margin_half": "Pool poolt- või vastuhäältest"
 }

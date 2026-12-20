@@ -491,27 +491,45 @@ for(const [outcome,win] of [['ADOPTED',row=>row.f>row.a],['REJECTED',row=>row.a>
  assert.ok(rows.slice(0,lead).every(win),'every country with a majority for the winning side comes first');
  assert.deepEqual(rows.map((row,index)=>row.turn?index:-1).filter(index=>index>=0),lead&&lead<rows.length?[lead-1]:[],'one rule, after the last of them, only when both kinds are present');
 });
-test('corrections show recorded to intended, rule note, and inline later marker in Members',async t=>{
- const f=voteFixture();f.raw.referenceText={en:'Article 1'};delete f.raw.had_voter_intended_abstention;const data=await f.read();
- const h=await mount(t,serve(data),{members:[{id:197591,firstName:'Known',lastName:'Member',countryCode:'FR'}]});
- const corrections=[...h.container.querySelectorAll('details')].find(details=>/Corrections/.test(details.querySelector('summary').textContent));
- corrections.open=true;await act(async()=>{corrections.dispatchEvent(new globalThis.window.Event('toggle'));await new Promise(resolve=>setTimeout(resolve,10));});
- assert.match(corrections.querySelector('.corr-note').textContent,/Declared afterwards; result unchanged\./);
- const row=corrections.querySelector('.corr-table tbody tr');
- assert.match(row.textContent,/Known Member/);
- assert.match(row.textContent,/For.*→.*Against/);
- const members=[...h.container.querySelectorAll('details')].find(details=>details.id==='members');
- members.open=true;await act(async()=>{members.dispatchEvent(new globalThis.window.Event('toggle'));await new Promise(resolve=>setTimeout(resolve,10));});
- assert.match(members.textContent,/Known Member \(later: Against\)/);
+test('corrections show recorded to intended, rule note, inline later marker, and keep conflicting ballots unavailable',async t=>{
+ await t.test('complete roll call',async sub=>{
+  const f=voteFixture();f.raw.referenceText={en:'Article 1'};delete f.raw.had_voter_intended_abstention;const data=await f.read();
+  const h=await mount(sub,serve(data),{members:[{id:197591,firstName:'Known',lastName:'Member',countryCode:'FR'}]});
+  const corrections=[...h.container.querySelectorAll('details')].find(details=>/Corrections/.test(details.querySelector('summary').textContent));
+  corrections.open=true;await act(async()=>{corrections.dispatchEvent(new globalThis.window.Event('toggle'));await new Promise(resolve=>setTimeout(resolve,10));});
+  assert.match(corrections.querySelector('.corr-note').textContent,/Declared afterwards; result unchanged\./);
+  const row=corrections.querySelector('.corr-table tbody tr');
+  assert.match(row.textContent,/Known Member/);
+  assert.match(row.textContent,/For.*→.*Against/);
+  const members=[...h.container.querySelectorAll('details')].find(details=>details.id==='members');
+  members.open=true;await act(async()=>{members.dispatchEvent(new globalThis.window.Event('toggle'));await new Promise(resolve=>setTimeout(resolve,10));});
+  assert.match(members.textContent,/Known Member \(later: Against\)/);
+ });
+ await t.test('conflicting decision does not claim no vote recorded',async sub=>{
+  const f=voteFixture();f.raw.referenceText={en:'Article 1'};delete f.raw.had_voter_intended_abstention;
+  const data={...await f.read(),integrity:'conflicting',voters:[]};
+  const h=await mount(sub,serve(data),{members:[{id:197591,firstName:'Known',lastName:'Member',countryCode:'FR'}]});
+  const corrections=[...h.container.querySelectorAll('details')].find(details=>/Corrections/.test(details.querySelector('summary').textContent));
+  corrections.open=true;await act(async()=>{corrections.dispatchEvent(new globalThis.window.Event('toggle'));await new Promise(resolve=>setTimeout(resolve,10));});
+  const row=corrections.querySelector('.corr-table tbody tr');
+  assert.doesNotMatch(row.textContent,/No vote recorded/);
+  assert.equal(row.querySelector('.corr-pos span[aria-label="Position unavailable"]').textContent,'–');
+ });
 });
-test('margin bar shows adoption threshold and higher-majority rejections avoid a 50% bar',async t=>{
- await t.test('simple majority',async sub=>{
+test('margin bar shows factual for/against balance for rejected and adopted votes and flags higher-majority rejections',async t=>{
+ await t.test('rejected simple majority',async sub=>{
   const f=voteFixture();f.raw.decision_outcome='def/ep-entities/REJECTED';f.raw.number_of_votes_favor=194;f.raw.number_of_votes_against=264;f.raw.number_of_votes_abstention=111;
   const h=await mount(sub,serve(await f.read()));
-  assert.match(h.container.querySelector('.margin-bar').textContent,/230 to adopt.*458 for or against/);
+  assert.match(h.container.querySelector('.margin-bar').textContent,/Half of for or against.*458 for or against/);
   assert(h.container.querySelector('.margin-track'));
  });
- await t.test('higher majority',async sub=>{
+ await t.test('adopted high-support vote does not claim a simple-majority adoption threshold',async sub=>{
+  const f=voteFixture();f.raw.decision_outcome='def/ep-entities/ADOPTED';f.raw.number_of_votes_favor=450;f.raw.number_of_votes_against=100;f.raw.number_of_votes_abstention=50;
+  const h=await mount(sub,serve(await f.read()));
+  assert.match(h.container.querySelector('.margin-bar').textContent,/Half of for or against.*550 for or against/);
+  assert.doesNotMatch(h.container.querySelector('.margin-bar').textContent,/to adopt/);
+ });
+ await t.test('higher majority rejected',async sub=>{
   const f2=voteFixture();f2.raw.decision_outcome='def/ep-entities/REJECTED';f2.raw.number_of_votes_favor=310;f2.raw.number_of_votes_against=250;f2.raw.number_of_votes_abstention=40;
   const h2=await mount(sub,serve(await f2.read()));
   assert.equal(h2.container.querySelector('.margin-track'),null);
