@@ -36,6 +36,7 @@ export function VoteCountries({rows,language,country,outcome,onChoose}:Props) {
     return total>0?'for':total<0?'against':null;
   },[outcome,rows]),winning=winner??'for';
   const tallies=useMemo(()=>orderCountries(counted,decodeCountryOrder(raw),{winning,nameOf:code=>countryName(code,language),locale:language}),[counted,raw,winning,language]);
+  const missingCountry=useMemo(()=>rows.filter(row=>!row.country).length,[rows]);
   if(!tallies.length)return null;
   const turn=order.key==='share'&&winner?sideTurn(tallies,winning):-1;
   const sorted=(key:CountryOrderKey)=>order.key!==key?'none':order.reversed?(natural(key)==='ascending'?'descending':'ascending'):natural(key);
@@ -61,5 +62,6 @@ export function VoteCountries({rows,language,country,outcome,onChoose}:Props) {
       <SplitBar counts={tally.counts}/>
       <TallyNumbers totals={tally.counts} bold={groupLead(tally.counts)} cells/>
     </div>)}
+    {missingCountry>0&&<p className="note"><UiMessage id="votepage.countries_missing" values={{count:missingCountry}}/></p>}
   </div>;
 }

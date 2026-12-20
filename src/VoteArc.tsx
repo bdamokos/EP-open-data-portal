@@ -8,7 +8,7 @@ import {votePositionKeys,type VotePosition} from './votePositions';
 import {groupArcLayout,nearestDot,wedgeLabels,type ArcDot} from './voteSeatsModel.mjs';
 
 export type ArcVoter={id:string;name:string|null;group:string;position:VotePosition;country:string|null};
-type Props={voters:ArcVoter[];order:string[];word:string|null;small:string|null;smallLanguage?:string;noRecord:number|null;picked:string|null;marked?:string|null;onPick:(id:string|null)=>void;dimmedGroup:string|null;language:string;onMember?:(id:number)=>void;positionWord:(position:VotePosition)=>string};
+type Props={voters:ArcVoter[];order:string[];word:string|null;small:string|null;smallLanguage?:string;noRecord:number|null;picked:string|null;marked?:string|null;onPick:(id:string|null)=>void;dimmedGroup:string|null;highlightIds?:Set<string>|null;differsCount?:number;highlightDiffers?:boolean;onToggleDiffers?:()=>void;language:string;onMember?:(id:number)=>void;positionWord:(position:VotePosition)=>string};
 const WIDTH=760,PAD=58,TOP=30;
 const radius=WIDTH/2-PAD;
 
@@ -21,7 +21,7 @@ function Mark({dot,r,tabbable,selected,dim,label}:{dot:ArcDot;r:number;tabbable:
 const MemoMark=memo(Mark);
 
 // The fan of wedges: one per group in seating order, every ballot a mark, the answer in its own centre.
-export function VoteArc({voters,order,word,small,smallLanguage,noRecord,picked,marked=null,onPick,dimmedGroup,language,onMember,positionWord}:Props) {
+export function VoteArc({voters,order,word,small,smallLanguage,noRecord,picked,marked=null,onPick,dimmedGroup,highlightIds=null,differsCount=0,highlightDiffers=false,onToggleDiffers,language,onMember,positionWord}:Props) {
   const ui=useUiI18n(),svg=useRef<SVGSVGElement>(null);
   const [hovered,setHovered]=useState<number|null>(null),[focused,setFocused]=useState(0);
   const words=useMemo(()=>Object.fromEntries(votePositionKeys.map(position=>[position,positionWord(position)])) as Record<VotePosition,string>,[ui]);
@@ -50,20 +50,36 @@ export function VoteArc({voters,order,word,small,smallLanguage,noRecord,picked,m
     setFocused(index);
     if(dot.id===picked)onMember?.(Number(dot.id));else onPick(dot.id);
   };
+  const groupStarts=useMemo(()=>{
+    const starts:number[]=[];
+    dots.forEach((dot,index)=>{if(index===0||dot.group!==dots[index-1].group)starts.push(index);});
+    return starts;
+  },[dots]);
   const key=(event:KeyboardEvent<SVGSVGElement>)=>{
     const index=indexOf(event.target);
     if(index===null)return;
     if(event.key==='Enter'||event.key===' '){event.preventDefault();onMember?.(Number(dots[index].id));return;}
-    const step={ArrowRight:1,ArrowDown:1,ArrowLeft:-1,ArrowUp:-1}[event.key];
-    if(step===undefined&&event.key!=='Home'&&event.key!=='End')return;
+    let next:number|null=null;
+    if(event.key==='PageDown') {
+      const current=groupStarts.filter(start=>start<=index).length-1;
+      next=groupStarts[Math.min(groupStarts.length-1,Math.max(0,current)+1)]??index;
+    }else if(event.key==='PageUp') {
+      const current=groupStarts.filter(start=>start<=index).length-1;
+      next=groupStarts[Math.max(0,current-1)]??0;
+    }else if(event.key==='Home')next=0;
+    else if(event.key==='End')next=dots.length-1;
+    else {
+      const step={ArrowRight:1,ArrowDown:1,ArrowLeft:-1,ArrowUp:-1}[event.key];
+      if(step!==undefined)next=Math.min(dots.length-1,Math.max(0,index+step));
+    }
+    if(next===null)return;
     event.preventDefault();
-    const next=event.key==='Home'?0:event.key==='End'?dots.length-1:Math.min(dots.length-1,Math.max(0,index+step!));
     setFocused(next);
     svg.current?.querySelector<SVGElement>(`[data-i="${next}"]`)?.focus();
     onPick(dots[next].id);
   };
   const over=(event:ReactPointerEvent<SVGSVGElement>)=>{if(event.pointerType==='mouse'){const index=indexOf(event.target);if(index!==null)setHovered(index);}};
-  const marks=useMemo(()=>dots.map(dot=><MemoMark key={dot.index} dot={dot} r={layout.dotRadius} tabbable={dot.index===focused} selected={dot.index===pickedIndex||dot.id===marked} dim={Boolean(dimmedGroup)&&dot.group!==dimmedGroup} label={describe(dot.id)+': '+words[dot.position]}/>),[dots,layout.dotRadius,focused,pickedIndex,marked,dimmedGroup,describe,words]);
+  const marks=useMemo(()=>dots.map(dot=><MemoMark key={dot.index} dot={dot} r={layout.dotRadius} tabbable={dot.index===focused} selected={dot.index===pickedIndex||dot.id===marked} dim={(Boolean(dimmedGroup)&&dot.group!==dimmedGroup)||(highlightIds!==null&&!highlightIds.has(dot.id))} label={describe(dot.id)+': '+words[dot.position]}/>),[dots,layout.dotRadius,focused,pickedIndex,marked,dimmedGroup,highlightIds,describe,words]);
   return <figure className="seats">
     <div className="stage" style={{aspectRatio:`${WIDTH}/${Math.round(height)}`}}>
       <svg ref={svg} viewBox={`${-WIDTH/2} ${-(TOP+radius)} ${WIDTH} ${height}`} role="group" aria-label={ui.t('votegroups.seats.chart')} onClick={click} onKeyDown={key} onPointerOver={over} onPointerLeave={()=>setHovered(null)}>{marks}</svg>
@@ -72,6 +88,9 @@ export function VoteArc({voters,order,word,small,smallLanguage,noRecord,picked,m
         {answer?<><strong>{words[answer.position]}</strong><small lang="">{describe(answer.id)}</small></>:<><strong>{word}</strong>{small&&<small lang={smallLanguage}>{small}</small>}</>}
       </div>
     </div>
-    {noRecord!==null&&<p className="seatkey">{ui.t('votepage.no_vote_recorded',{count:noRecord})}</p>}
+    {(noRecord!==null||(onToggleDiffers&&differsCount>0))&&<div className="seatbar">
+      {noRecord!==null&&<p className="seatkey">{ui.t('votepage.no_vote_recorded',{count:noRecord})}</p>}
+      {onToggleDiffers&&differsCount>0&&<button type="button" className="word seat-differs" aria-pressed={highlightDiffers} onClick={onToggleDiffers}>{ui.t('votepage.differs_toggle',{count:differsCount})}</button>}
+    </div>}
   </figure>;
 }

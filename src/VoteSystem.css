@@ -72,6 +72,9 @@
 
 /* The chart: a fan of wedges with the outcome in its centre. */
 .vs .way { display:flex; flex-wrap:wrap; gap:0 var(--s4); padding-top:var(--s2); font-size:var(--t-meta); line-height:1.5; }
+.vs .country-line { padding-top:var(--s1); font-size:var(--t-meta); line-height:1.5; color:var(--ink-muted); }
+.vs .country-line b { color:var(--ink); font-weight:600; }
+:is(.explorer-insights,.explorer-profile-body) .vs .country-line button.word { min-height:0; }
 .vs .seats { margin:var(--s3) auto 0; max-width:680px; }
 .vs .stage { position:relative; width:100%; }
 .vs .stage-empty { aspect-ratio:760/364; }
@@ -88,7 +91,11 @@
 .vs .hollow { position:absolute; left:50%; bottom:0; transform:translateX(-50%); text-align:center; pointer-events:none; }
 .vs .hollow strong { display:block; font:700 var(--t-h2)/1.05 var(--font-serif); }
 .vs .hollow small { display:block; padding-top:var(--s1); font-size:var(--t-meta); line-height:1.25; text-wrap:balance; }
+.vs .seatbar { display:flex; flex-wrap:wrap; justify-content:center; align-items:baseline; gap:0 var(--s4); padding-top:var(--s2); }
 .vs .seatkey { padding-top:var(--s3); text-align:center; font-size:var(--t-small); color:var(--ink-muted); }
+.vs .seatbar .seatkey { padding-top:0; }
+:is(.explorer-insights,.explorer-profile-body) .vs .seatbar button.seat-differs { font-size:var(--t-small); color:var(--ink-muted); }
+:is(.explorer-insights,.explorer-profile-body) .vs .seatbar button.seat-differs[aria-pressed=true] { color:var(--ink); }
 
 /* The group table: real table semantics on the same three columns. */
 .vs .ledger table { width:100%; table-layout:fixed; border-collapse:collapse; }
@@ -97,11 +104,23 @@
 .vs .ledger th.n,.vs .ledger td.n { text-align:right; }
 .vs .ledger th.fig { display:table-cell; }
 .vs .ledger td.n.maj { font-weight:600; }
-.vs .ledger .total th { padding:0 0 var(--s2); border-bottom:2px solid var(--ink); vertical-align:bottom; }
+.vs .ledger .total th { padding:0 0 var(--s2); vertical-align:bottom; }
+.vs .ledger thead tr:last-child :is(th,td) { border-bottom:2px solid var(--ink); }
 .vs .ledger .total th.meta { font-size:var(--t-meta); line-height:1.55; }
+:is(.explorer-insights,.explorer-profile-body) .vs .ledger button.fig-btn { display:block; width:100%; min-height:0; padding:0; margin:0; border:0; border-radius:0; background:none; color:inherit; font:inherit; text-align:right; cursor:pointer; }
+:is(.explorer-insights,.explorer-profile-body) .vs .ledger button.fig-btn:hover b { text-decoration:underline; text-decoration-thickness:2px; text-underline-offset:3px; }
+.vs .ledger .bar-row td { padding:var(--s1) 0 var(--s3); }
+.vs .margin-standalone { padding-top:var(--s2); max-width:var(--table); }
+.vs .margin-track { position:relative; height:8px; background:var(--line); }
+.vs .margin-fill { display:block; height:100%; background:var(--vote-for); }
+.vs .margin-mid { position:absolute; left:50%; top:-4px; bottom:-4px; width:2px; margin-left:-1px; background:var(--ink); }
+.vs .margin-scale { display:flex; justify-content:space-between; flex-wrap:wrap; gap:var(--s1) var(--s3); padding-top:var(--s2); font-size:var(--t-small); line-height:1.3; color:var(--ink-muted); font-variant-numeric:tabular-nums; }
+.vs .margin-higher { font-size:var(--t-small); line-height:1.35; color:var(--ink-muted); }
 .vs .ledger .grp th,.vs .ledger .grp td { padding:var(--s2) 0; border-bottom:1px solid var(--line); }
 .vs .ledger .grp { cursor:default; }
 .vs .ledger .grp:hover { background:var(--surface-2); }
+:is(.explorer-insights,.explorer-profile-body) .vs .ledger button.grp-btn { min-height:0; padding:0; border:0; border-radius:0; background:none; color:inherit; text-align:left; cursor:pointer; }
+:is(.explorer-insights,.explorer-profile-body) .vs .ledger button.grp-btn:hover { text-decoration:underline; text-decoration-thickness:1px; text-underline-offset:3px; }
 .vs .row.total { padding-top:var(--s4); align-items:end; }
 .vs .findbox { padding-top:var(--s3); }
 .vs .find { display:block; }
@@ -144,7 +163,20 @@
 .vs .people p + p { margin-top:var(--s2); }
 .vs .people a { white-space:nowrap; text-decoration-color:var(--line); }
 .vs .people b { font-weight:600; }
+.vs .later { color:var(--ink-muted); font-size:var(--t-small); white-space:nowrap; }
+.vs .diff-meta { font:400 var(--t-meta)/1.35 var(--font-sans); color:var(--ink-muted); }
+.vs .diff-countries { font-size:var(--t-small); color:var(--ink-muted); padding-top:var(--s1); }
+.vs .member-filters { display:flex; flex-wrap:wrap; align-items:baseline; gap:0 var(--s4); padding-bottom:var(--s2); }
 .vs .chip { padding-bottom:var(--s2); }
+.vs .member-filters .chip { padding-bottom:0; }
+.vs .corr-note { font-size:var(--t-meta); color:var(--ink-muted); padding-bottom:var(--s2); }
+.vs .corr-table { width:100%; border-collapse:collapse; font-size:var(--t-meta); }
+.vs .corr-table thead th { text-align:left; font-weight:400; font-size:var(--t-small); color:var(--ink-muted); padding:var(--s1) var(--s3) var(--s2) 0; border-bottom:1px solid var(--ink); }
+.vs .corr-table tbody th,.vs .corr-table tbody td { text-align:left; font-weight:400; padding:var(--s2) var(--s3) var(--s2) 0; border-bottom:1px solid var(--line); vertical-align:baseline; }
+.vs .corr-table tbody tr:last-child :is(th,td) { border-bottom:0; }
+.vs .corr-sub { display:block; font-size:var(--t-small); color:var(--ink-muted); }
+.vs .corr-pos { white-space:nowrap; }
+.vs .corr-arr { width:1.5em; text-align:center; color:var(--ink-muted); padding-right:var(--s2); }
 :is(.explorer-insights,.explorer-profile-body) .vs h3.breaks { padding-top:var(--s4); font-size:var(--t-row); }
 .vs .break-list { font-size:var(--t-meta); line-height:1.5; padding-top:var(--s1); }
 
@@ -242,4 +274,10 @@
   .vs .countries .n.f { grid-column:2; grid-row:1; } .vs .countries .n.a { grid-column:3; grid-row:1; } .vs .countries .n.x { grid-column:4; grid-row:1; }
   .vs .countries .heads .n.f { grid-column:4; } .vs .countries .heads .n.a { grid-column:5; } .vs .countries .heads .n.x { grid-column:6; }
   .vs .countries .sb { grid-column:1 / -1; grid-row:2; margin:0; }
+  .vs .corr-table thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  .vs .corr-table tbody tr { display:grid; grid-template-columns:auto auto minmax(0,1fr); align-items:baseline; gap:var(--s1) var(--s2); padding:var(--s2) 0; border-bottom:1px solid var(--line); }
+  .vs .corr-table tbody tr:last-child { border-bottom:0; }
+  .vs .corr-table tbody th { grid-column:1 / -1; padding:0; border:0; }
+  .vs .corr-table tbody td { padding:0; border:0; }
+  .vs .corr-arr { width:auto; }
 }

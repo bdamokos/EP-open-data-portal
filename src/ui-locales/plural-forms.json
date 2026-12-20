@@ -530,8 +530,8 @@
       "other": "{count} гласувания"
     },
     "votepage.votes_cast": {
-      "one": "{count} подаден глас",
-      "other": "{count} подадени гласа"
+      "one": "{count} гласувал",
+      "other": "{count} гласували"
     },
     "votepage.votes_on_item": {
       "one": "{count} гласуване по тази точка",
@@ -1339,10 +1339,10 @@
       "other": "{count} hlasování"
     },
     "votepage.votes_cast": {
-      "one": "{count} odevzdaný hlas",
-      "few": "{count} odevzdané hlasy",
-      "many": "{count} odevzdaného hlasu",
-      "other": "{count} odevzdaných hlasů"
+      "one": "{count} hlasující",
+      "few": "{count} hlasující",
+      "many": "{count} hlasujícího",
+      "other": "{count} hlasujících"
     },
     "votepage.votes_on_item": {
       "one": "{count} hlasování o tomto bodu",
@@ -1991,8 +1991,8 @@
       "other": "{count} afstemninger"
     },
     "votepage.votes_cast": {
-      "one": "{count} afgivet stemme",
-      "other": "{count} afgivne stemmer"
+      "one": "{count} stemmeseddel",
+      "other": "{count} stemmesedler"
     },
     "votepage.votes_on_item": {
       "one": "{count} afstemning om dette punkt",
@@ -2613,8 +2613,8 @@
       "other": "{count} Abstimmungen"
     },
     "votepage.votes_cast": {
-      "one": "{count} abgegebene Stimme",
-      "other": "{count} abgegebene Stimmen"
+      "one": "{count} Stimmabgabe",
+      "other": "{count} Stimmabgaben"
     },
     "votepage.votes_on_item": {
       "one": "{count} Abstimmung zu diesem Punkt",
@@ -3203,8 +3203,8 @@
       "other": "{count} ψηφοφορίες"
     },
     "votepage.votes_cast": {
-      "one": "{count} ψήφος που δόθηκε",
-      "other": "{count} ψήφοι που δόθηκαν"
+      "one": "{count} ψηφίσας",
+      "other": "{count} ψηφίσαντες"
     },
     "votepage.votes_on_item": {
       "one": "{count} ψηφοφορία για αυτό το θέμα",
@@ -3897,9 +3897,9 @@
       "other": "{count} votaciones"
     },
     "votepage.votes_cast": {
-      "one": "{count} voto emitido",
-      "many": "{count} de votos emitidos",
-      "other": "{count} votos emitidos"
+      "one": "{count} papeleta",
+      "many": "{count} de papeletas",
+      "other": "{count} papeletas"
     },
     "votepage.votes_on_item": {
       "one": "{count} votación sobre este punto",
@@ -4503,8 +4503,8 @@
       "other": "{count} hääletust"
     },
     "votepage.votes_cast": {
-      "one": "{count} antud hääl",
-      "other": "{count} antud häält"
+      "one": "{count} hääletaja",
+      "other": "{count} hääletajat"
     },
     "votepage.votes_on_item": {
       "one": "{count} hääletus selle päevakorrapunkti kohta",
@@ -5125,8 +5125,8 @@
       "other": "{count} äänestystä"
     },
     "votepage.votes_cast": {
-      "one": "{count} annettu ääni",
-      "other": "{count} annettua ääntä"
+      "one": "{count} äänestänyt",
+      "other": "{count} äänestänyttä"
     },
     "votepage.votes_on_item": {
       "one": "{count} äänestys tästä asiakohdasta",
@@ -5819,9 +5819,9 @@
       "many": "{count} de votes"
     },
     "votepage.votes_cast": {
-      "one": "{count} vote exprimé",
-      "other": "{count} votes exprimés",
-      "many": "{count} de votes exprimés"
+      "one": "{count} votant",
+      "many": "{count} de votants",
+      "other": "{count} votants"
     },
     "votepage.votes_on_item": {
       "one": "{count} vote sur ce point",
@@ -6733,11 +6733,11 @@
       "many": "{count} vóta"
     },
     "votepage.votes_cast": {
-      "one": "{count} vóta caite",
-      "other": "{count} de vótaí caite",
-      "two": "{count} vóta caite",
-      "few": "{count} vóta caite",
-      "many": "{count} vóta caite"
+      "one": "{count} ballóid",
+      "two": "{count} bhallóid",
+      "few": "{count} bhallóid",
+      "many": "{count} mballóid",
+      "other": "{count} ballóidí"
     },
     "votepage.votes_on_item": {
       "one": "{count} vóta ar an mír seo",
@@ -7470,9 +7470,9 @@
       "other": "{count} glasovanja"
     },
     "votepage.votes_cast": {
-      "one": "{count} predani glas",
-      "few": "{count} predana glasa",
-      "other": "{count} predanih glasova"
+      "one": "{count} glasač",
+      "few": "{count} glasača",
+      "other": "{count} glasača"
     },
     "votepage.votes_on_item": {
       "one": "{count} glasovanje o ovoj točki",
@@ -8072,8 +8072,8 @@
       "other": "{count} szavazás"
     },
     "votepage.votes_cast": {
-      "one": "{count} leadott szavazat",
-      "other": "{count} leadott szavazat"
+      "one": "{count} szavazó",
+      "other": "{count} szavazó"
     },
     "votepage.votes_on_item": {
       "one": "{count} szavazás erről a pontról",
@@ -8766,9 +8766,9 @@
       "other": "{count} votazioni"
     },
     "votepage.votes_cast": {
-      "one": "{count} voto espresso",
-      "many": "{count} di voti espressi",
-      "other": "{count} voti espressi"
+      "one": "{count} votante",
+      "many": "{count} di votanti",
+      "other": "{count} votanti"
     },
     "votepage.votes_on_item": {
       "one": "{count} voto su questo punto",
@@ -9577,10 +9577,10 @@
       "many": "{count} balsavimo"
     },
     "votepage.votes_cast": {
-      "one": "{count} paduotas balsas",
-      "other": "{count} paduotų balsų",
-      "few": "{count} paduoti balsai",
-      "many": "Paduotų balsų skaičius: {count}"
+      "one": "{count} balsavęs",
+      "few": "{count} balsavę",
+      "many": "Balsavusiųjų skaičius: {count}",
+      "other": "{count} balsavusių"
     },
     "votepage.votes_on_item": {
       "one": "{count} balsas dėl šio punkto",
@@ -10298,9 +10298,9 @@
       "zero": "{count} balsojumu"
     },
     "votepage.votes_cast": {
-      "one": "{count} nodots balsojums",
-      "other": "{count} nodoti balsojumi",
-      "zero": "{count} nodotu balsojumu"
+      "zero": "{count} balsotāju",
+      "one": "{count} balsotājs",
+      "other": "{count} balsotāji"
     },
     "votepage.votes_on_item": {
       "one": "{count} balsojums par šo punktu",
@@ -11212,11 +11212,11 @@
       "many": "{count}-il votazzjoni"
     },
     "votepage.votes_cast": {
-      "one": "{count} vot mitfugħ",
-      "other": "{count} vot mitfugħ",
-      "two": "{count} voti mitfugħa",
-      "few": "{count} voti mitfugħa",
-      "many": "{count}-il vot mitfugħ"
+      "one": "{count} votant",
+      "two": "{count} votanti",
+      "few": "{count} votanti",
+      "many": "{count}-il votant",
+      "other": "{count} votant"
     },
     "votepage.votes_on_item": {
       "one": "{count} votazzjoni dwar dan il-punt",
@@ -11879,8 +11879,8 @@
       "other": "{count} stemmingen"
     },
     "votepage.votes_cast": {
-      "one": "{count} stem uitgebracht",
-      "other": "{count} stemmen uitgebracht"
+      "one": "{count} stemmer",
+      "other": "{count} stemmers"
     },
     "votepage.votes_on_item": {
       "one": "{count} stemming over dit punt",
@@ -12676,10 +12676,10 @@
       "other": "{count} głosowania"
     },
     "votepage.votes_cast": {
-      "one": "{count} oddany głos",
-      "few": "{count} oddane głosy",
-      "many": "{count} oddanych głosów",
-      "other": "{count} oddanego głosu"
+      "one": "{count} głosujący",
+      "few": "{count} głosujących",
+      "many": "{count} głosujących",
+      "other": "{count} głosującego"
     },
     "votepage.votes_on_item": {
       "one": "{count} głosowanie w tej sprawie",
@@ -13400,9 +13400,9 @@
       "other": "{count} votações"
     },
     "votepage.votes_cast": {
-      "one": "{count} voto expresso",
-      "many": "{count} de votos expressos",
-      "other": "{count} votos expressos"
+      "one": "{count} votante",
+      "many": "{count} de votantes",
+      "other": "{count} votantes"
     },
     "votepage.votes_on_item": {
       "one": "{count} votação sobre este ponto",
@@ -14109,9 +14109,9 @@
       "other": "{count} de voturi"
     },
     "votepage.votes_cast": {
-      "one": "{count} vot exprimat",
-      "few": "{count} voturi exprimate",
-      "other": "{count} de voturi exprimate"
+      "one": "{count} votant",
+      "few": "{count} votanți",
+      "other": "{count} de votanți"
     },
     "votepage.votes_on_item": {
       "one": "{count} vot asupra acestui punct",
@@ -14933,10 +14933,10 @@
       "other": "{count} hlasovaní"
     },
     "votepage.votes_cast": {
-      "one": "{count} odovzdaný hlas",
-      "few": "{count} odovzdané hlasy",
-      "many": "{count} odovzdaného hlasu",
-      "other": "{count} odovzdaných hlasov"
+      "one": "{count} hlasujúci",
+      "few": "{count} hlasujúci",
+      "many": "{count} hlasujúceho",
+      "other": "{count} hlasujúcich"
     },
     "votepage.votes_on_item": {
       "one": "{count} hlasovanie o tomto bode",
@@ -15772,10 +15772,10 @@
       "other": "{count} glasovanj"
     },
     "votepage.votes_cast": {
-      "one": "{count} oddan glas",
-      "two": "{count} oddana glasova",
-      "few": "{count} oddani glasovi",
-      "other": "{count} oddanih glasov"
+      "one": "{count} glasujoči",
+      "two": "{count} glasujoča",
+      "few": "{count} glasujoči",
+      "other": "{count} glasujočih"
     },
     "votepage.votes_on_item": {
       "one": "{count} glasovanje o tej točki",
@@ -16424,8 +16424,8 @@
       "other": "{count} omröstningar"
     },
     "votepage.votes_cast": {
-      "one": "{count} avgiven röst",
-      "other": "{count} avgivna röster"
+      "one": "{count} röstande",
+      "other": "{count} röstande"
     },
     "votepage.votes_on_item": {
       "one": "{count} omröstning om denna punkt",
