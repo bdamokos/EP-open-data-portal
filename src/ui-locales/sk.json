@@ -2769,5 +2769,22 @@
   "membervoterecord.departures.range": "{start}–{end} z {total}",
   "membervoterecord.departures.more": "Zobraziť viac",
   "membervoterecord.votesByWeek": "Hlasovania podľa týždňov",
-  "plenarylive.tsx.voting.time": "Hlasovanie · otvoriť dnešný program"
+  "plenarylive.tsx.voting.time": "Hlasovanie · otvoriť dnešný program",
+  "votepage.corrections.note": "Oznámené dodatočne; výsledok sa nemení.",
+  "votepage.corrections.member": "Poslanec",
+  "votepage.corrections.recorded": "Zaznamenané",
+  "votepage.corrections.intended": "Zamýšľané",
+  "votepage.later": "dodatočne: {position}",
+  "votepage.higher_majority": "Vyžaduje sa vyššia väčšina",
+  "votepage.margin_needed": "{count} na prijatie",
+  "votepage.margin_decided": "{count} za alebo proti",
+  "votepage.margin_aria": "{for} za, {needed} na prijatie z {decided} za alebo proti",
+  "votepage.differs_toggle": "Odlišne od skupiny ({count})",
+  "votepage.differs_group_meta": "{count} — väčšina skupiny: {position} ({majority})",
+  "votepage.country_summary": "{for} za, {against} proti, {abstaining} zdržalo sa",
+  "votepage.show_meps": "Zobraziť: {members}",
+  "votepage.vote_of": "Hlasovanie {index} z {total}",
+  "votepage.vote_of_short": "{index} / {total}",
+  "votepage.filter_all": "Všetci",
+  "votepage.countries_missing": "Bez uvedenej krajiny: {count}"
 }

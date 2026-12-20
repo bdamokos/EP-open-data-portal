@@ -2769,5 +2769,22 @@
   "membervoterecord.departures.range": "{start}–{end} av {total}",
   "membervoterecord.departures.more": "Visa fler",
   "membervoterecord.votesByWeek": "Omröstningar per vecka",
-  "plenarylive.tsx.voting.time": "Omröstningstid · öppna dagens dagordning"
+  "plenarylive.tsx.voting.time": "Omröstningstid · öppna dagens dagordning",
+  "votepage.corrections.note": "Anmäld i efterhand; resultatet är oförändrat.",
+  "votepage.corrections.member": "Ledamot",
+  "votepage.corrections.recorded": "Registrerad",
+  "votepage.corrections.intended": "Avsedd",
+  "votepage.later": "senare: {position}",
+  "votepage.higher_majority": "Större majoritet krävs",
+  "votepage.margin_needed": "{count} för antagande",
+  "votepage.margin_decided": "{count} för eller emot",
+  "votepage.margin_aria": "{for} för, {needed} för antagande av {decided} för eller emot",
+  "votepage.differs_toggle": "Avviker från gruppen ({count})",
+  "votepage.differs_group_meta": "{count} — gruppmajoritet: {position} ({majority})",
+  "votepage.country_summary": "{for} för, {against} emot, {abstaining} avstod",
+  "votepage.show_meps": "Visa {members}",
+  "votepage.vote_of": "Omröstning {index} av {total}",
+  "votepage.vote_of_short": "{index} / {total}",
+  "votepage.filter_all": "Alla",
+  "votepage.countries_missing": "Inget land registrerat: {count}"
 }

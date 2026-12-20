@@ -2769,5 +2769,22 @@
   "membervoterecord.departures.range": "{start}–{end} / {total}",
   "membervoterecord.departures.more": "Näita rohkem",
   "membervoterecord.votesByWeek": "Hääletused nädalate kaupa",
-  "plenarylive.tsx.voting.time": "Hääletuste aeg · ava tänane päevakord"
+  "plenarylive.tsx.voting.time": "Hääletuste aeg · ava tänane päevakord",
+  "votepage.corrections.note": "Deklareeritud tagantjärele; tulemus ei muutu.",
+  "votepage.corrections.member": "Liige",
+  "votepage.corrections.recorded": "Registreeritud",
+  "votepage.corrections.intended": "Kavandatud",
+  "votepage.later": "hiljem: {position}",
+  "votepage.higher_majority": "Vajalik suurem häälteenamus",
+  "votepage.margin_needed": "{count} vastuvõtmiseks",
+  "votepage.margin_decided": "{count} poolt või vastu",
+  "votepage.margin_aria": "{for} poolt, {needed} vastuvõtmiseks {decided} poolt- või vastuhäälest",
+  "votepage.differs_toggle": "Erineb fraktsioonist ({count})",
+  "votepage.differs_group_meta": "{count} — fraktsiooni enamus: {position} ({majority})",
+  "votepage.country_summary": "{for} poolt, {against} vastu, {abstaining} erapooletu",
+  "votepage.show_meps": "Kuva: {members}",
+  "votepage.vote_of": "Hääletus {index} / {total}",
+  "votepage.vote_of_short": "{index} / {total}",
+  "votepage.filter_all": "Kõik",
+  "votepage.countries_missing": "Riik puudub: {count}"
 }

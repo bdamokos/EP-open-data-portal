@@ -2769,5 +2769,22 @@
   "membervoterecord.departures.range": "{start}–{end} от {total}",
   "membervoterecord.departures.more": "Покажи още",
   "membervoterecord.votesByWeek": "Гласувания по седмици",
-  "plenarylive.tsx.voting.time": "Време за гласуване · отваряне на днешния дневен ред"
+  "plenarylive.tsx.voting.time": "Време за гласуване · отваряне на днешния дневен ред",
+  "votepage.corrections.note": "Заявено впоследствие; резултатът е непроменен.",
+  "votepage.corrections.member": "Член на ЕП",
+  "votepage.corrections.recorded": "Отчетено",
+  "votepage.corrections.intended": "Намерение",
+  "votepage.later": "по-късно: {position}",
+  "votepage.higher_majority": "Изисква се по-голямо мнозинство",
+  "votepage.margin_needed": "{count} за приемане",
+  "votepage.margin_decided": "{count} „за“ или „против“",
+  "votepage.margin_aria": "{for} „за“, {needed} за приемане от {decided} „за“ или „против“",
+  "votepage.differs_toggle": "Различно от групата ({count})",
+  "votepage.differs_group_meta": "{count} — мнозинство на групата: {position} ({majority})",
+  "votepage.country_summary": "{for} за, {against} против, {abstaining} въздържали се",
+  "votepage.show_meps": "Показване: {members}",
+  "votepage.vote_of": "Гласуване {index} от {total}",
+  "votepage.vote_of_short": "{index} / {total}",
+  "votepage.filter_all": "Всички",
+  "votepage.countries_missing": "Без записана държава: {count}"
 }

@@ -2769,5 +2769,22 @@
   "membervoterecord.departures.range": "{start}–{end} minn {total}",
   "membervoterecord.departures.more": "Uri aktar",
   "membervoterecord.votesByWeek": "Votazzjonijiet skont il-ġimgħa",
-  "plenarylive.tsx.voting.time": "Ħin tal-votazzjonijiet · iftaħ l-aġenda tal-lum"
+  "plenarylive.tsx.voting.time": "Ħin tal-votazzjonijiet · iftaħ l-aġenda tal-lum",
+  "votepage.corrections.note": "Iddikjarata wara; ir-riżultat ma nbidilx.",
+  "votepage.corrections.member": "Membru",
+  "votepage.corrections.recorded": "Irreġistrat",
+  "votepage.corrections.intended": "Intenzjoni",
+  "votepage.later": "wara: {position}",
+  "votepage.higher_majority": "Meħtieġa maġġoranza ogħla",
+  "votepage.margin_needed": "{count} għall-adozzjoni",
+  "votepage.margin_decided": "{count} favur jew kontra",
+  "votepage.margin_aria": "{for} favur, {needed} għall-adozzjoni minn {decided} favur jew kontra",
+  "votepage.differs_toggle": "Differenti mill-grupp ({count})",
+  "votepage.differs_group_meta": "{count} — maġġoranza tal-grupp: {position} ({majority})",
+  "votepage.country_summary": "{for} favur, {against} kontra, {abstaining} astjenew",
+  "votepage.show_meps": "Uri {members}",
+  "votepage.vote_of": "Vot {index} minn {total}",
+  "votepage.vote_of_short": "{index} / {total}",
+  "votepage.filter_all": "Kulħadd",
+  "votepage.countries_missing": "Mingħajr pajjiż irreġistrat: {count}"
 }

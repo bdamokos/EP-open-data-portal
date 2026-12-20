@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {agendaItemHref,agendaVoteRedirect,decisionVoterRows,differingByGroup,findMember,findableMembers,fullDate,itemVoteSections,longDate,countryStory,memberBackHref,memberVoteLine,membersByGroup,shortDate,dayDate,voteAmendmentWording,voteCentre,voteHref,voteOutcomeWord,voteProvision,voteRowLabel,voteSentence,voteSteps,wayLine,placeOperation,placeRedline,REDLINE_MIN_SIMILARITY} from './votePagePresentation.mjs';
+import {agendaItemHref,agendaVoteRedirect,correctionsByPerson,countrySummary,decisionVoterRows,differingByGroup,findMember,findableMembers,fullDate,itemVoteSections,longDate,countryStory,memberBackHref,memberVoteLine,membersByGroup,shortDate,dayDate,voteAmendmentWording,voteCentre,voteCorrections,voteHref,voteMarginBar,voteOutcomeWord,voteProvision,voteRowLabel,voteSentence,voteSequencePosition,voteSteps,wayLine,placeOperation,placeRedline,REDLINE_MIN_SIMILARITY} from './votePagePresentation.mjs';
 import {splitVoteRequests} from './memberVotesPresentation.mjs';
 import {readExplorerParam,explorerParams} from './explorerQuery.mjs';
 import {defaultUi} from './uiDefault.mjs';
@@ -349,5 +349,52 @@ test('word marks need most words to stay; a rewrite gets none',()=>{
   // Either side of the line: four words of eight kept, then three of eight.
   assert(placeRedline('aa bb cc dd','aa bb ee ff','en'),'half the text shared is enough');
   assert.equal(placeRedline('aa bb cc dd','aa ee ff gg','en'),null,'less than half is not');
+});
+test('voteCorrections pairs recorded and intended ballots and omits unchanged positions from inline map',()=>{
+  const data={corrections:{for:['3'],against:['1','2'],abstaining:[]},noRecord:{ids:['3'],groups:['PPE']},people:{'3':{name:'Absent Zoe',country:'SE'}}};
+  const voterRows=[{id:'1',name:'Ada One',country:'FR',group:'ECR',position:'for'},{id:'2',name:'Ben Two',country:'DE',group:'S&D',position:'against'}];
+  const list=voteCorrections(data,voterRows);
+  assert.deepEqual(list.map(row=>[row.id,row.recorded,row.intended,row.group]),[['1','for','against','ECR'],['2','against','against','S&D'],['3',null,'for','PPE']]);
+  const map=correctionsByPerson(list);
+  assert.deepEqual(map.get('1'),['against']);
+  assert.equal(map.has('2'),false,'unchanged intention is omitted from inline marker');
+  assert.deepEqual(map.get('3'),['for']);
+});
+test('voteMarginBar scales to for + against and flags higher-majority rejections',()=>{
+  const rejected=voteMarginBar({outcome:'REJECTED',ballotStatus:'conducted',totals:{for:194,against:264,abstaining:111}});
+  assert.equal(rejected.kind,'majority');
+  assert.equal(rejected.decided,458);
+  assert.equal(rejected.needed,230);
+  assert(Math.abs(rejected.share-194/458)<1e-9);
+  assert.equal(voteMarginBar({outcome:'ADOPTED',ballotStatus:'conducted',totals:{for:229,against:228,abstaining:50}}).needed,229,'odd decided count');
+  const higher=voteMarginBar({outcome:'REJECTED',ballotStatus:'conducted',totals:{for:310,against:250,abstaining:40}});
+  assert.equal(higher.kind,'higher-majority');
+  assert.equal(voteMarginBar({outcome:'REJECTED',ballotStatus:'conducted',totals:{for:0,against:0,abstaining:10}}),null);
+  assert.equal(voteMarginBar({outcome:'ADOPTED',ballotStatus:'not-conducted',totals:{for:10,against:1,abstaining:0}}),null);
+});
+test('differingByGroup reports group majority and sorted country breakdown',()=>{
+  const sample=[
+    {id:'1',name:'A',country:'DE',group:'Renew',position:'for'},
+    {id:'2',name:'B',country:'DE',group:'Renew',position:'for'},
+    {id:'3',name:'C',country:'SK',group:'Renew',position:'against'},
+    {id:'4',name:'D',country:'FR',group:'Renew',position:'abstaining'},
+    {id:'5',name:'E',country:'FR',group:'Renew',position:'abstaining'},
+    {id:'6',name:'F',country:'FR',group:'Renew',position:'abstaining'},
+    {id:'7',name:'G',country:'FR',group:'Renew',position:'abstaining'},
+  ];
+  const [entry]=differingByGroup(sample,new Set(['1','2','3']),['Renew']);
+  assert.equal(entry.majority,'abstaining');
+  assert.equal(entry.majorityCount,4);
+  assert.deepEqual(entry.countries,[{code:'DE',count:2},{code:'SK',count:1}]);
+});
+test('voteSequencePosition and countrySummary handle order and Greece code normalisation',()=>{
+  const v=(id,fields)=>({id,totals:noTally,ballotStatus:'conducted',outcome:'ADOPTED',...fields});
+  const votes=[v('a',{totals:{for:1,against:2,abstaining:0}}),v('m',{method:'VOTE_HAND'}),v('h',{method:'VOTE_HAND'})];
+  assert.deepEqual(voteSequencePosition(votes,'m','a'),{index:1,total:3});
+  assert.deepEqual(voteSequencePosition(votes,'m','m'),{index:2,total:3});
+  assert.equal(voteSequencePosition(votes,'m','missing'),null);
+  const rows=[{id:'1',name:'A',country:'GR',group:'PPE',position:'for'},{id:'2',name:'B',country:'EL',group:'S&D',position:'against'}];
+  assert.deepEqual(countrySummary(rows,'EL'),{for:1,against:1,abstaining:0,total:2});
+  assert.equal(countrySummary(rows,'MT'),null);
 });
 

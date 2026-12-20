@@ -2769,5 +2769,22 @@
   "membervoterecord.departures.range": "{start}–{end} no {total}",
   "membervoterecord.departures.more": "Rādīt vairāk",
   "membervoterecord.votesByWeek": "Balsojumi pa nedēļām",
-  "plenarylive.tsx.voting.time": "Balsošanas laiks · atvērt šodienas darba kārtību"
+  "plenarylive.tsx.voting.time": "Balsošanas laiks · atvērt šodienas darba kārtību",
+  "votepage.corrections.note": "Deklarēts vēlāk; rezultāts nemainās.",
+  "votepage.corrections.member": "Deputāts",
+  "votepage.corrections.recorded": "Reģistrēts",
+  "votepage.corrections.intended": "Nodoms",
+  "votepage.later": "vēlāk: {position}",
+  "votepage.higher_majority": "Nepieciešams lielāks vairākums",
+  "votepage.margin_needed": "{count} pieņemšanai",
+  "votepage.margin_decided": "{count} par vai pret",
+  "votepage.margin_aria": "{for} par, {needed} pieņemšanai no {decided} par vai pret",
+  "votepage.differs_toggle": "Atšķiras no grupas ({count})",
+  "votepage.differs_group_meta": "{count} — grupas vairākums: {position} ({majority})",
+  "votepage.country_summary": "{for} par, {against} pret, {abstaining} atturējās",
+  "votepage.show_meps": "Rādīt: {members}",
+  "votepage.vote_of": "Balsojums {index} no {total}",
+  "votepage.vote_of_short": "{index} / {total}",
+  "votepage.filter_all": "Visi",
+  "votepage.countries_missing": "Bez norādītas valsts: {count}"
 }

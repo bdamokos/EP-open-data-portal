@@ -159,12 +159,58 @@ export function membersByGroup(rows,order) {
 /** Members who differ from their group, by group in table order, each position's names by surname.
  * `first` is a member the reader came from: in their own group their position and name lead. */
 export function differingByGroup(rows,differIds,order,first=null) {
+  const majorities=new Map(groupMajorities(rows).map(group=>[group.code,group]));
   return order.flatMap(code=>{
     const people=rows.filter(row=>(row.group||'unavailable')===code&&differIds.has(String(row.id)));
     const lead=first===null?null:people.find(row=>String(row.id)===first)?.position??null;
     const leading=row=>String(row.id)===first;
-    return people.length?[{code,count:people.length,positions:[...positions].sort((a,b)=>(b===lead)-(a===lead)).map(position=>({position,people:people.filter(row=>row.position===position).sort((a,b)=>leading(b)-leading(a)||byName(a,b))})).filter(entry=>entry.people.length)}]:[];
+    const group=majorities.get(code);
+    const byCountry=new Map();
+    for(const person of people)if(person.country){const cc=filterCountry(person.country);byCountry.set(cc,(byCountry.get(cc)||0)+1);}
+    const countries=[...byCountry.entries()].map(([country,count])=>({code:country,count})).sort((a,b)=>b.count-a.count||a.code.localeCompare(b.code));
+    return people.length?[{code,count:people.length,majority:group?.majority??null,majorityCount:group?.majority?group.counts[group.majority]:0,countries,positions:[...positions].sort((a,b)=>(b===lead)-(a===lead)).map(position=>({position,people:people.filter(row=>row.position===position).sort((a,b)=>leading(b)-leading(a)||byName(a,b))})).filter(entry=>entry.people.length)}]:[];
   });
+}
+/** Declared corrections paired with each member's recorded ballot, group and country. */
+export function voteCorrections(data,rows,directory=new Map(),nameOf=()=>null) {
+  if(!data?.corrections)return [];
+  const byId=new Map(rows.map(row=>[row.id,row]));
+  const absentGroup=new Map((data.noRecord?.ids||[]).map((id,index)=>[id,data.noRecord.groups?.[index]??null]));
+  const list=[];
+  for(const intended of positions)for(const id of data.corrections[intended]||[]) {
+    const actual=byId.get(id),person=actual?{name:actual.name,country:actual.country}:decisionPerson(data,id,directory,nameOf);
+    list.push({id,name:person.name,country:person.country,group:actual?.group??absentGroup.get(id)??null,recorded:actual?.position??null,intended});
+  }
+  return list.sort((a,b)=>byName(a,b)||positions.indexOf(a.intended)-positions.indexOf(b.intended));
+}
+/** Map of member ID to declared intended positions that differ from their recorded ballot. */
+export function correctionsByPerson(corrections) {
+  const map=new Map();
+  for(const row of corrections) {
+    if(row.recorded===row.intended)continue;
+    const list=map.get(row.id)||[];
+    if(!list.includes(row.intended))list.push(row.intended);
+    map.set(row.id,list);
+  }
+  return map;
+}
+/** Adoption-threshold bar model for conducted votes with full official totals.
+ * Abstentions sit outside the simple-majority denominator (for + against). When For exceeds
+ * Against on a rejected vote, a higher majority applied and no 50% bar is drawn. */
+export function voteMarginBar(vote) {
+  const totals=memberVoteTotals(vote);
+  if(!totals||vote.ballotStatus!=='conducted'||!['ADOPTED','REJECTED'].includes(vote.outcome))return null;
+  const decided=totals.for+totals.against;
+  if(vote.outcome==='REJECTED'&&totals.for>totals.against)return {kind:'higher-majority',for:totals.for,against:totals.against,abstaining:totals.abstaining,decided};
+  if(!decided)return null;
+  return {kind:'majority',for:totals.for,against:totals.against,abstaining:totals.abstaining,decided,share:totals.for/decided,needed:Math.floor(decided/2)+1,adopted:vote.outcome==='ADOPTED'};
+}
+/** Tally for one country across the named ballots, or null when no ballot matches. */
+export function countrySummary(rows,countryCode) {
+  if(!countryCode)return null;
+  const counts={for:0,against:0,abstaining:0,total:0};
+  for(const row of rows)if(row.country&&matchesCountry(countryCode,row.country)){counts[row.position]++;counts.total++;}
+  return counts.total?counts:null;
 }
 // A country tells a story when at least this share of its voters took one position.
 export const COUNTRY_STORY_SHARE=0.75;
@@ -254,6 +300,11 @@ export function voteReferenceLabel(vote,language='en') {
 export function voteSteps(votes,mainVoteId,id) {
   const flat=itemVoteSections(votes,mainVoteId).flatMap(section=>section.votes),index=flat.findIndex(vote=>vote.id===id);
   return {previous:index>0?flat[index-1].id:null,next:index>=0&&index<flat.length-1?flat[index+1].id:null};
+}
+/** 1-based position of this vote in the item's ordered votes, or null when absent. */
+export function voteSequencePosition(votes,mainVoteId,id) {
+  const flat=itemVoteSections(votes,mainVoteId).flatMap(section=>section.votes),index=flat.findIndex(vote=>vote.id===id);
+  return index>=0?{index:index+1,total:flat.length}:null;
 }
 /** An old agenda address with a chosen vote now belongs to the vote page. */
 export function agendaVoteRedirect(search) {

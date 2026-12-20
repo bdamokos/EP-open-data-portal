@@ -2769,5 +2769,22 @@
   "membervoterecord.departures.range": "{start}–{end} din {total}",
   "membervoterecord.departures.more": "Afișați mai mult",
   "membervoterecord.votesByWeek": "Voturi pe săptămâni",
-  "plenarylive.tsx.voting.time": "Timpul afectat votării · deschideți ordinea de zi de astăzi"
+  "plenarylive.tsx.voting.time": "Timpul afectat votării · deschideți ordinea de zi de astăzi",
+  "votepage.corrections.note": "Declarată ulterior; rezultatul rămâne neschimbat.",
+  "votepage.corrections.member": "Deputat",
+  "votepage.corrections.recorded": "Înregistrat",
+  "votepage.corrections.intended": "Intenție",
+  "votepage.later": "ulterior: {position}",
+  "votepage.higher_majority": "Majoritate mai mare necesară",
+  "votepage.margin_needed": "{count} pentru adoptare",
+  "votepage.margin_decided": "{count} pentru sau împotrivă",
+  "votepage.margin_aria": "{for} pentru, {needed} pentru adoptare din {decided} pentru sau împotrivă",
+  "votepage.differs_toggle": "Diferă de grup ({count})",
+  "votepage.differs_group_meta": "{count} — majoritatea grupului: {position} ({majority})",
+  "votepage.country_summary": "{for} pentru, {against} împotrivă, {abstaining} abțineri",
+  "votepage.show_meps": "Afișează {members}",
+  "votepage.vote_of": "Votul {index} din {total}",
+  "votepage.vote_of_short": "{index} / {total}",
+  "votepage.filter_all": "Toți",
+  "votepage.countries_missing": "Fără țară înregistrată: {count}"
 }

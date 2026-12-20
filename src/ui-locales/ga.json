@@ -2769,5 +2769,22 @@
   "membervoterecord.departures.range": "{start}–{end} as {total}",
   "membervoterecord.departures.more": "Taispeáin tuilleadh",
   "membervoterecord.votesByWeek": "Vótaí de réir seachtaine",
-  "plenarylive.tsx.voting.time": "Am vótála · oscail clár oibre an lae inniu"
+  "plenarylive.tsx.voting.time": "Am vótála · oscail clár oibre an lae inniu",
+  "votepage.corrections.note": "Dearbhaithe ina dhiaidh sin; toradh gan athrú.",
+  "votepage.corrections.member": "Feisire",
+  "votepage.corrections.recorded": "Taifeadta",
+  "votepage.corrections.intended": "Beartaithe",
+  "votepage.later": "ina dhiaidh sin: {position}",
+  "votepage.higher_majority": "Tromlach níos airde de dhíth",
+  "votepage.margin_needed": "{count} le glacadh",
+  "votepage.margin_decided": "{count} ar son nó i gcoinne",
+  "votepage.margin_aria": "{for} ar son, {needed} le glacadh as {decided} ar son nó i gcoinne",
+  "votepage.differs_toggle": "Éagsúil ón ngrúpa ({count})",
+  "votepage.differs_group_meta": "{count} — tromlach an ghrúpa: {position} ({majority})",
+  "votepage.country_summary": "{for} ar son, {against} i gcoinne, {abstaining} staonadh",
+  "votepage.show_meps": "Taispeáin {members}",
+  "votepage.vote_of": "Vóta {index} as {total}",
+  "votepage.vote_of_short": "{index} / {total}",
+  "votepage.filter_all": "Uile",
+  "votepage.countries_missing": "Gan tír ar taifead: {count}"
 }

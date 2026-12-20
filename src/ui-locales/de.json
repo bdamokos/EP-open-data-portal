@@ -2769,5 +2769,22 @@
   "membervoterecord.departures.range": "{start}–{end} von {total}",
   "membervoterecord.departures.more": "Mehr anzeigen",
   "membervoterecord.votesByWeek": "Abstimmungen nach Woche",
-  "plenarylive.tsx.voting.time": "Abstimmungsstunde · heutige Tagesordnung öffnen"
+  "plenarylive.tsx.voting.time": "Abstimmungsstunde · heutige Tagesordnung öffnen",
+  "votepage.corrections.note": "Nachträglich erklärt; Ergebnis unverändert.",
+  "votepage.corrections.member": "Mitglied",
+  "votepage.corrections.recorded": "Erfasst",
+  "votepage.corrections.intended": "Beabsichtigt",
+  "votepage.later": "nachträglich: {position}",
+  "votepage.higher_majority": "Höhere Mehrheit erforderlich",
+  "votepage.margin_needed": "{count} zur Annahme",
+  "votepage.margin_decided": "{count} dafür oder dagegen",
+  "votepage.margin_aria": "{for} dafür, {needed} zur Annahme von {decided} dafür oder dagegen",
+  "votepage.differs_toggle": "Anders als die eigene Fraktion ({count})",
+  "votepage.differs_group_meta": "{count} — Fraktionsmehrheit: {position} ({majority})",
+  "votepage.country_summary": "{for} dafür, {against} dagegen, {abstaining} enthalten",
+  "votepage.show_meps": "{members} anzeigen",
+  "votepage.vote_of": "Abstimmung {index} von {total}",
+  "votepage.vote_of_short": "{index} / {total}",
+  "votepage.filter_all": "Alle",
+  "votepage.countries_missing": "Ohne verzeichnetes Land: {count}"
 }

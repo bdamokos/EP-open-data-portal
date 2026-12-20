@@ -2769,5 +2769,22 @@
   "membervoterecord.departures.range": "{start}–{end} di {total}",
   "membervoterecord.departures.more": "Mostra altro",
   "membervoterecord.votesByWeek": "Votazioni per settimana",
-  "plenarylive.tsx.voting.time": "Turno di votazioni · apri l’ordine del giorno di oggi"
+  "plenarylive.tsx.voting.time": "Turno di votazioni · apri l’ordine del giorno di oggi",
+  "votepage.corrections.note": "Dichiarata successivamente; risultato invariato.",
+  "votepage.corrections.member": "Deputato",
+  "votepage.corrections.recorded": "Registrato",
+  "votepage.corrections.intended": "Intenzione",
+  "votepage.later": "dopo: {position}",
+  "votepage.higher_majority": "Maggioranza più elevata richiesta",
+  "votepage.margin_needed": "{count} per approvare",
+  "votepage.margin_decided": "{count} a favore o contro",
+  "votepage.margin_aria": "{for} a favore, {needed} per approvare su {decided} a favore o contro",
+  "votepage.differs_toggle": "Diverso dal gruppo ({count})",
+  "votepage.differs_group_meta": "{count} — maggioranza del gruppo: {position} ({majority})",
+  "votepage.country_summary": "{for} a favore, {against} contro, {abstaining} astenuti",
+  "votepage.show_meps": "Mostra {members}",
+  "votepage.vote_of": "Voto {index} di {total}",
+  "votepage.vote_of_short": "{index} / {total}",
+  "votepage.filter_all": "Tutti",
+  "votepage.countries_missing": "Nessun paese registrato: {count}"
 }

@@ -2769,5 +2769,22 @@
   "membervoterecord.departures.range": "{start}–{end} od {total}",
   "membervoterecord.departures.more": "Pokaži več",
   "membervoterecord.votesByWeek": "Glasovanja po tednih",
-  "plenarylive.tsx.voting.time": "Čas glasovanja · odpri današnji dnevni red"
+  "plenarylive.tsx.voting.time": "Čas glasovanja · odpri današnji dnevni red",
+  "votepage.corrections.note": "Izraženo naknadno; rezultat ostaja nespremenjen.",
+  "votepage.corrections.member": "Poslanec",
+  "votepage.corrections.recorded": "Zabeleženo",
+  "votepage.corrections.intended": "Namen",
+  "votepage.later": "naknadno: {position}",
+  "votepage.higher_majority": "Zahtevana višja večina",
+  "votepage.margin_needed": "{count} za sprejetje",
+  "votepage.margin_decided": "{count} za ali proti",
+  "votepage.margin_aria": "{for} za, {needed} za sprejetje od {decided} za ali proti",
+  "votepage.differs_toggle": "Drugače od skupine ({count})",
+  "votepage.differs_group_meta": "{count} — večina skupine: {position} ({majority})",
+  "votepage.country_summary": "{for} za, {against} proti, {abstaining} vzdržanih",
+  "votepage.show_meps": "Prikaži: {members}",
+  "votepage.vote_of": "Glasovanje {index} od {total}",
+  "votepage.vote_of_short": "{index} / {total}",
+  "votepage.filter_all": "Vsi",
+  "votepage.countries_missing": "Brez zabeležene države: {count}"
 }

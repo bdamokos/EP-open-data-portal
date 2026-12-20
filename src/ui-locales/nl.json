@@ -2769,5 +2769,22 @@
   "membervoterecord.departures.range": "{start}–{end} van {total}",
   "membervoterecord.departures.more": "Meer tonen",
   "membervoterecord.votesByWeek": "Stemmingen per week",
-  "plenarylive.tsx.voting.time": "Stemmingen · agenda van vandaag openen"
+  "plenarylive.tsx.voting.time": "Stemmingen · agenda van vandaag openen",
+  "votepage.corrections.note": "Achteraf aangegeven; uitslag ongewijzigd.",
+  "votepage.corrections.member": "Lid",
+  "votepage.corrections.recorded": "Uitgebracht",
+  "votepage.corrections.intended": "Bedoeld",
+  "votepage.later": "achteraf: {position}",
+  "votepage.higher_majority": "Grotere meerderheid vereist",
+  "votepage.margin_needed": "{count} voor aanneming",
+  "votepage.margin_decided": "{count} voor of tegen",
+  "votepage.margin_aria": "{for} voor, {needed} voor aanneming van {decided} voor of tegen",
+  "votepage.differs_toggle": "Wijkt af van fractie ({count})",
+  "votepage.differs_group_meta": "{count} — fractiemeerderheid: {position} ({majority})",
+  "votepage.country_summary": "{for} voor, {against} tegen, {abstaining} onthoudingen",
+  "votepage.show_meps": "Toon {members}",
+  "votepage.vote_of": "Stemming {index} van {total}",
+  "votepage.vote_of_short": "{index} / {total}",
+  "votepage.filter_all": "Alle",
+  "votepage.countries_missing": "Zonder vermeld land: {count}"
 }

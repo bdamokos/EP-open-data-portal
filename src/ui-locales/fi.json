@@ -2769,5 +2769,22 @@
   "membervoterecord.departures.range": "{start}–{end} / {total}",
   "membervoterecord.departures.more": "Näytä lisää",
   "membervoterecord.votesByWeek": "Äänestykset viikoittain",
-  "plenarylive.tsx.voting.time": "Äänestysaika · avaa tämän päivän esityslista"
+  "plenarylive.tsx.voting.time": "Äänestysaika · avaa tämän päivän esityslista",
+  "votepage.corrections.note": "Ilmoitettu jälkikäteen; tulos ennallaan.",
+  "votepage.corrections.member": "Jäsen",
+  "votepage.corrections.recorded": "Kirjattu",
+  "votepage.corrections.intended": "Tarkoitettu",
+  "votepage.later": "jälkikäteen: {position}",
+  "votepage.higher_majority": "Vaaditaan suurempi enemmistö",
+  "votepage.margin_needed": "{count} hyväksymiseen",
+  "votepage.margin_decided": "{count} puolesta tai vastaan",
+  "votepage.margin_aria": "{for} puolesta, {needed} hyväksymiseen {decided} puolesta- ja vastaan-äänestä",
+  "votepage.differs_toggle": "Poikkeaa ryhmästä ({count})",
+  "votepage.differs_group_meta": "{count} — ryhmän enemmistö: {position} ({majority})",
+  "votepage.country_summary": "{for} puolesta, {against} vastaan, {abstaining} tyhjää",
+  "votepage.show_meps": "Näytä {members}",
+  "votepage.vote_of": "Äänestys {index} / {total}",
+  "votepage.vote_of_short": "{index} / {total}",
+  "votepage.filter_all": "Kaikki",
+  "votepage.countries_missing": "Ei kirjattua maata: {count}"
 }

@@ -31,7 +31,7 @@ test('a roll-call vote page shows the sentence, table and way line with real tab
  const table=h.container.querySelector('.ledger table');
  assert.equal(table.querySelectorAll('thead th[scope=col]').length,4);
  assert.deepEqual([...table.querySelectorAll('tbody th[scope=row]')].map(th=>th.textContent),['EPP','S&D','Renew','Non-attached'],'plan order, non-attached last');
- assert.match(table.querySelector('thead').textContent,/4 votes cast/);
+ assert.match(table.querySelector('thead').textContent,/4 ballots/);
  assert.match(h.container.querySelector('.way').textContent,/For: S&D, Renew/);
  assert(!/Non-attached/.test(h.container.querySelector('.way').textContent));
  assert.equal(h.container.querySelector('.fopen .people'),null,'a fold mounts its content on first open');
@@ -201,7 +201,7 @@ test('conflicting records show the sentence and figures, and no voters',async t=
 test('partial records keep official figures and the published-totals line',async t=>{
  const f=voteFixture();f.raw.number_of_votes_favor=9;const data=await f.read();assert.equal(data.integrity,'partial');
  const h=await mount(t,serve(data));
- assert(h.container.querySelector('.ledger'));assert.match(h.container.querySelector('.ledger thead').textContent,/11 votes cast/);assert.match(h.container.textContent,/The named-voter list differs from Parliament’s published totals\./);
+ assert(h.container.querySelector('.ledger'));assert.match(h.container.querySelector('.ledger thead').textContent,/11 ballots/);assert.match(h.container.textContent,/The named-voter list differs from Parliament’s published totals\./);
 });
 test('a missing official total keeps the column heads, with a dash for that total',async t=>{
  const f=voteFixture();f.raw.referenceText={en:'Article 1'};delete f.raw.number_of_votes_favor;const data=await f.read();
@@ -209,7 +209,7 @@ test('a missing official total keeps the column heads, with a dash for that tota
  const heads=[...h.container.querySelectorAll('.ledger thead th[scope=col]')];
  assert.equal(heads.length,4);
  assert.match(heads[1].textContent,/For–/);assert.match(heads[2].textContent,/Against1/);
- assert(!/votes cast/.test(heads[0].textContent),'no total without every position');
+ assert(!/ballot/.test(heads[0].textContent),'no total without every position');
  assert.equal(h.container.querySelectorAll('.ledger tbody tr').length,4);
 });
 test('a decision absent from complete data reads not found',async t=>{
@@ -490,4 +490,60 @@ for(const [outcome,win] of [['ADOPTED',row=>row.f>row.a],['REJECTED',row=>row.a>
  const rows=await sideOrder(t,outcome),lead=rows.filter(win).length;
  assert.ok(rows.slice(0,lead).every(win),'every country with a majority for the winning side comes first');
  assert.deepEqual(rows.map((row,index)=>row.turn?index:-1).filter(index=>index>=0),lead&&lead<rows.length?[lead-1]:[],'one rule, after the last of them, only when both kinds are present');
+});
+test('corrections show recorded to intended, rule note, and inline later marker in Members',async t=>{
+ const f=voteFixture();f.raw.referenceText={en:'Article 1'};delete f.raw.had_voter_intended_abstention;const data=await f.read();
+ const h=await mount(t,serve(data),{members:[{id:197591,firstName:'Known',lastName:'Member',countryCode:'FR'}]});
+ const corrections=[...h.container.querySelectorAll('details')].find(details=>/Corrections/.test(details.querySelector('summary').textContent));
+ corrections.open=true;await act(async()=>{corrections.dispatchEvent(new globalThis.window.Event('toggle'));await new Promise(resolve=>setTimeout(resolve,10));});
+ assert.match(corrections.querySelector('.corr-note').textContent,/Declared afterwards; result unchanged\./);
+ const row=corrections.querySelector('.corr-table tbody tr');
+ assert.match(row.textContent,/Known Member/);
+ assert.match(row.textContent,/For.*→.*Against/);
+ const members=[...h.container.querySelectorAll('details')].find(details=>details.id==='members');
+ members.open=true;await act(async()=>{members.dispatchEvent(new globalThis.window.Event('toggle'));await new Promise(resolve=>setTimeout(resolve,10));});
+ assert.match(members.textContent,/Known Member \(later: Against\)/);
+});
+test('margin bar shows adoption threshold and higher-majority rejections avoid a 50% bar',async t=>{
+ await t.test('simple majority',async sub=>{
+  const f=voteFixture();f.raw.decision_outcome='def/ep-entities/REJECTED';f.raw.number_of_votes_favor=194;f.raw.number_of_votes_against=264;f.raw.number_of_votes_abstention=111;
+  const h=await mount(sub,serve(await f.read()));
+  assert.match(h.container.querySelector('.margin-bar').textContent,/230 to adopt.*458 for or against/);
+  assert(h.container.querySelector('.margin-track'));
+ });
+ await t.test('higher majority',async sub=>{
+  const f2=voteFixture();f2.raw.decision_outcome='def/ep-entities/REJECTED';f2.raw.number_of_votes_favor=310;f2.raw.number_of_votes_against=250;f2.raw.number_of_votes_abstention=40;
+  const h2=await mount(sub,serve(await f2.read()));
+  assert.equal(h2.container.querySelector('.margin-track'),null);
+  assert.match(h2.container.querySelector('.margin-higher').textContent,/Higher majority required/);
+ });
+});
+test('differs toggle dims aligned seats, totals/groups filter Members, active country summarises, and missing country shows count',async t=>{
+ if(!globalThis.requestAnimationFrame){globalThis.requestAnimationFrame=callback=>setTimeout(callback,0);t.after(()=>{delete globalThis.requestAnimationFrame;});}
+ const f=voteFixture();const data=await f.read();
+ // Make PPE have 2 for, 1 against (197481 differs) and leave 256852 without a country.
+ data.voters=[...data.voters,{personId:'501',position:'for',status:'recorded',group:{code:'PPE',orgId:'org/7018',groupId:'org/PPE'},groupStatus:'verified',groupSource:null},{personId:'502',position:'for',status:'recorded',group:{code:'PPE',orgId:'org/7018',groupId:'org/PPE'},groupStatus:'verified',groupSource:null}];
+ data.decision={...data.decision,totals:{for:4,against:1,abstaining:1},namedVoters:{...data.decision.namedVoters,counts:{for:4,against:1,abstaining:1}}};
+ const members=[{id:197481,firstName:'Ann',lastName:'Against',countryCode:'FR'},{id:197591,firstName:'Sam',lastName:'Socialist',countryCode:'FR'},{id:124846,firstName:'Rae',lastName:'Renew',countryCode:'DE'},{id:501,firstName:'One',lastName:'Ppe',countryCode:'DE'},{id:502,firstName:'Two',lastName:'Ppe',countryCode:'DE'}];
+ const h=await mount(t,serve(data),{members,country:'FR'});
+ // Active country summary near top
+ assert.match(h.container.querySelector('.country-line').textContent,/France: 1 for, 1 against, 0 abstained/);
+ // Differs toggle on hemicycle dims aligned seats
+ await act(async()=>{await new Promise(resolve=>setTimeout(resolve,40));});
+ const toggle=h.container.querySelector('button.seat-differs');
+ assert.match(toggle.textContent,/Differs from group \(1\)/);
+ await act(async()=>{toggle.click();});
+ assert.equal(toggle.getAttribute('aria-pressed'),'true');
+ assert.equal(h.container.querySelectorAll('svg .d:not(.dim)').length,1,'only the differing voter stays lit');
+ // Clicking a total figure opens Members filtered to that position
+ const forBtn=h.container.querySelector('.ledger thead th.f button.fig-btn');
+ await act(async()=>{forBtn.click();});
+ const membersFold=h.container.querySelector('#members');
+ assert.equal(membersFold.open,true);
+ assert.equal(membersFold.querySelector('.member-filters button[aria-pressed="true"]').textContent,'For');
+ // Countries fold notes missing country
+ const countries=[...h.container.querySelectorAll('details')].find(details=>/Countries/.test(details.querySelector('summary').textContent));
+ countries.open=true;await act(async()=>{countries.dispatchEvent(new globalThis.window.Event('toggle'));});
+ for(let i=0;i<50&&!countries.querySelector('.countries');i++)await act(async()=>{await new Promise(resolve=>setTimeout(resolve,30));});
+ assert.match(countries.textContent,/No country on record: 1/);
 });

@@ -2769,5 +2769,22 @@
   "membervoterecord.departures.range": "{start}–{end} / {total}",
   "membervoterecord.departures.more": "Továbbiak megjelenítése",
   "membervoterecord.votesByWeek": "Szavazások hetente",
-  "plenarylive.tsx.voting.time": "Szavazások órája · a mai napirend megnyitása"
+  "plenarylive.tsx.voting.time": "Szavazások órája · a mai napirend megnyitása",
+  "votepage.corrections.note": "Utólag jelezve; az eredmény változatlan.",
+  "votepage.corrections.member": "Képviselő",
+  "votepage.corrections.recorded": "Rögzített",
+  "votepage.corrections.intended": "Szándék",
+  "votepage.later": "utólag: {position}",
+  "votepage.higher_majority": "Nagyobb többség szükséges",
+  "votepage.margin_needed": "{count} az elfogadáshoz",
+  "votepage.margin_decided": "{count} mellette vagy ellene",
+  "votepage.margin_aria": "{for} mellette, {needed} szükséges az elfogadáshoz a {decided} mellette vagy ellene szavazatból",
+  "votepage.differs_toggle": "Eltér a képviselőcsoportjától ({count})",
+  "votepage.differs_group_meta": "{count} — frakciótöbbség: {position} ({majority})",
+  "votepage.country_summary": "{for} mellette, {against} ellene, {abstaining} tartózkodott",
+  "votepage.show_meps": "Mutatás: {members}",
+  "votepage.vote_of": "{index}. szavazás / {total}",
+  "votepage.vote_of_short": "{index} / {total}",
+  "votepage.filter_all": "Mind",
+  "votepage.countries_missing": "Ország nélkül rögzítve: {count}"
 }

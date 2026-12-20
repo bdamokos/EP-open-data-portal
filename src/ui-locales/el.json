@@ -2769,5 +2769,22 @@
   "membervoterecord.departures.range": "{start}–{end} από {total}",
   "membervoterecord.departures.more": "Εμφάνιση περισσότερων",
   "membervoterecord.votesByWeek": "Ψηφοφορίες ανά εβδομάδα",
-  "plenarylive.tsx.voting.time": "Ώρα των ψηφοφοριών · άνοιγμα σημερινής ημερήσιας διάταξης"
+  "plenarylive.tsx.voting.time": "Ώρα των ψηφοφοριών · άνοιγμα σημερινής ημερήσιας διάταξης",
+  "votepage.corrections.note": "Δηλώθηκε εκ των υστέρων· το αποτέλεσμα παραμένει αμετάβλητο.",
+  "votepage.corrections.member": "Βουλευτής",
+  "votepage.corrections.recorded": "Καταγεγραμμένη",
+  "votepage.corrections.intended": "Πρόθεση",
+  "votepage.later": "εκ των υστέρων: {position}",
+  "votepage.higher_majority": "Απαιτείται αυξημένη πλειοψηφία",
+  "votepage.margin_needed": "{count} για έγκριση",
+  "votepage.margin_decided": "{count} υπέρ ή κατά",
+  "votepage.margin_aria": "{for} υπέρ, {needed} για έγκριση από {decided} υπέρ ή κατά",
+  "votepage.differs_toggle": "Διαφορετικά από την ομάδα ({count})",
+  "votepage.differs_group_meta": "{count} — πλειοψηφία ομάδας: {position} ({majority})",
+  "votepage.country_summary": "{for} υπέρ, {against} κατά, {abstaining} αποχή",
+  "votepage.show_meps": "Εμφάνιση: {members}",
+  "votepage.vote_of": "Ψηφοφορία {index} από {total}",
+  "votepage.vote_of_short": "{index} / {total}",
+  "votepage.filter_all": "Όλοι",
+  "votepage.countries_missing": "Χωρίς καταγεγραμμένη χώρα: {count}"
 }

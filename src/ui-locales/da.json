@@ -2769,5 +2769,22 @@
   "membervoterecord.departures.range": "{start}–{end} af {total}",
   "membervoterecord.departures.more": "Vis flere",
   "membervoterecord.votesByWeek": "Afstemninger pr. uge",
-  "plenarylive.tsx.voting.time": "Afstemningstid · åbn dagens dagsorden"
+  "plenarylive.tsx.voting.time": "Afstemningstid · åbn dagens dagsorden",
+  "votepage.corrections.note": "Erklæret efterfølgende; resultatet er uændret.",
+  "votepage.corrections.member": "Medlem",
+  "votepage.corrections.recorded": "Registreret",
+  "votepage.corrections.intended": "Tilsigtet",
+  "votepage.later": "senere: {position}",
+  "votepage.higher_majority": "Større flertal påkrævet",
+  "votepage.margin_needed": "{count} for vedtagelse",
+  "votepage.margin_decided": "{count} for eller imod",
+  "votepage.margin_aria": "{for} for, {needed} for vedtagelse ud af {decided} for eller imod",
+  "votepage.differs_toggle": "Afviger fra gruppen ({count})",
+  "votepage.differs_group_meta": "{count} — gruppeflertal: {position} ({majority})",
+  "votepage.country_summary": "{for} for, {against} imod, {abstaining} hverken/eller",
+  "votepage.show_meps": "Vis {members}",
+  "votepage.vote_of": "Afstemning {index} af {total}",
+  "votepage.vote_of_short": "{index} / {total}",
+  "votepage.filter_all": "Alle",
+  "votepage.countries_missing": "Intet land registreret: {count}"
 }
