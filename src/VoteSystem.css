@@ -274,7 +274,7 @@
   .vs .countries .n.f { grid-column:2; grid-row:1; } .vs .countries .n.a { grid-column:3; grid-row:1; } .vs .countries .n.x { grid-column:4; grid-row:1; }
   .vs .countries .heads .n.f { grid-column:4; } .vs .countries .heads .n.a { grid-column:5; } .vs .countries .heads .n.x { grid-column:6; }
   .vs .countries .sb { grid-column:1 / -1; grid-row:2; margin:0; }
-  .vs .corr-table thead { display:none; }
+  .vs .corr-table thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
   .vs .corr-table tbody tr { display:grid; grid-template-columns:auto auto minmax(0,1fr); align-items:baseline; gap:var(--s1) var(--s2); padding:var(--s2) 0; border-bottom:1px solid var(--line); }
   .vs .corr-table tbody tr:last-child { border-bottom:0; }
   .vs .corr-table tbody th { grid-column:1 / -1; padding:0; border:0; }

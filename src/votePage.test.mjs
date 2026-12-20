@@ -559,9 +559,39 @@ test('differs toggle dims aligned seats, totals/groups filter Members, active co
  const membersFold=h.container.querySelector('#members');
  assert.equal(membersFold.open,true);
  assert.equal(membersFold.querySelector('.member-filters button[aria-pressed="true"]').textContent,'For');
+ // Clicking a group row filters Members to that group, and an unmatched combination shows No matches
+ const renewBtn=[...h.container.querySelectorAll('.ledger tbody button.grp-btn')].find(btn=>btn.textContent==='Renew');
+ await act(async()=>{renewBtn.click();});
+ assert.match(membersFold.textContent,/No matches/,'Renew has no French For voters');
+ const groupChip=[...membersFold.querySelectorAll('.chip button')].find(btn=>/Renew/.test(btn.textContent));
+ await act(async()=>{groupChip.click();});
+ assert.doesNotMatch(membersFold.textContent,/No matches/);
+ // PageDown / PageUp jump between political groups on the seat chart
+ const firstDot=h.container.querySelector('svg .d[tabindex="0"]');
+ const firstGroup=firstDot.getAttribute('aria-label');
+ await act(async()=>{firstDot.dispatchEvent(new globalThis.window.KeyboardEvent('keydown',{key:'PageDown',bubbles:true}));});
+ const nextDot=h.container.querySelector('svg .d[tabindex="0"]');
+ assert.notEqual(nextDot.getAttribute('aria-label'),firstGroup);
  // Countries fold notes missing country
  const countries=[...h.container.querySelectorAll('details')].find(details=>/Countries/.test(details.querySelector('summary').textContent));
  countries.open=true;await act(async()=>{countries.dispatchEvent(new globalThis.window.Event('toggle'));});
  for(let i=0;i<50&&!countries.querySelector('.countries');i++)await act(async()=>{await new Promise(resolve=>setTimeout(resolve,30));});
  assert.match(countries.textContent,/No country on record: 1/);
+});
+test('confirmed absent correction renders No vote recorded and unnamed electronic vote shows standalone balance bar',async t=>{
+ await t.test('confirmed absent correction',async sub=>{
+  const f=voteFixture();delete f.raw.had_voter_intended_abstention;f.raw.had_voter_intended_against=['person/999'];
+  const data=await f.read();data.noRecord={ids:['999'],groups:['PPE']};
+  const h=await mount(sub,serve(data),{members:[{id:999,firstName:'Una',lastName:'Absent',countryCode:'IE'}]});
+  const corrections=[...h.container.querySelectorAll('details')].find(details=>/Corrections/.test(details.querySelector('summary').textContent));
+  corrections.open=true;await act(async()=>{corrections.dispatchEvent(new globalThis.window.Event('toggle'));await new Promise(resolve=>setTimeout(resolve,10));});
+  assert.match(corrections.querySelector('.corr-table tbody tr').textContent,/Una Absent.*No vote recorded.*→.*Against/);
+ });
+ await t.test('standalone bar without named voters',async sub=>{
+  const f=voteFixture();f.raw.decision_method='def/ep-entities/VOTE_ELECTRONIC';
+  for(const key of ['had_voter_favor','had_voter_against','had_voter_abstention','had_voter_intended_against','had_voter_intended_abstention'])delete f.raw[key];
+  f.raw.number_of_votes_favor=194;f.raw.number_of_votes_against=264;f.raw.number_of_votes_abstention=111;f.raw.decision_outcome='def/ep-entities/REJECTED';
+  const h=await mount(sub,serve(await f.read()));
+  assert.match(h.container.querySelector('.margin-standalone .margin-bar').textContent,/Half of for or against.*458 for or against/);
+ });
 });

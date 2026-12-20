@@ -241,7 +241,7 @@ export function VotePage({decisionId,language,onMember,country,onCountry,member=
   const say=<>
     <UiMessage id={sentence.id} values={sentence.values.label?{...sentence.values,label:<span lang="">{sentence.values.label}</span>}:sentence.values}/>{sentence.noNames&&<> <UiMessage id="votepage.no_names"/></>}
   </>;
-  const scrollToMembers=()=>{setMembersOpen(true);requestAnimationFrame(()=>document.getElementById('members')?.scrollIntoView({block:'start'}));};
+  const scrollToMembers=()=>{setMembersOpen(true);requestAnimationFrame(()=>{const fold=document.getElementById('members');fold?.scrollIntoView({block:'start'});fold?.querySelector<HTMLElement>('summary')?.focus({preventScroll:true});});};
   const chooseCountry=(next:string|null)=>{if(next===null){clearFilter();return;}setChosenCountry(next);scrollToMembers();};
   const openMembersPosition=(position:VotePosition)=>{setChosenPosition(position);scrollToMembers();};
   const openMembersGroup=(code:string)=>{setChosenGroup(code);scrollToMembers();};
@@ -285,10 +285,10 @@ export function VotePage({decisionId,language,onMember,country,onCountry,member=
       {named&&<FoldRow id="members" title={<UiMessage id="votepage.members"/>} value={rows.length} open={membersOpen} onOpenChange={setMembersOpen}>
         <div className="member-filters">
           <WordSwitch label={ui.t('votepage.members')} value={chosenPosition} onChange={setChosenPosition} options={[{value:'all',label:<UiMessage id="votepage.filter_all"/>},...votePositionKeys.map(position=>({value:position,label:words(position)}))]}/>
-          {activeCountry&&<p className="chip"><button type="button" className="word" onClick={clearFilter}><UiMessage id="legislation.meps_elected_in_countryname.9c4b7d" values={{country:<span lang={language}>{countryName(activeCountry,language)}</span>}}/> ×</button></p>}
-          {chosenGroup&&<p className="chip"><button type="button" className="word" onClick={()=>setChosenGroup(null)}><span lang={groupLabelLanguage(chosenGroup,ui)}>{groupName(chosenGroup,ui)}</span> ×</button></p>}
+          {activeCountry&&<p className="chip"><button type="button" className="word" onClick={clearFilter}><UiMessage id="legislation.meps_elected_in_countryname.9c4b7d" values={{country:<span lang={language}>{countryName(activeCountry,language)}</span>}}/><span aria-hidden="true"> ×</span></button></p>}
+          {chosenGroup&&<p className="chip"><button type="button" className="word" onClick={()=>setChosenGroup(null)}><span lang={groupLabelLanguage(chosenGroup,ui)}>{groupName(chosenGroup,ui)}</span><span aria-hidden="true"> ×</span></button></p>}
         </div>
-        <PeopleBlock entries={memberEntries} language={language} correctionsMap={correctionsMap}/>
+        {memberEntries.length?<PeopleBlock entries={memberEntries} language={language} correctionsMap={correctionsMap}/>:<p className="note"><UiMessage id="textsearch.no_matches"/></p>}
       </FoldRow>}
       {named&&<FoldRow title={<UiMessage id="votepage.countries"/>} value={new Set(rows.flatMap(row=>row.country?[filterCountry(row.country)]:[])).size}>
         <Suspense fallback={<p role="status"><UiMessage id="insightshared.loading"/></p>}><VoteCountries rows={rows} language={language} country={activeCountry} outcome={vote.outcome} onChoose={chooseCountry}/></Suspense>
