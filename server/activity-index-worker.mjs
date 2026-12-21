@@ -172,19 +172,20 @@ export class ActivityWorker {
     this.diagnostics=diagnostics;this.outsideWikidata=true;
     this.officialContext=officialContext;this.store=store;this.documentBodies=new DocumentBodyCollector(store);this.sittingSnapshots=sittingSnapshots;this.press=press;this.runUpstream=runUpstream;this.fetchRecord=fetchRecord;this.clock=clock;this.monotonic=monotonic;this.budget=budget;this.maxDuration=maxDuration;this.diskLimit=diskLimit;
     this.downloadAmendmentDocx=downloadAmendmentDocx;this.downloadVotingXml=downloadVotingXml;this.extractAmendmentList=extractAmendmentList;
-    this.running=false;this.stopped=false;this.controller=new AbortController();this.requests=0;this.generationExecutor=null;
+    this.running=false;this.stopped=false;this.controller=new AbortController();this.requests=0;this.generationExecutor=null;this.diskReports={};
     if(!['normal','backfill'].includes(recoveryMode))throw new Error('Invalid ACTIVITY_INDEX_RECOVERY_MODE.');
     if(!Number.isInteger(recoveryBeginIntervalHours)||recoveryBeginIntervalHours<1||recoveryBeginIntervalHours>24)throw new Error('ACTIVITY_INDEX_RECOVERY_BEGIN_INTERVAL_HOURS must be an integer between 1 and 24');
     this.recoveryBeginInterval=recoveryBeginIntervalHours*60*60_000;
     this.recoveryMode=recoveryMode;this.followupStartupRepair=true;this.amendmentRouteStartupRepair=true;
   }
   // At the limit the writer pauses and readers keep serving ageing data, so
-  // report from 85%, once a day and again when the limit itself is reached.
+  // report from 85% and at the limit, each at most once a day. The WAL grows and
+  // shrinks, so dropping back under a threshold does not reset its report.
   reportDiskHeadroom(size) {
-    if(!(size>=this.diskLimit*0.85)){this.diskReport=null;return;}
+    if(!(size>=this.diskLimit*0.85))return;
     const code=size>this.diskLimit?'disk-limit-reached':'disk-limit-near',now=this.clock();
-    if(this.diskReport?.code===code&&now-this.diskReport.at<24*60*60_000)return;
-    this.diskReport={code,at:now};
+    if(now-this.diskReports[code]<24*60*60_000)return;
+    this.diskReports[code]=now;
     const pragma=name=>this.store.db.prepare('PRAGMA '+name).get()[name],mib=bytes=>Math.round(bytes/1024**2);
     // Free pages are what a VACUUM would return.
     const event={source:'activity-index',kind:'disk-limit',code,indexMiB:mib(size),limitMiB:mib(this.diskLimit),freeMiB:mib(pragma('freelist_count')*pragma('page_size'))};
