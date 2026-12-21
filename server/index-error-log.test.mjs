@@ -70,3 +70,20 @@ test('diagnostic write/flush failure cannot stop retry handling; cancellation pr
     }finally{store.close();await rm(directory,{recursive:true,force:true});}
   }
 });
+
+test('the writer reports a nearly full index once a day and a full one at once',async t=>{
+  const directory=await mkdtemp(path.join(os.tmpdir(),'index-headroom-'));
+  let now=Date.parse('2026-11-02T10:00:00Z');
+  const clock=()=>now,store=new ActivityStore(directory,{clock}),events=[];
+  t.after(async()=>{store.close();await rm(directory,{recursive:true,force:true});});
+  t.mock.method(console,'error',()=>{});
+  const worker=new ActivityWorker(store,{clock,budget:1,diskLimit:1000,diagnostics:{write:event=>events.push(event.code)}});
+  worker.reportDiskHeadroom(849);assert.deepEqual(events,[]);
+  // The WAL moves the size back and forth across both thresholds.
+  for(const size of [850,900,840,850])worker.reportDiskHeadroom(size);assert.deepEqual(events,['disk-limit-near']);
+  now+=24*60*60_000;worker.reportDiskHeadroom(900);assert.equal(events.length,2);
+  // A paused writer still reports: the real loop checks before it stops.
+  worker.diskLimit=1;await worker.runIteration();
+  assert.equal(events.at(-1),'disk-limit-reached');assert.equal(events.length,3);
+  worker.diskLimit=1000;for(const size of [990,1010,990,1010])worker.reportDiskHeadroom(size);assert.equal(events.length,3);
+});
