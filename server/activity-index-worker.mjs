@@ -178,6 +178,19 @@ export class ActivityWorker {
     this.recoveryBeginInterval=recoveryBeginIntervalHours*60*60_000;
     this.recoveryMode=recoveryMode;this.followupStartupRepair=true;this.amendmentRouteStartupRepair=true;
   }
+  // At the limit the writer pauses and readers keep serving ageing data, so
+  // report from 85%, once a day and again when the limit itself is reached.
+  reportDiskHeadroom(size) {
+    if(!(size>=this.diskLimit*0.85)){this.diskReport=null;return;}
+    const code=size>this.diskLimit?'disk-limit-reached':'disk-limit-near',now=this.clock();
+    if(this.diskReport?.code===code&&now-this.diskReport.at<24*60*60_000)return;
+    this.diskReport={code,at:now};
+    const pragma=name=>this.store.db.prepare('PRAGMA '+name).get()[name],mib=bytes=>Math.round(bytes/1024**2);
+    // Free pages are what a VACUUM would return.
+    const event={source:'activity-index',kind:'disk-limit',code,indexMiB:mib(size),limitMiB:mib(this.diskLimit),freeMiB:mib(pragma('freelist_count')*pragma('page_size'))};
+    console.error('[activity-index]',JSON.stringify(event));
+    try {this.diagnostics.write(event);}catch {/* Diagnostics must never stop indexing. */}
+  }
   // Bootstraps start at once; version and generation refreshes wait for the
   // window. Both respect the persisted failure backoff and one refresh a window.
   topicBuildStep({versionsOnly=false}={}) {
@@ -1248,6 +1261,7 @@ export class ActivityWorker {
         const taskIteration=loopTimer('activity-task',{threshold:5000});
         try {
           const size=(await Promise.all(['','-wal','-shm'].map(suffix=>stat(this.store.filename+suffix).then(s=>s.size).catch(()=>0)))).reduce((a,b)=>a+b,0);
+          this.reportDiskHeadroom(size);
           if(size>this.diskLimit){if(this.store.get('working'))this.store.updateCycle({phase:'paused',error:'Activity index reached its configured disk limit.'});break;}
           // An iteration may spend 90 minutes on source jobs. Advance one
           // bounded local batch per dispatch rather than waiting for its end.

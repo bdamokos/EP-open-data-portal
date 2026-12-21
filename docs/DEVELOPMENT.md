@@ -126,7 +126,7 @@ Keep the app stopped until each command finishes; after an interruption, rerun i
 - `node server/placement-log-report.mjs --since YYYY-MM-DD` lists amendments on newly held lists that could not be placed, by reason and week. It reads `ACTIVITY_INDEX_DIR` (or `--index-dir`); `PLACEMENT_LOG_ENABLED=false` stops the logging.
 - When the API lists a speech that has no record, the writer logs `[speech-source-gap]` and the data audit lists it under `speechSourceGaps`. A maintainer can load such a speech from website XML captured outside the app with `server/import-speech-record-xml.mjs`; the record gives way to any later API record.
 - `npm run data:audit -- --reconcile` inventories queues, recorded gaps and missing question/answer files without starting a writer. Save the JSON and pass `--baseline FILE` later to see what was resolved and what is newly missing. Keep reports outside Git.
-- Errors are logged as JSONL in `ERROR_LOG_DIR` (default `var/diagnostics`), with failed index tasks under `activity-index/`. Each directory keeps about 20 MiB and must have one writing process. `node scripts/error-summary.mjs DIR` groups them. Browser reports arrive through `POST /api/client-errors` and exclude free text, page URLs, cookies, IP addresses and user agents.
+- Errors are logged as JSONL in `ERROR_LOG_DIR` (default `var/diagnostics`), with failed index tasks and a nearly full index (`disk-limit`, from 85% of `ACTIVITY_INDEX_MAX_DISK_MIB`) under `activity-index/`. Each directory keeps about 20 MiB and must have one writing process. `node scripts/error-summary.mjs DIR` groups them. Browser reports arrive through `POST /api/client-errors` and exclude free text, page URLs, cookies, IP addresses and user agents.
 - Service log prefixes:
 
 | Prefix | Meaning |
