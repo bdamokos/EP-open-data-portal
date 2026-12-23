@@ -46,7 +46,8 @@ test('a score is one minus the edit distance over the longer length, or zero bel
  assert(scored>300);
  assert.equal(characterSimilarity('',' \u00ad'),1);assert.equal(characterSimilarity('','a'),0);
  // A rejected value leaves nothing behind for the next comparison.
- assert.throws(()=>characterSimilarity(null,'abc'));assert.equal(characterSimilarity('','abc'),0);
+ for(let i=0;i<2;i++)assert.throws(()=>characterSimilarity(null,'abc'));
+ assert.equal(characterSimilarity('','abc'),0);
 });
 
 test('a passage search returns the run of rows that scoring every run returns',()=>{
@@ -71,4 +72,13 @@ test('a passage search keeps ties, near ties, blank rows and row numbers',()=>{
  assert.equal(similarPassage(rows([text,text]),text,{margin:0}).start,10);
  // Rows edited in place are read again.
  const edited=rows([text]);assert.equal(similarPassage(edited,text).similarity,1);edited[0].text='Entirely different wording.';assert.equal(similarPassage(edited,text),null);
+});
+
+test('a passage search keeps a long run at the edit limit and runs of at most 30 rows',()=>{
+ // A hundred separate edits in 400 units remove as many trigrams as edits can.
+ const query=Array.from({length:400},(_,i)=>String.fromCharCode(0x4e00+i*37)),run=query.map((unit,i)=>i%4===2?'x':unit);
+ assert.deepEqual(similarPassage([{text:run.join(''),index:0}],query.join(''),{threshold:.75,margin:0}),{start:0,end:0,similarity:.75});
+ const rows=count=>Array.from({length:count},(_,index)=>({text:`Row ${index} of ${String.fromCharCode(65+index)}`,index})),joined=list=>list.map(row=>row.text).join('\n');
+ assert.deepEqual(similarPassage(rows(30),joined(rows(30))),{start:0,end:29,similarity:1});
+ assert.equal(similarPassage(rows(31),joined(rows(31)),{margin:0,threshold:.999}),null);
 });
