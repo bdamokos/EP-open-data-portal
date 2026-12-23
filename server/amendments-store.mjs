@@ -878,6 +878,15 @@ export function needsAmendmentCompletionMarker(task,today) {
 export function amendmentCompletionMarker(task,today,readBody) {
   return needsAmendmentCompletionMarker(task,today)?{key:task.key,kind:task.kind,sittingId:parse(readBody()).sittingId}:null;
 }
+// These jobs can fill the queue and finish only after it admits their own
+// follow-up jobs. Follow-ups therefore keep a few slots beyond the cap, or a
+// queue holding nothing but waiting jobs could never drain.
+const QUEUE_LIMIT=200,FOLLOW_UP_SLOTS=16;
+const WAITING_KINDS=['amendment-committee-discover','amendment-committee-prepare','amendment-member'];
+function followUpSlotFree(store,generation,kind) {
+  if(WAITING_KINDS.includes(kind))return false;
+  return store.db.prepare('SELECT COUNT(*) AS n FROM amendment_jobs WHERE generation=? AND done=0 AND kind NOT IN (?,?,?)').get(generation,...WAITING_KINDS).n<FOLLOW_UP_SLOTS;
+}
 export function enqueueAmendment(store,generation,key,kind,body,priority=105,refreshCompleted=false,{deferOnCapacity=false}={}) {
   store.assertWriter();
   if(!kind.startsWith('amendment-') && store.db.prepare('SELECT 1 FROM refresh_gaps WHERE generation=? AND key=?').get(generation,key))return false;
@@ -908,16 +917,21 @@ export function enqueueAmendment(store,generation,key,kind,body,priority=105,ref
         if(changed)saveCheckpoint({...saved,tasks,discovery});
         return true;
       }
-      if(store.db.prepare('SELECT COUNT(*) AS n FROM amendment_jobs WHERE generation=?').get(generation).n>=200) {
+      let queued=store.db.prepare('SELECT COUNT(*) AS n FROM amendment_jobs WHERE generation=?').get(generation).n;
+      if(queued>=QUEUE_LIMIT) {
         const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Brussels',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(store.clock()));
         const completed=new Map((saved.completed || []).filter(task=>task.key.includes(':'+today)).map(task=>[task.key,task]));
-        const reclaim=store.db.prepare("SELECT key,kind,done FROM amendment_jobs WHERE generation=? AND done=1 ORDER BY (kind='motion-outcomes'),key").all(generation)
-          .find(task=>!needsAmendmentCompletionMarker(task,today)||completed.has(task.key)||completed.size<200);
-        if(reclaim) {
+        const finished=store.db.prepare("SELECT key,kind,done FROM amendment_jobs WHERE generation=? AND done=1 ORDER BY (kind='motion-outcomes'),key").all(generation);
+        let marked=false;
+        for(const reclaim of finished) {
+          if(queued<QUEUE_LIMIT)break;
+          if(needsAmendmentCompletionMarker(reclaim,today)&&!completed.has(reclaim.key)&&completed.size>=200)continue;
           const marker=amendmentCompletionMarker(reclaim,today,()=>store.db.prepare('SELECT body FROM amendment_jobs WHERE generation=? AND key=?').get(generation,reclaim.key).body);
-          if(marker){completed.set(marker.key,marker);saveCheckpoint({...saved,completed:[...completed.values()]});}
-          store.db.prepare('DELETE FROM amendment_jobs WHERE generation=? AND key=?').run(generation,reclaim.key);
-        } else {
+          if(marker){completed.set(marker.key,marker);marked=true;}
+          store.db.prepare('DELETE FROM amendment_jobs WHERE generation=? AND key=?').run(generation,reclaim.key);queued--;
+        }
+        if(marked){saved.completed=[...completed.values()];saveCheckpoint(saved);}
+        if(queued>=QUEUE_LIMIT&&!(deferOnCapacity&&queued<QUEUE_LIMIT+FOLLOW_UP_SLOTS&&followUpSlotFree(store,generation,kind))) {
           if(deferOnCapacity)return false;
           const tasks=[...(saved.tasks || [])];
           if(tasks.length<200) {

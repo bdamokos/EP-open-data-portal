@@ -301,13 +301,16 @@ export function amendmentParserUpgradeDue(store,generation) {
 }
 export function prepareAmendmentParserUpgrade(worker,generation) {
   if(!amendmentParserUpgradeDue(worker.store,generation))return;
+  // Looking for an outdated list can read every list. A pending job already will.
+  const key=parserUpgradeKey+':'+AMENDMENT_EXTRACTION_VERSION;
+  if(worker.store.db.prepare('SELECT 1 FROM amendment_jobs WHERE generation=? AND key=? AND done=0').get(generation,key))return;
   const outdated=worker.store.db.prepare("SELECT 1 FROM sources WHERE generation=? AND kind='amendment-list' AND json_type(body,'$.extraction')='object' AND COALESCE(json_extract(body,'$.extraction.parserVersion'),'')<>? LIMIT 1").get(generation,AMENDMENT_EXTRACTION_VERSION);
   if(!outdated) {
     worker.store.putSource(generation,parserUpgradeKey,'amendment-parser-upgrade',{parserVersion:AMENDMENT_EXTRACTION_VERSION,sourceRevision:worker.store.get(amendmentParserSourceRevisionKey) || 0},new Date(worker.clock()).toISOString());
     return;
   }
   const throughKey=worker.store.db.prepare("SELECT MAX(key) AS key FROM sources WHERE generation=? AND kind='amendment-list'").get(generation)?.key || '';
-  enqueueAmendment(worker.store,generation,parserUpgradeKey+':'+AMENDMENT_EXTRACTION_VERSION,'amendment-parser-upgrade',{afterKey:'',throughKey,sourceRevision:worker.store.get(amendmentParserSourceRevisionKey) || 0},110,true,{deferOnCapacity:true});
+  enqueueAmendment(worker.store,generation,key,'amendment-parser-upgrade',{afterKey:'',throughKey,sourceRevision:worker.store.get(amendmentParserSourceRevisionKey) || 0},110,true,{deferOnCapacity:true});
 }
 // Cold parser-upgrade downloads are paced across worker runs, restarts and
 // writer handoffs by a bounded history kept beside the index generations. A

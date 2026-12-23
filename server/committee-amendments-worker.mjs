@@ -121,8 +121,10 @@ export async function committeeDiscoveryTask(worker,task,{rebuild}={}) {
       const association=associate(store,generation,reference.id,{procedureIds:body.procedureIds,draftIds:parentDraft?[parentDraft]:[],evidence:[{...reference,source:body.source,procedureIds:body.procedureIds}]});
       if(old&&validCommitteeWork(old.work)) {
         if(committeeListId(reference.id))prepareCommitteeList(worker,generation,old.work,old.fetchedAt,endpoint,{rebuild});
-        // Propagate a newly proven dossier through an already saved draft.
-        if(committeeDraftId(reference.id)&&association.procedureIds.length&&scheduleCommitteeDiscovery(worker,generation,old.work,old.fetchedAt,endpoint)===false)return false;
+        // Propagate a newly proven dossier through an already saved draft. A
+        // refusal is left to the next preparation: discovery jobs that wait for
+        // each other could fill the queue for good.
+        if(committeeDraftId(reference.id)&&association.procedureIds.length)scheduleCommitteeDiscovery(worker,generation,old.work,old.fetchedAt,endpoint);
       }
       if(old?.work.committeeProjectionVersion===COMMITTEE_AMENDMENTS_VERSION&&worker.clock()-Date.parse(old.fetchedAt)<7*DAY)return;
       return enqueueDocument(worker,generation,endpoint);
