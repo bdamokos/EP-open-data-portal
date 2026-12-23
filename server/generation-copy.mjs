@@ -4,6 +4,9 @@
 // can exhaust the worker heap. Copy such tables in key ranges instead; callers
 // stay inside their transaction, so the copy remains atomic.
 export const GENERATION_COPY_BATCH=500;
+// An update replays every trigger, and each hands the whole body to JS. Smaller
+// ranges keep fewer of those bodies in memory at once.
+const GENERATION_UPDATE_BATCH=100;
 
 export function copyGenerationRows(db,{table,key,select},generation,source,batch=GENERATION_COPY_BATCH) {
   const boundary=db.prepare(`SELECT ${key} AS value FROM ${table} WHERE generation=? AND ${key}>? ORDER BY ${key} LIMIT ${batch}`);
@@ -22,7 +25,7 @@ export function copyGenerationRows(db,{table,key,select},generation,source,batch
 // that invokes JS functions; never retain a body-bearing iterator across writes.
 // A view cannot name an index: `from` then selects through the physical
 // tables, and the update finds each key range by its primary key.
-export function updateGenerationRows(db,{table,key,where='1',indexedBy='',from=`${table}${indexedBy?' INDEXED BY '+indexedBy:''}`,set},generation,batch=GENERATION_COPY_BATCH) {
+export function updateGenerationRows(db,{table,key,where='1',indexedBy='',from=`${table}${indexedBy?' INDEXED BY '+indexedBy:''}`,set},generation,batch=GENERATION_UPDATE_BATCH) {
   const target=from.startsWith('(')?table:from;
   const head=db.prepare(`SELECT ${key} value FROM ${from} WHERE generation=? AND ${where} ORDER BY ${key} LIMIT ?`);
   const next=db.prepare(`SELECT ${key} value FROM ${from} WHERE generation=? AND ${where} AND ${key}>? ORDER BY ${key} LIMIT ?`);
