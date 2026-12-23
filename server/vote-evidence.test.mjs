@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {XMLParser,XMLValidator} from 'fast-xml-parser';
 import {mergeSourceNodes,deriveVoteEvidence,eventUri,exactReference,preferred,references} from './vote-evidence.mjs';
 import {holdMemberSitting,projectMemberDecision,projectMemberSitting} from './member-votes-model.mjs';
 const fixture=JSON.parse(readFileSync(new URL('./fixtures/member-votes-evidence.json',import.meta.url),'utf8'));
@@ -132,6 +133,45 @@ test('malformed XML and missing split wording remain gaps rather than invented r
   const out=deriveVoteEvidence({results:[null,{},'invalid'],decisions:[null,{}]});
   assert(out.gaps.some(gap=>gap.code==='invalid-source-node'));
   assert(out.gaps.some(gap=>gap.code==='invalid-decision-identity'));
+});
+
+// Read literals through the public transform: a readable sibling exposes every
+// component of its request, including wording that could not be read.
+function readLiterals(literals) {
+  const request=event('REQ-1'),component=(number,expressionContent)=>({id:'eli/dl/doc/PART-'+number,number:String(number),expressionContent});
+  const out=deriveVoteEvidence({
+    results:[{id:event('VOT-1'),had_activity_type:'x/PLENARY_VOTE_RESULTS',was_motivated_by:[{id:request,had_activity_type:'x/REQUEST_VOTE_SPLIT',created_a_realization_of:[component(1,{en:'<partValue>readable</partValue>'}),component(2,{...literals})]}]}],
+    decisions:[{id:event('DEC-1'),inverse_consists_of:[event('VOT-1')],decided_on_a_realization_of:['eli/dl/doc/PART-1']}]
+  });
+  const [,content]=[...out.decisions.values()][0].parts[0].contextComponents;
+  return literals.map((_,index)=>content.contentByLanguage[index].text);
+}
+const wrap=text=>'<partValue>'+text+'</partValue>';
+
+test('split wording reads as the XML parser reads it for any single character',()=>{
+  const codes=[...Array(0x300).keys(),...Array.from({length:0x70},(_,index)=>0x2000+index),0xd7ff,0xd800,0xdbff,0xdc00,0xdfff,0xe000,0xfeff,0xfffd,0xfffe,0xffff,0x1f600,0x10ffff];
+  const literals=codes.flatMap(code=>{const character=String.fromCodePoint(code);return [wrap(character),wrap(' a'+character+'b ')];});
+  const parser=new XMLParser({trimValues:false,parseTagValue:false});
+  const expected=literals.map(literal=>XMLValidator.validate(literal)===true?parser.parse(literal).partValue:null);
+  assert(expected.includes(null)&&expected.includes(' a\u00a0b '));
+  assert.deepEqual(readLiterals(literals),expected);
+});
+
+test('split wording keeps XML newlines, entities, nesting and boundaries',()=>{
+  const cases=[
+    [wrap(''),''],[wrap('  '),'  '],[wrap('a\r\nb\rc\td'),'a\nb\nc\td'],
+    [wrap('a &amp; &lt;b&gt;'),'a & <b>'],[wrap('a & b'),null],[wrap('&nbsp;'),null],
+    [wrap('a<b>c</b>'),'ac'],[wrap('a<!--c-->'),'a'],[wrap('a<b>'),null],
+    [wrap('a')+'\n','a\n'],[wrap('a')+' tail','a tail'],[wrap('a')+wrap('b'),'ab'],
+    ['<partValue x="1">a</partValue>','a'],['<other>a</other>','a'],['<partValue>a</other>',null],['a','a']
+  ];
+  assert.deepEqual(readLiterals(cases.map(([literal])=>literal)),cases.map(([,text])=>text));
+});
+
+test('each reference kind matches only its own identifiers on every call',()=>{
+  const ids={event:'eli/dl/event/A-1',doc:'eli/dl/doc/A-1',proc:'eli/dl/proc/A-1',org:'org/A-1'};
+  for(let pass=0;pass<2;pass++)for(const kind of Object.keys(ids))
+    assert.deepEqual(references(Object.values(ids),kind),['https://data.europarl.europa.eu/'+ids[kind]]);
 });
 
 test('source comparisons preserve the order of locale ties inside reordered arrays',()=>{
