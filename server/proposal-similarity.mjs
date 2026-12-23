@@ -1,33 +1,132 @@
-// A banded Levenshtein calculation bounds work when a passage cannot meet T.
+// characterSimilarity is 1-distance/length for the UTF-16 edit distance of the
+// normalized texts, or 0 below the threshold. similarPassage finds the one run
+// of rows that reaches the threshold with a margin over every other run.
 export const SIMILARITY_THRESHOLD=.95, SIMILARITY_MARGIN=.02;
 export const similarityNormal=s=>s.normalize('NFC').replace(/\u00ad/gu,'').replace(/[‘’‚‛ʻʼ]/gu,"'").replace(/[“”„‟«»]/gu,'"').replace(/\s+/gu,' ').trim();
-export function characterSimilarity(left,right,threshold=SIMILARITY_THRESHOLD){
- const a=similarityNormal(left),b=similarityNormal(right),length=Math.max(a.length,b.length);
- if(!length)return 1;
- const limit=Math.floor((1-threshold)*length+1e-8);if(Math.abs(a.length-b.length)>limit)return 0;
- let previous=new Map();for(let j=0;j<=Math.min(b.length,limit);j++)previous.set(j,j);
- for(let i=1;i<=a.length;i++){
-  const current=new Map();let minimum=Infinity;
-  for(let j=Math.max(0,i-limit);j<=Math.min(b.length,i+limit);j++){
-   const value=j===0?i:Math.min((current.get(j-1)??Infinity)+1,(previous.get(j)??Infinity)+1,(previous.get(j-1)??Infinity)+(a[i-1]===b[j-1]?0:1));current.set(j,value);minimum=Math.min(minimum,value);
-  }
-  if(minimum>limit)return 0;previous=current;
- }
- const distance=previous.get(b.length)??Infinity;return distance<=limit?1-distance/length:0;
+
+// What similarityNormal makes of one unit in ranges where NFC changes nothing
+// and no two units compose. Zero marks any other unit: its text goes through
+// similarityNormal as a whole.
+const SPACE=32,DROPPED=0xffff,plain=new Uint16Array(0x10000);
+{
+ const kept=[[0x01,0xac],[0xae,0x2ff],[0x388,0x482],[0x48a,0x52f],[0x2002,0x203f],[0x20a0,0x20c0]].flatMap(([from,to])=>Array.from({length:to-from+1},(_,i)=>from+i));
+ const normal=similarityNormal(kept.map(unit=>'a'+String.fromCharCode(unit)).join('')+'a');
+ for(const [i,unit] of kept.entries())plain[unit]=normal.charCodeAt(2*i+1);
+ plain[0xad]=DROPPED;
 }
-export function similarPassage(rows,original,{threshold=SIMILARITY_THRESHOLD,margin=SIMILARITY_MARGIN}={}){
- const key=similarityNormal(original);if(key.length<30||key.length>10000)return null;
- const candidates=[];
- for(let i=0;i<rows.length;i++){
-  if(!/[\p{L}\p{N}]/u.test(rows[i].text))continue;
-  let text='';for(let j=i;j<rows.length&&j<i+30;j++){
-   text+=(j===i?'':'\n')+rows[j].text;const length=similarityNormal(text).length;
-   if(length>key.length/(threshold-margin))break;
-   if(length>=key.length*(threshold-margin)&&/[\p{L}\p{N}]/u.test(rows[j].text))candidates.push({start:rows[i].index,end:rows[j].index,similarity:characterSimilarity(text,original,threshold-margin)});
+// A reusable buffer of normalized UTF-16 units.
+class Units{
+ constructor(){this.text='';this.length=0;this.units=new Uint16Array(0);this.reserve(1024);}
+ reserve(size){
+  if(size<=this.units.length)return;
+  const units=new Uint16Array(2*size);units.set(this.units);
+  this.units=units;this.pairs=new Int32Array(units.buffer);this.bytes=Buffer.from(units.buffer);
+ }
+ // Writes the normalized text at `at` and returns its end.
+ append(text,at){
+  const end=at+text.length;this.reserve(end);
+  const {units,pairs}=this;let i=at,to=at,last=SPACE;
+  this.bytes.write(text,2*at,'utf16le');
+  while(i<end){
+   // Printable ASCII without a double space stays as it is: two units a step.
+   if(to===i&&i%2===0){
+    while(i+1<end){
+     const pair=pairs[i>>1];
+     if(((pair|(pair-0x200020)&0x80008000)&0xff80ff80)!==0||pair===0x200020||last===SPACE&&(pair&0xffff)===SPACE)break;
+     last=pair>>>16;i+=2;
+    }
+    to=i;if(i===end)break;
+   }
+   const unit=plain[units[i++]];
+   if(unit===0){const normal=similarityNormal(text);this.reserve(at+normal.length);this.bytes.write(normal,2*at,'utf16le');return at+normal.length;}
+   if(unit===DROPPED||unit===SPACE&&last===SPACE)continue;
+   units[to++]=last=unit;
+  }
+  return to>at&&last===SPACE?to-1:to;
+ }
+ // Successive calls often repeat a text, so the last one is kept.
+ load(text){if(text!==this.text){this.text='';this.length=0;this.length=this.append(text,0);this.text=text;}return this.length;}
+}
+const query=new Units(),passage=new Units(),searched=new Units();
+
+let reach=new Int32Array(256);
+// Edit distance between a[from,from+n) and b[0,m), or Infinity above the limit.
+// reach[k] is how far into a diagonal k gets with e edits (Ukkonen, Myers), so
+// work grows with the square of the limit and not with the text length.
+// Diagonals that cannot return to the end within the edits left are skipped.
+function editDistance(a,from,n,b,m,limit){
+ const delta=m-n,zero=limit+1;if(!(Math.abs(delta)<=limit))return Infinity;
+ if(reach.length<2*limit+3)reach=new Int32Array(4*limit+3);
+ reach.fill(-1,0,2*limit+3);
+ for(let e=0;e<=limit;e++){
+  const spare=limit-e,first=Math.max(-e,delta-spare,-n),final=Math.min(e,delta+spare,m);
+  let below=reach[first+zero-1];
+  for(let k=first;k<=final;k++){
+   const at=k+zero,same=reach[at],above=reach[at+1],end=n<m-k?n:m-k;
+   let i=e===0?0:same+1;if(above+1>i)i=above+1;if(below>i)i=below;if(i>end)i=end;
+   while(i<end&&a[from+i]===b[i+k])i++;
+   if(k===delta&&i===n)return e;
+   below=same;reach[at]=i;
   }
  }
- candidates.sort((a,b)=>b.similarity-a.similarity);
- const best=candidates[0];return best?.similarity>=threshold&&best.similarity-(candidates[1]?.similarity??0)>=margin?best:null;
+ return Infinity;
+}
+function similarity(a,from,n,b,m,threshold){
+ const length=Math.max(n,m);if(!length)return 1;
+ const distance=editDistance(a,from,n,b,m,Math.min(length,Math.floor((1-threshold)*length+1e-8)));
+ return distance===Infinity?0:1-distance/length;
+}
+export function characterSimilarity(left,right,threshold=SIMILARITY_THRESHOLD){
+ const n=passage.load(left),m=query.load(right);
+ return similarity(passage.units,0,n,query.units,m,threshold);
+}
+
+const wording=/[\p{L}\p{N}]/u;
+// The last searched rows, joined by spaces: a line break is a boundary for NFC
+// and for whitespace, so normalizing row by row equals normalizing the run.
+let texts=[],starts=[],ends=[],worded=[];
+function loadRows(rows){
+ if(rows.length===texts.length&&rows.every((row,i)=>row.text===texts[i]))return;
+ texts=[];starts=[];ends=[];worded=[];let used=0;
+ for(const {text} of rows){
+  const start=used?used+1:0,end=searched.append(text,start);
+  if(end>start){if(used)searched.units[used]=SPACE;used=end;}
+  starts.push(start);ends.push(used);worded.push(wording.test(text));
+ }
+ texts=rows.map(row=>row.text);
+}
+// One edit removes at most three trigrams, so a run that shares too few with a
+// long query cannot reach the threshold. Hashing only overstates the overlap.
+const TRIGRAM_QUERY=400,unmatched=new Int32Array(4096);
+const trigram=(units,i)=>(units[i]*0x9e5^units[i+1]*0x1f3^units[i+2])&4095;
+export function similarPassage(rows,original,{threshold=SIMILARITY_THRESHOLD,margin=SIMILARITY_MARGIN}={}){
+ const m=query.load(original),key=query.units;if(m<30||m>10000)return null;
+ loadRows(rows);
+ const units=searched.units,floor=threshold-margin,trigrams=m>=TRIGRAM_QUERY,needed=(1-3*(1-floor))*m-2.001;
+ if(trigrams)for(let i=0;i+2<m;i++)unmatched[trigram(key,i)]++;
+ let best=null,second=0,stop=0,shared=0,from=0,to=0;
+ for(let i=0;i<rows.length;i++){
+  if(!worded[i])continue;
+  // Rows i to stop-1 are the longest run from row i that is not too long.
+  const start=starts[i];stop=Math.max(stop,i);
+  while(stop<rows.length&&stop<i+30&&ends[stop]-start<=m/floor)stop++;
+  if(stop===i||ends[stop-1]-start<m*floor)continue;
+  if(trigrams){
+   while(from<start&&from<to)if(++unmatched[trigram(units,from++)]>0)shared--;
+   if(from<start)from=to=start;
+   for(const end=ends[stop-1]-2;to<end;to++)if(unmatched[trigram(units,to)]-->0)shared++;
+   if(shared<needed)continue;
+  }
+  for(let j=i;j<stop;j++){
+   const n=ends[j]-start;if(!worded[j]||n<m*floor)continue;
+   // Below the best score by more than the margin, the exact score is irrelevant.
+   const score=similarity(units,start,n,key,m,best?Math.max(floor,best.similarity-Math.max(margin,0)-1e-9):floor);
+   if(!best||score>best.similarity){second=best?.similarity??0;best={start:rows[i].index,end:rows[j].index,similarity:score};}
+   else if(score>second)second=score;
+  }
+ }
+ if(trigrams){while(from<to)unmatched[trigram(units,from++)]++;for(let i=0;i+2<m;i++)unmatched[trigram(key,i)]=0;}
+ return best?.similarity>=threshold&&best.similarity-second>=margin?best:null;
 }
 
 export function singleWordDifference(left,right) {
