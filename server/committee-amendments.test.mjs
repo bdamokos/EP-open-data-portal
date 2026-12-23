@@ -427,6 +427,19 @@ test('a parser upgrade checks committee lists without a file once, even behind a
   assert.equal(fetched.length,19);
 });
 
+test('only a fresh answer about the same evidence counts as a check of a committee list',async t=>{
+  const x=setup(t);steppedClock(x);roster(x);
+  const id='AGRI-AM-980000',key='amendment:list:'+id,work=exactDocument(id,{is_realized_by:[]}),saved=()=>x.store.source(x.generation,key).work;
+  let fetched=0;x.worker.fetchRecord=async endpoint=>{assert.equal(endpoint,'/documents/'+id);fetched++;return {payload:{data:[work]},fetchedAt:at};};
+  const prepare=fetchedAt=>prepareCommitteeList(x.worker,x.generation,work,fetchedAt,'/documents/'+id);
+  prepare(at);x.store.putSource(x.generation,key,'amendment-list',{...saved(),extraction:{amendments:[],gaps:[],language:'en',fetchedAt:at,parserVersion:'10'}},at);
+  // Preparing the list from its saved document says nothing new about the source.
+  prepare(at);assert.equal(saved().parserMetadataObservation,undefined);
+  await drain(x);assert.equal(fetched,1);assert.equal(saved().parserMetadataObservation.retryAt,null);
+  prepare(at);await drain(x);assert.equal(fetched,1);
+  prepare('2026-10-31T08:40:00.000Z');await drain(x);assert.equal(fetched,2);
+});
+
 test('a dossier reaches a list whose repeated discovery had no room',async t=>{
   const x=setup(t);steppedClock(x);roster(x);
   const draft='AGRI-PR-970000',list='AGRI-AM-970000',procedure='2024-0318',works={[draft]:exactDocument(draft,{inverse_foresees_change_of:['eli/dl/doc/'+list]}),[list]:exactDocument(list,{foresees_change_of:['eli/dl/doc/'+draft]})};
