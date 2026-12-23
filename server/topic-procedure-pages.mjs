@@ -15,6 +15,9 @@ export function pageParserDigest(files=PARSER_FILES){
  try{const hash=createHash('sha256');for(const file of files)hash.update(readFileSync(new URL(file,import.meta.url)));return hash.digest('hex').slice(0,16);}
  catch{return randomUUID();} // An unidentified parser matches no earlier result.
 }
+// Taken when the parser itself is loaded, so an edit while a process runs
+// cannot label the old parser's results as the new one's.
+const PARSER=pageParserDigest();
 // The cache writer renames a new file into place, so a replacement has another
 // inode even when its size and times are the same.
 const fileStamp=(parser,s)=>[parser,s.size,s.mtimeNs,s.ctimeNs,s.ino].join(':');
@@ -33,7 +36,7 @@ function recall(row,stamp){
 }
 // Yields procedure pages in directory order, which decides the first assignment
 // and the first concept source. Unreadable files and invalid JSON throw.
-export async function* topicProcedurePages(store,directory,{parser=pageParserDigest(),batch=500}={}){
+export async function* topicProcedurePages(store,directory,{parser=PARSER,batch=500}={}){
  const names=await readdir(directory).catch(()=>null);if(!names)return;
  const files=names.filter(name=>name.endsWith('.json'));
  const get=store.db.prepare('SELECT stamp,body FROM topic_page_memo WHERE file=?'),put=store.db.prepare('INSERT OR REPLACE INTO topic_page_memo VALUES (?,?,?)'),remove=store.db.prepare('DELETE FROM topic_page_memo WHERE file=?');
