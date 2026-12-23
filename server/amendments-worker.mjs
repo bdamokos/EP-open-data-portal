@@ -3,7 +3,7 @@ import {requireDistributionIdentity,nativeDistributionText} from './ep-distribut
 import {docxParts} from './document-text.mjs';
 import {upcomingAgenda} from './upcoming-amendments.mjs';
 import {confirmSourceRejection,SOURCE_RECHECK_MS} from './source-retry.mjs';
-import {committeeDiscoveryTask,rebuildCommitteeList} from './committee-amendments-worker.mjs';
+import {committeeDiscoveryTask,enqueueCommitteeDocument,rebuildCommitteeList} from './committee-amendments-worker.mjs';
 import {sittingConfirmationDay,sittingOutcomesComplete,sittingSnapshotConfirmed} from './refresh-policy.mjs';
 import https from 'node:https';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
@@ -23,7 +23,7 @@ import {sanitizeFreshDocument} from './document-detail-routing.mjs';
 import { motionSourceKey } from './motion-outcomes.mjs';
 import { runAmendmentWorkSlice } from './amendment-work-slices.mjs';
 import {amendmentSourceStore} from './amendment-source-store.mjs';
-import {amendmentListSettled,amendmentMetadataCheckDays} from './amendment-refresh-policy.mjs';
+import {amendmentListSettled,amendmentMetadataCheckDays,distributionFingerprint,parserMetadataObservation} from './amendment-refresh-policy.mjs';
 import {extractAmendmentsOffThread,extractionTurn,endExtractionTurn} from './amendment-extraction-thread.mjs';
 import {performance} from 'node:perf_hooks';
 import { userAgent } from './user-agent.mjs';
@@ -31,7 +31,6 @@ import {upstreamResponseError} from './odp.mjs';
 const DAY=86400000;
 const sourceKey=id=>'amendment:list:'+id;
 const samePublishedDescriptor=(left,right)=>sameDocxDescriptor(left,right)&&Boolean(left?.issued)===Boolean(right?.issued);
-const distributionFingerprint=evidence=>createHash('sha256').update(JSON.stringify(evidence || null)).digest('hex');
 const rosterKey=date=>'amendment:roster:'+date;
 const memberDirectoryRevision=work=>createHash('sha256').update(JSON.stringify([work.nameVersion,
   [...work.members].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0).map(({id,givenName,familyName})=>[id,givenName,familyName]),
@@ -127,8 +126,8 @@ function saveVerifiedList(worker,generation,target,candidate,list,evidence,{pars
   // Pin a per-list detail observation independently of parent feed refreshes.
   // Expanded parent metadata must not postpone the occasional exact check.
   const metadataCheckedAt=evidence.basis==='list-detail'?evidence.fetchedAt:prior?.work.metadataCheckedAt || prior?.work.relationshipEvidence?.fetchedAt || evidence.fetchedAt;
-  const parserMetadataObservation=parserUpgrade&&distributionEvidence.state!=='available'?{parserVersion:AMENDMENT_EXTRACTION_VERSION,fingerprint:distributionFingerprint(distributionEvidence),retryAt:distributionEvidence.state==='unavailable'?worker.clock()+DAY:null}:null;
-  const projected={...projectDocument(list),targetDocumentId:target,files,distributionEvidence,...(reportWording?{reportWording}:{}),lastConfirmedAt,metadataCheckedAt,...(prior?.work.sourceRetentionRetryAt?{sourceRetentionRetryAt:prior.work.sourceRetentionRetryAt}:{}),...(parserMetadataObservation?{parserMetadataObservation}:{}),relationshipEvidence:{...evidence,targetReference:'eli/dl/doc/'+target,listReference:candidate.reference,fingerprint:candidate.fingerprint},...(prior?.work.authorNames?{authorNames:prior.work.authorNames}:{}),...(prior?.work.extraction?{extraction:proposerDatedExtraction(worker.store,generation,prior.work)}:{}),...(prior?.work.wordingRefreshFailure?{wordingRefreshFailure:prior.work.wordingRefreshFailure}:{})};
+  const observation=parserUpgrade&&distributionEvidence.state!=='available'?parserMetadataObservation(distributionEvidence,worker.clock()):null;
+  const projected={...projectDocument(list),targetDocumentId:target,files,distributionEvidence,...(reportWording?{reportWording}:{}),lastConfirmedAt,metadataCheckedAt,...(prior?.work.sourceRetentionRetryAt?{sourceRetentionRetryAt:prior.work.sourceRetentionRetryAt}:{}),...(observation?{parserMetadataObservation:observation}:{}),relationshipEvidence:{...evidence,targetReference:'eli/dl/doc/'+target,listReference:candidate.reference,fingerprint:candidate.fingerprint},...(prior?.work.authorNames?{authorNames:prior.work.authorNames}:{}),...(prior?.work.extraction?{extraction:proposerDatedExtraction(worker.store,generation,prior.work)}:{}),...(prior?.work.wordingRefreshFailure?{wordingRefreshFailure:prior.work.wordingRefreshFailure}:{})};
   const retainedAt=prior?.fetchedAt || evidence.fetchedAt;
   worker.store.putSource(generation,sourceKey(candidate.id),'amendment-list',projected,retainedAt);
   reconcileAmendmentDocumentGap(worker,generation,candidate.id,{work:projected,fetchedAt:retainedAt});
@@ -301,13 +300,16 @@ export function amendmentParserUpgradeDue(store,generation) {
 }
 export function prepareAmendmentParserUpgrade(worker,generation) {
   if(!amendmentParserUpgradeDue(worker.store,generation))return;
+  // Looking for an outdated list can read every list. A pending job already will.
+  const key=parserUpgradeKey+':'+AMENDMENT_EXTRACTION_VERSION;
+  if(worker.store.db.prepare('SELECT 1 FROM amendment_jobs WHERE generation=? AND key=? AND done=0').get(generation,key))return;
   const outdated=worker.store.db.prepare("SELECT 1 FROM sources WHERE generation=? AND kind='amendment-list' AND json_type(body,'$.extraction')='object' AND COALESCE(json_extract(body,'$.extraction.parserVersion'),'')<>? LIMIT 1").get(generation,AMENDMENT_EXTRACTION_VERSION);
   if(!outdated) {
     worker.store.putSource(generation,parserUpgradeKey,'amendment-parser-upgrade',{parserVersion:AMENDMENT_EXTRACTION_VERSION,sourceRevision:worker.store.get(amendmentParserSourceRevisionKey) || 0},new Date(worker.clock()).toISOString());
     return;
   }
   const throughKey=worker.store.db.prepare("SELECT MAX(key) AS key FROM sources WHERE generation=? AND kind='amendment-list'").get(generation)?.key || '';
-  enqueueAmendment(worker.store,generation,parserUpgradeKey+':'+AMENDMENT_EXTRACTION_VERSION,'amendment-parser-upgrade',{afterKey:'',throughKey,sourceRevision:worker.store.get(amendmentParserSourceRevisionKey) || 0},110,true,{deferOnCapacity:true});
+  enqueueAmendment(worker.store,generation,key,'amendment-parser-upgrade',{afterKey:'',throughKey,sourceRevision:worker.store.get(amendmentParserSourceRevisionKey) || 0},110,true,{deferOnCapacity:true});
 }
 // Cold parser-upgrade downloads are paced across worker runs, restarts and
 // writer handoffs by a bounded history kept beside the index generations. A
@@ -375,10 +377,9 @@ async function runParserUpgradeSlice(worker,task) {
       // This pass uses retained list identities directly. Report-link upgrades,
       // their daily cap and unavailable target endpoints cannot block it.
       const extract=Boolean(currentDocxDescriptor(list));
-      if(list.scope==='committee'&&!extract){
-        const endpoint='/documents/'+listId;return enqueueAmendment(store,generation,endpoint,'document',{endpoint},103,true,{deferOnCapacity:true});
-      }
-      const admitted=admitAmendmentList(store,generation,extract?'amendment:extract:'+listId:linkedListKey(targetDocumentId,listId),extract?'amendment-extract':'amendment-list-detail',{listId,targetDocumentId,parserUpgrade:true},extract?112:115);
+      const admitted=list.scope==='committee'&&!extract
+        ?enqueueCommitteeDocument(worker,generation,'/documents/'+listId)
+        :admitAmendmentList(store,generation,extract?'amendment:extract:'+listId:linkedListKey(targetDocumentId,listId),extract?'amendment-extract':'amendment-list-detail',{listId,targetDocumentId,parserUpgrade:true},extract?112:115);
       if(!admitted)store.db.prepare('UPDATE amendment_jobs SET retry_at=? WHERE generation=? AND key=?').run(worker.clock()+60_000,generation,task.key);
       return admitted;
     },

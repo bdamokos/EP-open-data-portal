@@ -9,8 +9,8 @@ import {ActivityWorker} from './activity-index-worker.mjs';
 import {unthrottledUpstream} from './test-support/upstream.mjs';
 import {projectProcedure,projectDocument} from './activity-index-model.mjs';
 import {committeeAmendmentReference,committeeDiscoveryReferences,committeeTargetRelationship,committeeProcedureIds} from './committee-amendments.mjs';
-import {prepareCommitteeList,scheduleCommitteeDiscovery,prepareCommitteeAmendments} from './committee-amendments-worker.mjs';
-import {amendmentTask,rebuildAmendmentTarget} from './amendments-worker.mjs';
+import {prepareCommitteeList,scheduleCommitteeDiscovery,prepareCommitteeAmendments,committeePreparationDue} from './committee-amendments-worker.mjs';
+import {amendmentTask,rebuildAmendmentTarget,prepareAmendmentParserUpgrade,amendmentParserUpgradeDue} from './amendments-worker.mjs';
 import {amendmentById,amendmentsPage,amendmentContributors,amendmentProcedureTargets,saveAmendmentRows,nextAmendmentTask,enqueueAmendment,amendmentReadVersion,committeeAmendmentIndexVersion,amendmentGeneration} from './amendments-store.mjs';
 import {amendmentReference,amendmentQuery,currentDocxDescriptor,amendmentProposerDate} from './amendments.mjs';
 import {extractAmendments,AMENDMENT_EXTRACTION_VERSION} from './amendment-documents.mjs';
@@ -41,6 +41,7 @@ function archive(entry) {
   const central=Buffer.concat(directory),end=Buffer.alloc(22);end.writeUInt32LE(0x06054b50);end.writeUInt16LE(2,8);end.writeUInt16LE(2,10);end.writeUInt32LE(central.length,12);end.writeUInt32LE(offset,16);
   return Buffer.concat([...locals,central,end]);
 }
+const endpointOf=id=>(id.includes('-AM-')?'/documents/':'/committee-documents/')+id;
 function setup(t) {
   const directory=mkdtempSync(path.join(tmpdir(),'committee-amendments-')),store=new ActivityStore(directory,{clock:()=>Date.parse(at)});
   assert(store.acquire());const {generation}=store.beginCycle();const calls=[];
@@ -345,6 +346,140 @@ test('blocked committee producers cannot outlast their delay and starve the depe
     await x.worker.task(task);now+=1000;assert(x.store.renew());
   }
   assert.fail('No dependency ran in 200 turns');
+});
+
+// Repeats what a production run does with the amendment queue, a minute apart,
+// until nothing is pending or due.
+function steppedClock(x) {
+  let now=Date.parse(at),monotonic=0;x.store.clock=x.worker.clock=()=>now;x.worker.monotonic=()=>monotonic;x.worker.runDeadline=Infinity;
+  x.advance=ms=>{for(let left=ms;left>0;left-=60_000){const step=Math.min(left,60_000);now+=step;monotonic+=step;assert(x.store.renew());}};
+}
+async function drain(x) {
+  const count=where=>x.store.db.prepare('SELECT COUNT(*) n FROM amendment_jobs WHERE generation=?'+where).get(x.generation).n;
+  let rounds=0;
+  for(;rounds<60&&(count(' AND done=0')||committeePreparationDue(x.store,x.generation)||amendmentParserUpgradeDue(x.store,x.generation));rounds++) {
+    prepareAmendmentParserUpgrade(x.worker,x.generation);prepareCommitteeAmendments(x.worker,x.generation);
+    for(let task,turns=0;(task=nextAmendmentTask(x.store,x.generation));) {
+      assert(turns++<2000,'A run must not spin on jobs that cannot advance');
+      await x.worker.task(task);x.worker.checkpointContinuations(x.generation,{includeCore:false});
+      assert(count('')<=216,'The queue stays bounded');
+      assert(count(" AND kind LIKE 'amendment-committee-%'")<=200,'Waiting jobs never take follow-up slots');
+    }
+    x.advance(60_000);
+  }
+  assert(rounds<60,'Draining ends');assert.equal(count(' AND done=0'),0,'No job is left waiting');
+}
+const exactDocument=(id,work)=>({id:'eli/dl/doc/'+id,identifier:id,document_date:day,parliamentary_term:'org/ep-10',work_type:'def/ep-document-types/'+(id.startsWith('AGRI-PR-')?'REPORT_PARLIAMENTARY_COMMITTEE_DRAFT':'AMENDMENT_LIST'),...work});
+
+test('a queue already full of waiting committee jobs drains, stays bounded and lets the parser upgrade finish',async t=>{
+  const x=setup(t);steppedClock(x);
+  roster(x);const list=seed(x),listKey='amendment:list:'+list.identifier;
+  x.store.putSource(x.generation,listKey,'amendment-list',{...list,extraction:{...list.extraction,parserVersion:'10'}},at);x.store.db.exec('DELETE FROM amendment_jobs');
+  // Forty missing drafts exceed the follow-up slots, and each names a list whose
+  // own discovery leads back to the draft.
+  const insert=x.store.db.prepare('INSERT INTO amendment_jobs(generation,key,kind,body,priority) VALUES (?,?,?,?,?)'),drafts=Array.from({length:40},(_,n)=>'AGRI-PR-'+(900000+n));
+  for(let n=0;n<200;n++)insert.run(x.generation,'amendment:committee-discover:/procedures/2024-0318:'+n,'amendment-committee-discover',
+    JSON.stringify({endpoint:'/procedures/2024-0318',references:[0,1,2].map(part=>({id:drafts[(n+part*13)%40]})),offset:0,procedureIds:['2024-0318'],source:{}}),105);
+  // The saved reserve must still find its way into a queue above its usual cap.
+  const reserved=Array.from({length:5},(_,n)=>'AGRI-PR-'+(950000+n));
+  x.store.putSource(x.generation,'amendment:continuations','amendment-continuations',{tasks:reserved.map(id=>({key:'/committee-documents/'+id,kind:'document',body:JSON.stringify({endpoint:'/committee-documents/'+id}),priority:103,attempts:0,retry_at:0,error:null}))},at);
+  const fetched=[];
+  x.worker.fetchRecord=async endpoint=>{
+    const id=endpoint.split('/').at(-1),number=id.slice(-6);fetched.push(id);
+    if(endpoint.startsWith('/procedures/'))return {payload:{data:[{id:'eli/dl/proc/'+id,process_id:id,consists_of:[]}]},fetchedAt:at};
+    return {payload:{data:[exactDocument(id,id.startsWith('AGRI-PR-')?{inverse_foresees_change_of:['eli/dl/doc/AGRI-AM-'+number]}:{foresees_change_of:['eli/dl/doc/AGRI-PR-'+number]})]},fetchedAt:at};
+  };
+  await drain(x);
+  for(const id of [...drafts,...reserved].flatMap(id=>[id,id.replace('-PR-','-AM-')]))assert.equal(fetched.filter(value=>value===id).length,1,id);
+  assert.equal(committeePreparationDue(x.store,x.generation),false,'Every refused discovery has been repeated');
+  assert.equal(x.store.source(x.generation,listKey).work.extraction.parserVersion,AMENDMENT_EXTRACTION_VERSION);
+  assert.equal(amendmentParserUpgradeDue(x.store,x.generation),false);
+});
+
+test('a parser upgrade checks committee lists without a file once, even behind a full queue',async t=>{
+  const x=setup(t);steppedClock(x);roster(x);
+  // More lists than follow-up slots. The source omits the files of the first
+  // half, declares none for the rest, and has refused one list before.
+  const lists=Array.from({length:40},(_,n)=>'AGRI-AM-'+(960000+n)),refused=lists[5],work=(id,n)=>exactDocument(id,{foresees_change_of:['eli/dl/doc/'+id.replace('-AM-','-PR-')],...(n<20?{}:{is_realized_by:[]})});
+  for(const [n,id] of lists.entries()) {
+    prepareCommitteeList(x.worker,x.generation,work(id,n),at,'/documents/'+id);
+    const saved=x.store.source(x.generation,'amendment:list:'+id).work;assert(saved,id);
+    x.store.putSource(x.generation,'amendment:list:'+id,'amendment-list',{...saved,extraction:{amendments:[],gaps:[],language:'en',fetchedAt:at,parserVersion:'10'}},at);
+  }
+  x.store.db.prepare('INSERT INTO refresh_gaps(generation,key,kind,body,error) VALUES (?,?,?,?,?)').run(x.generation,'/documents/'+refused,'document','{}','Not found.');
+  x.store.db.exec('DELETE FROM amendment_jobs');
+  const insert=x.store.db.prepare('INSERT INTO amendment_jobs(generation,key,kind,body,priority) VALUES (?,?,?,?,?)');
+  for(let n=0;n<200;n++)insert.run(x.generation,'amendment:committee-discover:/procedures/2024-0318:'+n,'amendment-committee-discover',JSON.stringify({endpoint:'/procedures/2024-0318',references:[{id:'AGRI-PR-'+(900000+n%40)}],offset:0,procedureIds:['2024-0318'],source:{}}),105);
+  let fetched=[];
+  x.worker.fetchRecord=async endpoint=>{
+    const id=endpoint.split('/').at(-1),n=lists.indexOf(id);if(n>=0)fetched.push(id);
+    if(endpoint.startsWith('/procedures/'))return {payload:{data:[{id:'eli/dl/proc/'+id,process_id:id,consists_of:[]}]},fetchedAt:at};
+    return {payload:{data:[n<0?exactDocument(id,{}):work(id,n)]},fetchedAt:new Date(x.store.clock()).toISOString()};
+  };
+  await drain(x);
+  const checkable=lists.filter(id=>id!==refused);
+  assert.deepEqual(fetched.sort(),checkable);
+  assert.equal(x.store.source(x.generation,'amendment:list:'+lists[0]).work.extraction.parserVersion,'10','Retained wording survives the check');
+  // The daily preparation rewrites every list from its saved document. Only
+  // omitted files are worth asking for again.
+  x.advance(86400000);fetched=[];await drain(x);
+  assert.deepEqual([...new Set(fetched)].sort(),checkable.filter(id=>lists.indexOf(id)<20));
+  assert.equal(fetched.length,19);
+});
+
+test('only a fresh answer about the same evidence counts as a check of a committee list',async t=>{
+  const x=setup(t);steppedClock(x);roster(x);
+  const id='AGRI-AM-980000',key='amendment:list:'+id,work=exactDocument(id,{is_realized_by:[]}),saved=()=>x.store.source(x.generation,key).work;
+  let fetched=0;x.worker.fetchRecord=async endpoint=>{assert.equal(endpoint,'/documents/'+id);fetched++;return {payload:{data:[work]},fetchedAt:at};};
+  const prepare=fetchedAt=>prepareCommitteeList(x.worker,x.generation,work,fetchedAt,'/documents/'+id);
+  prepare(at);x.store.putSource(x.generation,key,'amendment-list',{...saved(),extraction:{amendments:[],gaps:[],language:'en',fetchedAt:at,parserVersion:'10'}},at);
+  // Preparing the list from its saved document says nothing new about the source.
+  prepare(at);assert.equal(saved().parserMetadataObservation,undefined);
+  await drain(x);assert.equal(fetched,1);assert.equal(saved().parserMetadataObservation.retryAt,null);
+  prepare(at);await drain(x);assert.equal(fetched,1);
+  prepare('2026-10-31T08:40:00.000Z');await drain(x);assert.equal(fetched,2);
+});
+
+test('a dossier reaches a list whose repeated discovery had no room',async t=>{
+  const x=setup(t);steppedClock(x);roster(x);
+  const draft='AGRI-PR-970000',list='AGRI-AM-970000',procedure='2024-0318',works={[draft]:exactDocument(draft,{inverse_foresees_change_of:['eli/dl/doc/'+list]}),[list]:exactDocument(list,{foresees_change_of:['eli/dl/doc/'+draft]})};
+  x.worker.fetchRecord=async endpoint=>{const id=endpoint.split('/').at(-1);assert(works[id],endpoint);return {payload:{data:[works[id]]},fetchedAt:at};};
+  for(const id of [draft,list])await x.worker.task({generation:x.generation,key:endpointOf(id),kind:'document',body:{endpoint:endpointOf(id)}});
+  await drain(x);
+  assert.deepEqual(x.store.source(x.generation,'amendment:list:'+list).work.procedureIds,[]);
+  // Today's preparation is done, and waiting jobs leave no room for the draft's own discovery.
+  x.store.db.exec('DELETE FROM amendment_jobs');
+  const insert=x.store.db.prepare('INSERT INTO amendment_jobs(generation,key,kind,body,priority) VALUES (?,?,?,?,?)');
+  for(let n=0;n<200;n++)insert.run(x.generation,'amendment:committee-discover:'+n,'amendment-committee-discover',JSON.stringify({endpoint:'/procedures/'+procedure,references:[{id:draft}],offset:0,procedureIds:[procedure],source:{}}),105);
+  await x.worker.task(nextAmendmentTask(x.store,x.generation));
+  assert(x.store.get('committeeDiscoveryPending'),'The refused discovery is recorded');
+  await drain(x);
+  assert.deepEqual(x.store.source(x.generation,'amendment:list:'+list).work.procedureIds,[procedure]);
+});
+
+test('jobs waiting for a shared rebuild cannot fill the queue against it',async t=>{
+  const x=setup(t);let now=Date.parse(at);x.store.clock=x.worker.clock=()=>now;
+  x.store.db.prepare('INSERT OR REPLACE INTO amendment_dependency_bootstrap VALUES (?,?,?,1)').run(x.generation,'lists','');
+  const insert=x.store.db.prepare('INSERT INTO amendment_jobs(generation,key,kind,body,priority) VALUES (?,?,?,?,?)');
+  for(let n=1;n<=200;n++) {
+    x.store.putSource(x.generation,'amendment:member:'+n,'amendment-member',{id:String(n),givenName:'Example',familyName:'Member '+n},at);
+    insert.run(x.generation,'amendment:member:'+n,'amendment-member',JSON.stringify({id:String(n),targets:[],profileStored:true}),107);
+  }
+  for(let round=0;round<3;round++) {
+    for(let task,turns=0;(task=nextAmendmentTask(x.store,x.generation));) {assert(turns++<1000);await x.worker.task(task);}
+    now+=60_000;assert(x.store.renew());
+  }
+  assert.equal(x.store.db.prepare('SELECT COUNT(*) n FROM amendment_jobs WHERE done=0').get().n,0);
+});
+
+test('a pending parser upgrade is not searched for again on every run',t=>{
+  const x=setup(t),list=seed(x);
+  x.store.putSource(x.generation,'amendment:list:'+list.identifier,'amendment-list',{...list,extraction:{...list.extraction,parserVersion:'10'}},at);
+  prepareAmendmentParserUpgrade(x.worker,x.generation);
+  const prepare=x.store.db.prepare,scans=[];
+  x.store.db.prepare=function(sql){if(sql.includes('$.extraction.parserVersion'))scans.push(sql);return prepare.call(this,sql);};
+  try {prepareAmendmentParserUpgrade(x.worker,x.generation);}finally {delete x.store.db.prepare;}
+  assert.deepEqual(scans,[]);assert.equal(amendmentParserUpgradeDue(x.store,x.generation),true);
 });
 
 test('an explicit cross-list revision keeps both observations and withholds combined distinct counts',t=>{

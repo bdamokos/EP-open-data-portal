@@ -669,7 +669,7 @@ export class ActivityWorker {
       if(isMotion(projected))this.scheduleMotionOutcomes(generation,projected);
       scheduleAmendments(this,generation,projected,r.fetchedAt,endpoint);
       scheduleCommitteeDiscovery(this,generation,projected,r.fetchedAt,endpoint);
-      prepareCommitteeList(this,generation,projected,r.fetchedAt,endpoint,{rebuild:rebuildAmendmentTarget});
+      prepareCommitteeList(this,generation,projected,r.fetchedAt,endpoint,{rebuild:rebuildAmendmentTarget,checked:true});
     } else if(task.kind==='motion-outcomes') {
       await this.loadMotionOutcomes(task);
     } else if(task.kind==='procedure') {

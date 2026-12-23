@@ -8,6 +8,7 @@ import {distributionEvidenceFor,currentDocxDescriptor,listWordingFreshness,amend
 import {AMENDMENT_EXTRACTION_VERSION} from './amendment-documents.mjs';
 import {AMENDMENT_AUTHOR_NAMES_VERSION,listAuthorResolver,resolveParallelAuthors,authorNameVariants} from './amendment-author-names.mjs';
 import {createAmendmentAuthorResolver} from './amendment-authors.mjs';
+import {parserMetadataObservation} from './amendment-refresh-policy.mjs';
 import {runAmendmentWorkSlice} from './amendment-work-slices.mjs';
 import {sourceStorage,sourcesIndexedBy} from './source-storage.mjs';
 // The shared index has no generation, so each candidate costs a row probe:
@@ -27,7 +28,7 @@ const listKey=id=>'amendment:list:'+id;
 const associationKey=id=>'committee:association:'+id;
 const source=(key,fetchedAt)=>({url:'https://data.europarl.europa.eu/api/v2'+key+'?format=application%2Fld%2Bjson',fetchedAt,language:null});
 const unique=values=>[...new Map(values.map(value=>[JSON.stringify(value),value])).values()];
-function enqueueDocument(worker,generation,endpoint,kind='document') {
+export function enqueueCommitteeDocument(worker,generation,endpoint,kind='document') {
   const store=worker.store;
   // Core retry owners and the extension queue share one source lane. A
   // relationship must not reset an older request's attempts or backoff.
@@ -95,14 +96,14 @@ export async function committeeDiscoveryTask(worker,task,{rebuild}={}) {
       action:yieldOnCapacity(row=>{
         const work=JSON.parse(row.body);
         if(row.key.startsWith('/procedures/')) {
-          if(work.committeeProjectionVersion!==COMMITTEE_AMENDMENTS_VERSION)return enqueueDocument(worker,generation,row.key,'procedure');
+          if(work.committeeProjectionVersion!==COMMITTEE_AMENDMENTS_VERSION)return enqueueCommitteeDocument(worker,generation,row.key,'procedure');
           return scheduleCommitteeDiscovery(worker,generation,work,row.fetched_at,row.key);
         } else if(validCommitteeWork(work)) {
-          if(work.committeeProjectionVersion!==COMMITTEE_AMENDMENTS_VERSION)return enqueueDocument(worker,generation,committeeDocumentEndpoint(work.identifier));
+          if(work.committeeProjectionVersion!==COMMITTEE_AMENDMENTS_VERSION)return enqueueCommitteeDocument(worker,generation,committeeDocumentEndpoint(work.identifier));
           if(scheduleCommitteeDiscovery(worker,generation,work,row.fetched_at,row.key)===false)return false;
           if(committeeListId(work.identifier))prepareCommitteeList(worker,generation,work,row.fetched_at,row.key,{rebuild});
         } else if(/^(?:A|B|RC)-10-/.test(work.identifier||'')) {
-          for(const id of procedureIds(work))if(!store.source(generation,'/procedures/'+id)&&!enqueueDocument(worker,generation,'/procedures/'+id,'procedure'))return false;
+          for(const id of procedureIds(work))if(!store.source(generation,'/procedures/'+id)&&!enqueueCommitteeDocument(worker,generation,'/procedures/'+id,'procedure'))return false;
         }
       }),advance:row=>({afterKey:row.key}),
     });
@@ -121,17 +122,20 @@ export async function committeeDiscoveryTask(worker,task,{rebuild}={}) {
       const association=associate(store,generation,reference.id,{procedureIds:body.procedureIds,draftIds:parentDraft?[parentDraft]:[],evidence:[{...reference,source:body.source,procedureIds:body.procedureIds}]});
       if(old&&validCommitteeWork(old.work)) {
         if(committeeListId(reference.id))prepareCommitteeList(worker,generation,old.work,old.fetchedAt,endpoint,{rebuild});
-        // Propagate a newly proven dossier through an already saved draft.
-        if(committeeDraftId(reference.id)&&association.procedureIds.length&&scheduleCommitteeDiscovery(worker,generation,old.work,old.fetchedAt,endpoint)===false)return false;
+        // Propagate a newly proven dossier through an already saved draft. A
+        // refusal is left to the next preparation: discovery jobs that wait for
+        // each other could fill the queue for good.
+        if(committeeDraftId(reference.id)&&association.procedureIds.length)scheduleCommitteeDiscovery(worker,generation,old.work,old.fetchedAt,endpoint);
       }
       if(old?.work.committeeProjectionVersion===COMMITTEE_AMENDMENTS_VERSION&&worker.clock()-Date.parse(old.fetchedAt)<7*DAY)return;
-      return enqueueDocument(worker,generation,endpoint);
+      return enqueueCommitteeDocument(worker,generation,endpoint);
     }),advance:(_,body)=>({offset:body.offset+1}),
   });
   if(complete)store.finishTask(task);
 }
 
-export function prepareCommitteeList(worker,generation,work,fetchedAt,endpoint,{rebuild}={}) {
+// `checked` marks a fresh answer for this exact list, not a saved document.
+export function prepareCommitteeList(worker,generation,work,fetchedAt,endpoint,{rebuild,checked=false}={}) {
   if(!validCommitteeWork(work)||!committeeListId(work.identifier))return;
   const store=worker.store,id=work.identifier,prior=store.source(generation,listKey(id));
   const association=store.source(generation,associationKey(id))?.work||{};
@@ -141,6 +145,9 @@ export function prepareCommitteeList(worker,generation,work,fetchedAt,endpoint,{
   const metadataSource=source(endpoint,fetchedAt),distributionEvidence=distributionEvidenceFor(work,metadataSource);
   const next={...projectDocument(work),committeeProjectionVersion:COMMITTEE_AMENDMENTS_VERSION,scope:'committee',scopeKey:committeeScopeKey(id),targetDocumentId,targetRelationship,procedureIds:procedures,procedureEvidence:association.evidence||[],committees:sourceCommittees(work),committeeDocumentKind:committeeDocumentKind(target?.work),distributionEvidence,metadataSource,
     ...(prior?.work.extraction?{extraction:prior.work.extraction}:{}),...(prior?.work.authorNames?{authorNames:prior.work.authorNames}:{}),...(prior?.work.wordingRefreshFailure?{wordingRefreshFailure:prior.work.wordingRefreshFailure}:{})};
+  const outdated=next.extraction&&next.extraction.parserVersion!==AMENDMENT_EXTRACTION_VERSION;
+  const observation=checked&&outdated&&!currentDocxDescriptor(next)?parserMetadataObservation(distributionEvidence,worker.clock()):prior?.work.parserMetadataObservation;
+  if(observation)next.parserMetadataObservation=observation;
   store.putSource(generation,listKey(id),'amendment-list',next,fetchedAt);
   if(rebuild)rebuild(worker,generation,next.scopeKey);
   const freshness=listWordingFreshness(next,{parserVersion:AMENDMENT_EXTRACTION_VERSION});
