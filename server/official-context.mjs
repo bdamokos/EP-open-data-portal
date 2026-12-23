@@ -161,6 +161,8 @@ export function visibleDate(value) {
 const summaryStage=value=>/1st reading|first reading|1[eè]re lecture|premi[eè]re lecture/i.test(value)?'first-reading':/proposal|proposition/i.test(value)?'proposal':/Parliament|Parlement/i.test(value)?'parliament-decision':'document';
 const summaryId=node=>node.tag==='a'?String(node.attrs?.['@_href']||'').match(/^\/oeil\/(?:en|fr)\/document-summary\?id=(\d{1,12})$/)?.[1]:null;
 
+// Topic builds remember results of this function until a file in PARSER_FILES
+// (topic-procedure-pages.mjs) changes. Add any new module it uses to that list.
 export function parseProcedurePage(html,reference,language='en') {
   procedureReference(reference);
   const root=mainTree(html),all=nodes(root),heading=all.find(node=>classHas(node,'es_title-h1'));

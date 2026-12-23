@@ -10,13 +10,35 @@ import path from 'node:path';
 import {topicObservationNodes,topicObservationSteps} from './record-topic-observations.mjs';
 import {projectRecordTopics,projectTopicSteps,conceptIdentity,RECORD_TOPICS_VERSION} from './record-topics.mjs';
 import {topicTables,putTopicRecords,finishTopicProjectionBatched} from './topics-store.mjs';
-import {parseProcedurePage} from './official-context.mjs';
+import {topicPageTable,topicProcedurePages} from './topic-procedure-pages.mjs';
 import {sourcesInKeyOrder} from './source-storage.mjs';
 import {activityOnly} from './activity-read-filters.mjs';
 const sourceDate=value=>typeof value==='number'||/^\d{13}$/.test(String(value))?new Date(Number(value)).toISOString():value;
 const normalizeSource=source=>source?{...source,fetchedAt:sourceDate(source.fetchedAt)}:source;
 const fields=['id','identifier','activity_id','activity_date','activity_label','had_activity_type','work_type','document_date','title_dcterms','is_realized_by','creator','workHadParticipation','is_about','isAboutSubjectMatter','inverse_created_a_realization_of','inverse_based_on_a_realization_of','inverse_decided_on_a_realization_of','based_on_a_realization_of','inverse_consists_of','inverse_was_scheduled_in','executed','consists_of','process_type','process_title','label','outside','date','titles','source'];
 const compact=w=>Object.fromEntries(fields.filter(k=>w[k]!==undefined).map(k=>[k,k==='is_realized_by'?(Array.isArray(w[k])?w[k]:[w[k]]).map(e=>({title:e.title})):k==='consists_of'?(Array.isArray(w[k])?w[k]:[w[k]]).map(e=>typeof e==='object'?compact(e):e):k==='outside'?Object.fromEntries(['identifier','date','titles','source','parentIds','participants'].filter(f=>w[k][f]!==undefined).map(f=>[f,w[k][f]])):w[k]]));
+// A record whose procedure page is unread takes that status, and records linked
+// to it follow. Each pass sees its own updates; four passes bound long chains.
+export function* topicStatusSteps(nodes,records,{pendingProcedures,unavailableProcedures}){
+ const writtenQuestion=r=>r.kind==='question'&&!r.id.startsWith('O-');
+ // Other statuses never decide a linked record's, so they stay on disk.
+ const statuses=new Map();
+ for(const r of records.values()){yield;
+  const ids=writtenQuestion(r)?[]:r.procedureIds||[],status=ids.some(id=>pendingProcedures.has(id))?'pending':ids.some(id=>unavailableProcedures.has(id))?'unavailable':null;
+  if(status){r.status=status;records.set(r.id,r);}
+  if(['pending','unavailable','ambiguous'].includes(r.status))statuses.set(r.id,r.status);
+ }
+ for(let pass=0,changed=true;changed&&pass<4;pass++){
+  changed=false;
+  for(const n of nodes){yield;
+   const old=statuses.get(n.id);if(old==='pending'||old==='ambiguous'||writtenQuestion(n))continue;
+   const linked=[...(n.documentIds||[]),...(n.executed||[]),...(n.procedureIds||[]),...(n.procedureEdges||[]).map(e=>e.id),...(n.kind==='question'?records.get(n.id)?.eventIds||[]:[])].map(id=>statuses.get(id));
+   const status=linked.includes('pending')?'pending':linked.includes('unavailable')?'unavailable':old;if(status===old)continue;
+   const r=records.get(n.id);if(!r)continue;
+   r.status=status;records.set(r.id,r);statuses.set(r.id,status);changed=true;
+  }
+ }
+}
 export async function buildTopics(store,{generation=store.get('active'),sourceGeneration=generation,prune=true,cache=process.env.ODP_CACHE_DIR,onProgress=()=>{}}={}){
  onProgress('publication-prep');
  store.assertWriter();topicTables(store.db);topicCollectorTables(store.db);storyTables(store.db);
@@ -87,12 +109,10 @@ export async function buildTopics(store,{generation=store.get('active'),sourceGe
  const node=byId.get(v.id);if(!node||node.reference!==v.reference)continue;const existing=procedureTopics.get(v.id)||{reference:v.reference,assignments:[]};
  for(const c of v.concepts||[]){const identity=conceptIdentity(c.id);if(!identity)continue;existing.assignments.push({concept:concepts.get(identity.key),basis:'initiating-act',steps:[{from:v.id,field:'initiating act',to:v.work},{from:v.work,field:'work_is_about_concept_eurovoc',to:c.id}],sources:[v.source]});}procedureTopics.set(v.id,existing);
  }
- if(cache)for(const file of await readdir(path.join(cache,'official-context-v1')).catch(()=>[]))if(file.endsWith('.json')){
- const raw=JSON.parse(await readFile(path.join(cache,'official-context-v1',file),'utf8')),v=raw.value;if(!v?.html||!v.url?.includes('/procedure-file?'))continue;
- const url=new URL(v.url),reference=url.searchParams.get('reference');if(!reference)continue;let p;try{p=parseProcedurePage(v.html,reference,url.pathname.includes('/fr/')?'fr':'en');}catch{continue;}
- const id=reference.slice(0,9).replace('/','-')+(reference.match(/^\d{4}\/\d{4}([A-Z])/)?.[1]||'');const node=byId.get(id);if(!node||node.reference!==reference)continue;
+ if(cache)for await(const p of topicProcedurePages(store,path.join(cache,'official-context-v1'))){
+ const {reference}=p,id=reference.slice(0,9).replace('/','-')+(reference.match(/^\d{4}\/\d{4}([A-Z])/)?.[1]||'');const node=byId.get(id);if(!node||node.reference!==reference)continue;
  const existing=procedureTopics.get(id)||{reference,assignments:[]};existing.oeilRead=true;
- for(const subject of p.subjects){const key='oeil:'+subject.code,c=concepts.get(key)||{key,scheme:'oeil',role:'topic',uri:v.url+'#subject-'+subject.code,labels:{},source:{url:v.url,fetchedAt:v.fetchedAt}};c.labels[p.language]=subject.label;concepts.set(key,c);if(!existing.assignments.some(a=>a.concept.key===key))existing.assignments.push({concept:c,basis:'direct',steps:[{from:id,field:'OEIL subject',to:subject.code}],sources:[{url:v.url,fetchedAt:v.fetchedAt}]});}procedureTopics.set(id,existing);
+ for(const subject of p.subjects){const key='oeil:'+subject.code,c=concepts.get(key)||{key,scheme:'oeil',role:'topic',uri:p.url+'#subject-'+subject.code,labels:{},source:{url:p.url,fetchedAt:p.fetchedAt}};c.labels[p.language]=subject.label;concepts.set(key,c);if(!existing.assignments.some(a=>a.concept.key===key))existing.assignments.push({concept:c,basis:'direct',steps:[{from:id,field:'OEIL subject',to:subject.code}],sources:[{url:p.url,fetchedAt:p.fetchedAt}]});}procedureTopics.set(id,existing);
  }
  // Persist collector's retained pages independently of its bounded HTTP cache.
  for(const row of store.db.prepare('SELECT id,reference,body FROM topic_procedure_pages').iterate()){
@@ -106,10 +126,7 @@ export async function buildTopics(store,{generation=store.get('active'),sourceGe
  const pendingProcedures=new Set([...referenced].filter(id=>!procedureTopics.get(id)?.oeilRead&&!procedureTopics.get(id)?.oeilUnavailable));
  const unavailableProcedures=new Set([...referenced].filter(id=>procedureTopics.get(id)?.oeilUnavailable));
  const projected=projection.records;
- await topicBatches(store,(function*(){
-  for(const r of projected.values()){yield;if(!(r.kind==='question'&&!r.id.startsWith('O-'))&&(r.procedureIds||[]).some(id=>pendingProcedures.has(id))){r.status='pending';projected.set(r.id,r);}else if(!(r.kind==='question'&&!r.id.startsWith('O-'))&&(r.procedureIds||[]).some(id=>unavailableProcedures.has(id))){r.status='unavailable';projected.set(r.id,r);}}
-  for(let pass=0;pass<4;pass++)for(const n of nodes){yield;const r=projected.get(n.id);if(!r||r.status==='ambiguous'||(n.kind==='question'&&!n.id.startsWith('O-')))continue;const states=[...(n.documentIds||[]),...(n.executed||[]),...(n.procedureIds||[]),...(n.procedureEdges||[]).map(e=>e.id),...(n.kind==='question'&&n.id.startsWith('O-')?r.eventIds||[]:[])].map(id=>projected.get(id)?.status),status=r.status==='pending'||states.includes('pending')?'pending':r.status==='unavailable'||states.includes('unavailable')?'unavailable':null;if(status&&r.status!==status){r.status=status;projected.set(r.id,r);}}
- })());
+ await topicBatches(store,topicStatusSteps(nodes,projected,{pendingProcedures,unavailableProcedures}));
 
  if(!store.renew())throw Error('Activity-index writer lease was lost.');store.assertWriter();store.set('recordTopicProjection',null);
 
@@ -155,4 +172,4 @@ export async function buildTopics(store,{generation=store.get('active'),sourceGe
  return {version:RECORD_TOPICS_VERSION,generation,coverage};
  }finally{clearInterval(heartbeat);store.db.exec('PRAGMA cache_size='+Number(previousCacheSize));}
 }
-export function topicCollectorTables(db){db.exec(`CREATE TABLE IF NOT EXISTS topic_procedure_queue(id TEXT PRIMARY KEY,reference TEXT,next_read INTEGER);CREATE TABLE IF NOT EXISTS topic_procedure_attempts(id TEXT PRIMARY KEY,attempts INTEGER,error TEXT);CREATE INDEX IF NOT EXISTS topic_procedure_due ON topic_procedure_queue(next_read,id);CREATE TABLE IF NOT EXISTS topic_procedure_metadata(id TEXT PRIMARY KEY,body TEXT,url TEXT,fetched_at TEXT);CREATE TABLE IF NOT EXISTS topic_procedure_pages(id TEXT PRIMARY KEY,reference TEXT,body TEXT);`);}
+export function topicCollectorTables(db){db.exec(`CREATE TABLE IF NOT EXISTS topic_procedure_queue(id TEXT PRIMARY KEY,reference TEXT,next_read INTEGER);CREATE TABLE IF NOT EXISTS topic_procedure_attempts(id TEXT PRIMARY KEY,attempts INTEGER,error TEXT);CREATE INDEX IF NOT EXISTS topic_procedure_due ON topic_procedure_queue(next_read,id);CREATE TABLE IF NOT EXISTS topic_procedure_metadata(id TEXT PRIMARY KEY,body TEXT,url TEXT,fetched_at TEXT);CREATE TABLE IF NOT EXISTS topic_procedure_pages(id TEXT PRIMARY KEY,reference TEXT,body TEXT);`);topicPageTable(db);}

@@ -12,6 +12,12 @@ function dataStart(text,open){
  }
  return null;
 }
+// Whether text[at] is escaped: an odd run of backslashes ends just before it.
+// `carried` says that text[start] itself is escaped by the previous chunk.
+function escapedAt(text,start,at,carried){
+ let i=at;while(i>start&&text.charCodeAt(i-1)===92)i--;
+ return ((at-i)%2===1)!==(carried&&i===start);
+}
 export async function* topicCachedWorks(file){
  let header='',source=null,buffer='',envelope='',suffix='',depth=0,string=false,escape=false,started=false,done=false;
  for await(const chunk of createReadStream(file,{encoding:'utf8',highWaterMark:32768})){
@@ -25,13 +31,19 @@ export async function* topicCachedWorks(file){
   }
   let segment=0;
   for(let i=0;i<text.length;i++){
+   if(string){
+    // Strings hold most of the bytes, so jump to the closing quote.
+    let quote=text.indexOf('"',i);
+    while(quote>=0&&escapedAt(text,i,quote,escape)){escape=false;i=quote+1;quote=text.indexOf('"',i);}
+    if(quote<0){escape=escapedAt(text,i,text.length,escape);break;}
+    string=escape=false;i=quote;continue;
+   }
    const c=text[i];
    if(!started){if(c===']'){done=true;suffix=text.slice(i+1);break;}if(/[\s,]/.test(c))continue;if(c!=='{')throw Error('Invalid cached work.');started=true;depth=0;buffer='';segment=i;}
-   if(string){if(escape)escape=false;else if(c==='\\')escape=true;else if(c==='"')string=false;}
-   else if(c==='"')string=true;
+   if(c==='"')string=true;
    else if(c==='{'||c==='[')depth++;
    else if(c==='}'||c===']')depth--;
-   if(!string&&depth===0){const json=buffer+text.slice(segment,i+1);buffer='';started=false;yield {json,source:{url:source.url,fetchedAt:source.fetchedAt}};}
+   if(depth===0){const json=buffer+text.slice(segment,i+1);buffer='';started=false;yield {json,source:{url:source.url,fetchedAt:source.fetchedAt}};}
   }
   if(done)continue;
   if(started)buffer+=text.slice(segment);
