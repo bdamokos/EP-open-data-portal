@@ -19,7 +19,12 @@ export function comparable(value) {
   return value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,comparable(value[key])])):value;
 }
 export const sourceNodeKey=node=>createHash('sha256').update(JSON.stringify(node)).digest('hex');
-const equal=(a,b)=>JSON.stringify(comparable(a))===JSON.stringify(comparable(b));
+// Source nodes are parsed JSON, so equal plain text implies equal sorted text and
+// only reordered or different values need sorting. That would not hold for arrays
+// holding undefined, or for objects with toJSON.
+const equal=(a,b)=>a===b||JSON.stringify(a)===JSON.stringify(b)||JSON.stringify(comparable(a))===JSON.stringify(comparable(b));
+const referencePattern=kind=>new RegExp('^'+(kind==='org'?'':'eli/dl/')+kind+'/([A-Za-z0-9][A-Za-z0-9._-]*)$');
+const referencePatterns=new Map(['event','doc','proc','org'].map(kind=>[kind,referencePattern(kind)]));
 
 // Validate the supplied authority and redundant identifiers before joining.
 export function exactReference(value,kind='event') {
@@ -31,8 +36,7 @@ export function exactReference(value,kind='event') {
     if(!/^https?:\/\/data\.europarl\.europa\.eu\//.test(id))return null;
     try {const url=new URL(id);if(url.search||url.hash||url.username||url.password)return null;id=url.pathname.slice(1);}catch{return null;}
   }
-  const pattern=kind==='org'?/^org\/([A-Za-z0-9][A-Za-z0-9._-]*)$/:new RegExp('^eli/dl/'+kind+'/([A-Za-z0-9][A-Za-z0-9._-]*)$');
-  const match=id.match(pattern);
+  const match=id.match(referencePatterns.get(kind)||referencePattern(kind));
   if(!match||['activity_id','identifier'].some(key=>Object.hasOwn(supplied,key)&&supplied[key]!==match[1]))return null;
   return origin+id;
 }
@@ -77,7 +81,12 @@ export function decisionSourceConflicts(supplied) {
 const invalid=(node,fields)=>Object.entries(fields).flatMap(([field,kind])=>list(node?.[field]).flatMap((value,index)=>exactReference(value,kind)?[]:[{code:'invalid-reference',field,index}]));
 const requestTypes=new Set(['REQUEST_VOTE_SPLIT','REQUEST_VOTE_ROLLCALL','REQUEST_VOTE_SEPARATE']);
 const parser=new XMLParser({preserveOrder:true,ignoreAttributes:true,trimValues:false,parseTagValue:false,processEntities:true});
+// One element holding only text the parser returns unchanged. Control characters
+// stay out because the parser rewrites carriage returns.
+const plainLiteral=/^<partValue>([^<>&\x00-\x1f]*)<\/partValue>$/;
 function literalText(literal) {
+  const plain=plainLiteral.exec(literal);
+  if(plain)return plain[1];
   // Only supplied XML literals are decoded. No HTML or narrative scope parser.
   if(/<!DOCTYPE|<!ENTITY/i.test(literal)||/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9A-Fa-f]+);)/.test(literal)||XMLValidator.validate('<root>'+literal+'</root>')!==true)return null;
   try {const walk=nodes=>nodes.map(node=>Object.entries(node).map(([key,value])=>key==='#text'?String(value):key.startsWith('?')||key==='#comment'?'':Array.isArray(value)?walk(value):'').join('')).join('');return walk(parser.parse('<root>'+literal+'</root>'));}catch{return null;}
