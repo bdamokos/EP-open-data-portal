@@ -8,8 +8,11 @@ export const similarityNormal=s=>s.normalize('NFC').replace(/\u00ad/gu,'').repla
 // and no two units compose. Zero marks any other unit: its text goes through
 // similarityNormal as a whole.
 const SPACE=32,DROPPED=0xffff,plain=new Uint16Array(0x10000);
-for(const [from,to] of [[0x01,0x2ff],[0x388,0x482],[0x48a,0x52f],[0x2002,0x203f],[0x20a0,0x20c0]])for(let unit=from;unit<=to;unit++){
- const normal=similarityNormal('a'+String.fromCharCode(unit)+'a');plain[unit]=normal.length===2?DROPPED:normal.charCodeAt(1);
+{
+ const kept=[[0x01,0xac],[0xae,0x2ff],[0x388,0x482],[0x48a,0x52f],[0x2002,0x203f],[0x20a0,0x20c0]].flatMap(([from,to])=>Array.from({length:to-from+1},(_,i)=>from+i));
+ const normal=similarityNormal(kept.map(unit=>'a'+String.fromCharCode(unit)).join('')+'a');
+ for(const [i,unit] of kept.entries())plain[unit]=normal.charCodeAt(2*i+1);
+ plain[0xad]=DROPPED;
 }
 // A reusable buffer of normalized UTF-16 units.
 class Units{
@@ -42,7 +45,7 @@ class Units{
   return to>at&&last===SPACE?to-1:to;
  }
  // Successive calls often repeat a text, so the last one is kept.
- load(text){if(text!==this.text){this.text='';this.length=this.append(text,0);this.text=text;}return this.length;}
+ load(text){if(text!==this.text){this.text='';this.length=0;this.length=this.append(text,0);this.text=text;}return this.length;}
 }
 const query=new Units(),passage=new Units(),searched=new Units();
 
