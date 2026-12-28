@@ -26,8 +26,6 @@ Bundled data: committee labels from the corporate-bodies API, country labels fro
 - Server routes are read-only. Callers cannot choose an upstream host, supply upstream query text (such as SPARQL) or make the server follow a URL. Endpoints are built from validated identifiers.
 - Requests never forward the caller’s cookies or authorization and never forge an Origin.
 - Join records only by exact identifiers, never by title, tally or name similarity. Keep source URLs, retrieval times and languages. A missing observation is a gap, not a zero, and a missing relationship is unknown, not absent.
-- Use one source writer, one activity-index writer and at most one corpus writer. Page views never start an indexer or a corpus download.
-- Caches, indexes, corpora, recording catalogues, Following data and hosting configuration stay outside Git.
 
 `server/public-data-policy.test.mjs` and `server/public-serving.test.mjs` enforce the routing and configuration boundary.
 
@@ -86,7 +84,7 @@ Every page footer shows `src/components/DataNotice.tsx`: the attribution “© E
 
 ### Outside-speaker countries
 
-The verbatim report (CRE) names an outside speaker’s role. A leader’s country comes from the role only when it also appears in the debate’s places. Otherwise it comes from Wikidata: the exact name must match exactly one human, who must be a politician or office-holder, and the country comes from a dated office or a single citizenship.
+The verbatim report (CRE) names an outside speaker’s role. When the role and the debate’s places don’t establish a leader’s country, it comes from Wikidata (`server/outside-speaker-country.mjs`).
 
 ### Speeches and debates
 
@@ -94,7 +92,7 @@ The verbatim report (CRE) names an outside speaker’s role. A leader’s countr
 - The metadata listing does not reliably expose correction editions or translation manifests; only a full fragment read shows them. Some individually published speeches are missing from API records and whole-sitting reports even though typed speech searches name them; their API detail routes return HTTP 500 with a nested dataset 404. They remain source gaps; see [Development](DEVELOPMENT.md#operations) for importing one.
 - Blue-card questions, answers and reactions share the type `PLENARY_DEBATE_SPEECH`. Classify them from the header label, never the speech body; a `question` element alone does not identify a blue card. English fragments sometimes keep German labels (`Frage`, `Antwort`, `Reaktion`, `blaue Karte`), and machine translation produces labels such as `Blue Carton Response` (French) and `Blue Card issue` (Estonian). A translated Dutch `Blue Card Response` collapses answer and reaction: there, `speech` means reaction.
 - Debate order comes from joining `inverse_consists_of` to the parent’s `consists_of`, sorted by `numbering`. There is no reply-to field, so exchanges are derived.
-- A speech can have contradictory `inverse_consists_of` agenda links. They are narrowed only when the speech documents’ `is_part_of` evidence names one parent by term, date and full CRE item number.
+- A speech can have contradictory `inverse_consists_of` agenda links. The speech documents’ `is_part_of` can settle which one is right.
 - A debate’s `consists_of` can list a chair record twice: as `PVCRE-CHA-<n>` and as `MTG-PL-<date>-OTH-<k>`. The `OTH` form is not served as an activity.
 - `MEETING_NAME_CHAIR` records name the new chair in `communication/heading/person` and the role in `communication/subheading`.
 - Catch-the-eye is a `PROCEEDING_ACTIVITY` section between start and end markers (`Catch-the-eye procedure`, machine-translated as `On-demand interventions`). Other `PROCEEDING_ACTIVITY` records are procedural notes. A debate’s child URI alone therefore doesn’t identify a speech.
@@ -125,7 +123,7 @@ The verbatim report (CRE) names an outside speaker’s role. A leader’s countr
 - Amendment lists hang off `/plenary-documents/{id}` through `inverse_foresees_change_of`, and each list must point back with `foresees_change_of`. List detail uses `/documents/{id}`. Committee lists come from the procedure’s `COMMITTEE_TABLING_REPORT`, `_OPINION` and `_AMENDMENT` links, with draft detail from `/committee-documents/{id}`.
 - Each list’s DOCX supplies amendment numbers, proposers (`<Members>` bylines), target provisions and the original/proposed columns. List number ranges don’t prove that every number exists.
 - Committee amendment numbers are local to their list; the internal identity `committee:{list-id}:{number}` is never an official URI.
-- An omitted distribution isn’t an unpublished file. B-10-2026-0435 and B-10-2026-0436 have public English DOCX files on the website, but their API records omit `is_realized_by`. For an amendment-list or motion record without any files, the collectors try the standard DOCX route for that exact identifier (`distribution/reds_iPlRp_Amd`, `reds_iPlRe_Amd` or `reds_iPlRc_Amd` for lists; `reds_iPlRe` or `reds_iPlRc` for motions), and accept the text only when the document proves its identifier and document class and, for a list, its complete amendment range.
+- An omitted distribution isn’t an unpublished file. B-10-2026-0435 and B-10-2026-0436 have public English DOCX files on the website, but their API records omit `is_realized_by`. For an amendment-list or motion record without any files, the collectors try the standard DOCX route for that exact identifier (`distribution/reds_iPlRp_Amd`, `reds_iPlRe_Amd` or `reds_iPlRc_Amd` for lists; `reds_iPlRe` or `reds_iPlRc` for motions).
 - Greek and Cyrillic bylines are linked to members through the same amendment in a Latin-script edition of the same list, never by transliteration.
 - Comparison column headings identify the baseline (Commission proposal, present text, Council position, motion text) and are language-specific.
 
@@ -135,13 +133,13 @@ The verbatim report (CRE) names an outside speaker’s role. A leader’s countr
 - Extraction reads `word/document.xml` plus styles, numbering, settings and notes. It omits deleted and hidden text (`w:vanish`, `w:webHidden`). Automatic numbering follows [Word’s documented restart rules](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/140a2cd9-2f26-456d-9760-ae6ecef4e8b5).
 - Symbol-font `w:sym` characters are mapped with the [Adobe Symbol table](https://www.unicode.org/Public/MAPPINGS/VENDORS/ADOBE/symbol.txt) and [Microsoft’s symbol-font offset](https://learn.microsoft.com/en-us/typography/opentype/spec/recom#non-standard-symbol-fonts). Equations, drawings and other unsupported objects keep a U+FFFC placeholder and mark the paragraph incomplete.
 - Original PDF pages are rendered with PDF.js when a PDF is declared. Scanned pages are not OCRed.
-- Display language order is the requested language, English, French, Spanish, German, then the rest by ISO code. Agenda titles in `mul` use a combined French–English–German format.
+- Agenda titles in `mul` use a combined French–English–German format.
 - Drafting conventions used by the parsers come from the [Interinstitutional Style Guide 3.3.2](https://style-guide.europa.eu/fr/content/-/isg/topic?identifier=3.3.2-additions-and-numbering) and its [Latin-numbering inventory](https://style-guide.europa.eu/fr/content/-/isg/topic?identifier=annex-b-use-of-italics) (bis, ter, quater…), and the [DGT English Style Guide, Annex 3](https://commission.europa.eu/system/files/2023-11/styleguide_english_dgt_en.pdf) (Greek serial labels).
 
 ### OEIL
 
 - Procedure files and document summaries are parsed from visible HTML, reached through exact procedure references from the API. Final-act summaries are preferred over proposal summaries.
-- Procedure progress reads the printed status and the Key events table. OEIL events have no identifiers, so they’re keyed by procedure, date and label. They also have no actor. An event’s institution comes from the documentation gateway table (Parliament, Commission or Council) that files its reference, or from a label that names one institution; if these disagree or neither applies, none is shown.
+- Procedure progress reads the printed status and the Key events table. OEIL events have no identifiers and no actor; the documentation gateway tables (Parliament, Commission, Council) show which institution filed an event’s reference.
 - Policy areas (topics) come only from OEIL procedure pages.
 - `server/oeil-subjects.json` holds the official English and French policy-area labels and hierarchy, taken from the subject filter of the [English](https://oeil.europarl.europa.eu/oeil/en/search) and [French](https://oeil.europarl.europa.eu/oeil/fr/search) search pages. Budget and discharge subjects get new codes each year. Other languages are the explorer’s own translations (`server/oeil-subject-translations.json`), and the site notice says so.
 
@@ -149,7 +147,7 @@ The verbatim report (CRE) names an outside speaker’s role. A leader’s countr
 
 - Parliament publishes English RSS feeds for [press releases](https://www.europarl.europa.eu/rss/doc/press-releases/en.xml), [plenary](https://www.europarl.europa.eu/rss/doc/press-releases-plenary/en.xml) and [committee](https://www.europarl.europa.eu/rss/doc/press-releases-committees/en.xml). Each holds only its latest 20 items and carries no procedure or document references, so coverage starts when following starts.
 - Each announced release page supplies its English title, trimmed Open Graph description and first two article paragraphs verbatim. Press-room listings and search are never crawled, and page links are never followed. robots.txt allows `/rss/` and `/news/`; pages marked `noindex`, `nofollow` or `none` are not used.
-- Only exact links in the page’s “Further information” list count: OEIL procedure files and summaries, and Doceo reports, motions, adopted texts and committee drafts (`A`, `B`, `RC`, `TA`, `PR`, `AD`, `AM`, `AL`, `PA`). A summary or document matches a dossier only when that dossier’s OEIL page links the same ID.
+- Dossier links come only from the OEIL and Doceo links in the page’s “Further information” list.
 - The committee “latest news” feed is not used: its pages are `noindex, nofollow` and have no procedure links.
 
 ### Hemicycle
@@ -169,16 +167,15 @@ The page is checked about hourly around part-sessions. No raw DOCX is kept, and 
 
 - Content negotiation: `application/rdf+xml;notice=tree` for metadata and `application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml` for DOCX. A DOCX item can return 406 advertising `application/zip;type=akn4eu`; one retry with that type returns a Word package.
 - Only `publications.europa.eu/resource/celex/…` and discovered Cellar UUID paths are fetched. CELEX parentheses must be encoded.
-- A Commission proposal is identified from a report’s explicit COM and typed COD, CNS or NLE references, checked against Cellar authorship, version and dossier. `AMEND_PROP_REG`, `AMEND_PROP_DIR` and `AMEND_PROP_DEC` use the same exact COM-reference checks as the corresponding proposal types. Expressions, manifestations and act/annex parts are discovered through RDF; the `_cp` suffix marks a separate annex part, not an ordinal. One COM reference can have several numbered final editions.
+- A Commission proposal is identified from a report’s explicit COM and typed COD, CNS or NLE references, checked against Cellar authorship, version and dossier. Expressions, manifestations and act/annex parts are discovered through RDF; the `_cp` suffix marks a separate annex part, not an ordinal. One COM reference can have several numbered final editions.
 - Council first-reading positions are identified by ST number, `POSIT` type and the first-reading event, and read from the same-language XHTML.
 - Existing law comes from dated consolidations of the cited basic act. Consolidations are documentation texts, not official versions ([EUR-Lex guide](https://eur-lex.europa.eu/collection/eu-law/consleg.html?locale=en)).
 - EuroVoc topics: document `is_about` descriptors become keywords, and procedures get their initiating act’s EuroVoc. Place names use the Publications Office [Countries and territories](https://op.europa.eu/en/web/eu-vocabularies/authority-tables) labels (version 20260923-0). Countries use EuroVoc `skos:exactMatch` links to the country authority (`server/topic-country-*.json` record the queries and retrieval dates). EuroVoc 5695 (Kosovo) points to `XKX` while the authority uses `1A0`, so it maps to no place.
-- Legal references in questions and answers (CELEX, ELI, COM/SWD/JOIN and procedure numbers) are resolved by SPARQL; a reference links only when exactly one work matches.
 - `src/terms.json` holds procedure-phase labels in all 24 languages with their concept URIs. The interface labels **Vote** and **Amendment** are app-owned machine translations, because EuroVoc 4750 (electoral voting) has the wrong sense.
 
 ### Live plenary
 
-- `GET /api/plenary-live` reads the [plenary JSON feed](https://www.europarl.europa.eu/plenary/en/getSpeakerListAndPlenaryMessages.html?dateSys=20261020) (`dateSys=YYYYMMDD`), today’s `/meetings/{sitting}/foreseen-activities` and the [EbS+ current-programme JSON](https://8hwk2cyeyb.execute-api.eu-west-1.amazonaws.com/parrotfish-prod/ebs/live/EBSPLUS). That endpoint names the newest live programme on any EbS channel. When it shows another channel or answers empty, the day’s [EbS+ grid](https://8hwk2cyeyb.execute-api.eu-west-1.amazonaws.com/parrotfish-prod/ebs/grid?channelName=EBSPLUS&date=2026-11-25) (`date=YYYY-MM-DD`) gives the EbS+ slot that started last; it counts as live only while the debate feed shows a sitting in progress. Both website JSON interfaces are undocumented.
+- `GET /api/plenary-live` reads the [plenary JSON feed](https://www.europarl.europa.eu/plenary/en/getSpeakerListAndPlenaryMessages.html?dateSys=20261020) (`dateSys=YYYYMMDD`), today’s `/meetings/{sitting}/foreseen-activities` and the [EbS+ current-programme JSON](https://8hwk2cyeyb.execute-api.eu-west-1.amazonaws.com/parrotfish-prod/ebs/live/EBSPLUS). That endpoint names the newest live programme on any EbS channel. When it shows another channel or answers empty, the day’s [EbS+ grid](https://8hwk2cyeyb.execute-api.eu-west-1.amazonaws.com/parrotfish-prod/ebs/grid?channelName=EBSPLUS&date=2026-11-25) (`date=YYYY-MM-DD`) gives the EbS+ slots. Both website JSON interfaces are undocumented.
 - A timed `MEETING_PART` in the agenda says what is scheduled, not what is being debated.
 - EbS+ plenary coverage is recognised from the programme metadata: `PUBLISHED`, `LIVE`, EbS+ channel `6082c9bb97ad8b2acf7fcc98`, the first title paragraph `EP Plenary Session` and, for each listed transmission, institution `2618` (European Parliament). Brussels sittings list no transmissions. The player is the broadcaster’s embed `https://audiovisual.ec.europa.eu/embed/ebsplus?language=EN`. Its timestamp is an editorial update, not a heartbeat.
 
@@ -195,18 +192,10 @@ The page is checked about hourly around part-sessions. No raw DOCX is kept, and 
 - Each MEP record’s `img` points to the website image, e.g. `https://www.europarl.europa.eu/mepphoto/4465.jpg`. Without `img`, the same pattern is built from the MEP ID; no other path is accepted.
 - The website sends `ETag`/`Last-Modified`, so portraits are revalidated conditionally. The Open Data API, RSS, Multimedia Centre, OEIL and SPARQL send no validators.
 
-## Full-text corpus
-
-With `CORPUS_ENABLED=true`, a worker stores current-term speech fragments and question/answer texts in `corpus-v1.sqlite` for local full-text search. Question and answer texts prefer DOCX and fall back to an API-declared PDF in the same language. `CORPUS_LANGUAGES=primary` keeps only originals and English. Search uses SQLite FTS5 with Unicode tokenisation; Latin diacritics are folded, Greek accents are not.
-
 ## Test fixtures
 
-`server/fixtures` holds small public API responses, OEIL pages and document excerpts used by tests. JSON fixtures record their source URLs and retrieval times; OEIL fixtures are named after their procedure or summary reference. Fixture counts are not live figures.
+`server/fixtures` holds small public API responses, OEIL pages and document excerpts used by tests. JSON fixtures record their source URLs and retrieval times; OEIL fixtures are named after their procedure or summary reference.
 
 ## Maltese speech analysis
 
 The `mt` entry in `server/insights-speech-stopwords.json` is an app-authored list of function words (pronouns, demonstratives, possessives, conjunctions, prepositions, auxiliaries, particles and article/preposition forms at hyphen boundaries), enumerated by grammatical category rather than by frequency or from a third-party dataset. References consulted on 2 November 2026: [Universal Dependencies Maltese segmentation](https://universaldependencies.org/mt/index.html) and [Camilleri’s Maltese grammar notes](https://github.com/johnjcamilleri/Maltese-GF-Resource-Grammar/blob/master/doc/grammar.org).
-
-## World map geometry
-
-The Places map uses Natural Earth 1:110m Admin 0 countries and 1:50m tiny-country points, projected by `scripts/world-map.py` (Equal Earth). Places join by authority ISO alpha-3, except Kosovo (`1A0` → `KOS`). See [Third-party notices](../THIRD_PARTY_NOTICES.md) for source URLs.

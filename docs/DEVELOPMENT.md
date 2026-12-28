@@ -56,7 +56,7 @@ The Open Data API allows 500 requests per five minutes. The server enforces this
 
 Other origins (website files, OEIL, Publications Office, Multimedia Centre) have their own small pools. `OFFICIAL_CONTEXT_DAILY_ORIGIN_LIMIT` limits context warming to 2,000 requests per origin per Brussels day by default. Topic collection uses the writer’s request budget instead. A cold procedure needs about 72 Publications Office requests across 24 languages, so warming a full term takes weeks.
 
-Older speech months are re-checked less often: metadata every 30 days at 4–12 months old, 90 days at 1–2 years and 180 days after that, with a full text verification at 90, 180 and 365 days. A correction to an old speech can therefore take up to a year to appear.
+Older speech months are re-checked less often, so a correction to an old speech can take up to a year to appear.
 
 ## HTTP caching and the gateway
 
@@ -119,7 +119,7 @@ node server/migrate-source-bodies.mjs --activity-dir DIR
 
 Keep the app stopped until each command finishes; after an interruption, rerun it to continue. The conversion needs room for both layouts plus SQLite’s temporary files and WAL. The file stays the same size afterwards and counts toward the disk budget until `VACUUM`.
 
-**Before rolling back to an older image**, stop the app and run the same commands with `--reverse` from the newer image, and wait for them to finish. `ACTIVITY_SOURCE_LAYOUT=shared` starts new databases in the shared layout (used by the tests).
+**Before rolling back to an older image**, stop the app and run the same commands with `--reverse` from the newer image, and wait for them to finish.
 
 ## Operations
 
