@@ -84,7 +84,7 @@ Every page footer shows `src/components/DataNotice.tsx`: the attribution “© E
 
 ### Outside-speaker countries
 
-The verbatim report (CRE) names an outside speaker’s role. When the role and the debate’s places don’t establish a leader’s country, it comes from Wikidata (`server/outside-wikidata.mjs`).
+The verbatim report (CRE) names an outside speaker’s role. When the role and the debate’s places don’t establish a leader’s country, it comes from Wikidata (`server/outside-speaker-country.mjs`).
 
 ### Speeches and debates
 
